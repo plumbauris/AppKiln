@@ -1,0 +1,138 @@
+use async_trait::async_trait;
+use kiln_core::{KilnManifest, RuntimeSpec, Settings};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SandboxError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Win32 error: {0}")]
+    Win32(String),
+
+    #[error("process spawn failed: {0}")]
+    ProcessSpawn(String),
+
+    #[error("job object error: {0}")]
+    JobObject(String),
+
+    #[error("port broker error: {0}")]
+    Port(String),
+
+    #[error("timeout: {0}")]
+    Timeout(String),
+
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    #[error("sandbox handle not found: {0}")]
+    NotFound(String),
+
+    #[error("runtime error: {0}")]
+    Runtime(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxCapabilities {
+    pub supports_hardlinks: bool,
+    pub supports_job_objects: bool,
+    pub supports_loopback_isolation: bool,
+    pub supports_gui_windows: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SandboxHandleId(pub String);
+
+impl fmt::Display for SandboxHandleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressEvent {
+    pub runtime: String,
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+pub type ProgressSink = Arc<dyn Fn(ProgressEvent) + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct SandboxContext {
+    pub app_id: String,
+    pub sandbox_dir: PathBuf,
+    pub manifest: KilnManifest,
+    pub settings: Settings,
+    pub extra_env: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    pub timeout: Duration,
+    pub hide_window: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    pub hide_window: bool,
+    pub allocate_port: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningSandboxHandle {
+    pub id: SandboxHandleId,
+    pub root_pid: u32,
+    pub port: Option<u16>,
+}
+
+#[async_trait]
+pub trait SandboxDriver: Send + Sync {
+    fn id(&self) -> &'static str;
+
+    fn capabilities(&self) -> SandboxCapabilities;
+
+    async fn ensure_runtimes(
+        &self,
+        spec: &RuntimeSpec,
+        progress: Option<ProgressSink>,
+    ) -> Result<(), SandboxError>;
+
+    async fn exec_command(
+        &self,
+        ctx: &SandboxContext,
+        cmd: CommandSpec,
+    ) -> Result<CommandOutput, SandboxError>;
+
+    async fn launch_app(
+        &self,
+        ctx: &SandboxContext,
+        launch_spec: &LaunchSpec,
+    ) -> Result<RunningSandboxHandle, SandboxError>;
+
+    async fn list_pids(&self, handle_id: &SandboxHandleId) -> Result<Vec<u32>, SandboxError>;
+
+    async fn terminate_tree(&self, handle_id: &SandboxHandleId) -> Result<(), SandboxError>;
+}

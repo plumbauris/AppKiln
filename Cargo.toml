@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kiln-core", "crates/kiln-ipc", "crates/kiln-gateway"]
+members = ["crates/kiln-core", "crates/kiln-ipc", "crates/kiln-gateway", "crates/kiln-sandbox"]
 
 [workspace.package]
 edition = "2021"
@@ -21,7 +21,9 @@ windows = { version = "0.58", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
 tempfile = "3"
