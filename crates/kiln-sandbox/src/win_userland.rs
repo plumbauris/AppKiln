@@ -287,7 +287,9 @@ fn ensure_sandbox_dirs(sandbox_dir: &Path) -> Result<(), SandboxError> {
 }
 
 fn strip_exe_suffix(name: &str) -> &str {
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        // Safe: matching ASCII `b".exe"` guarantees `bytes.len() - 4` is a UTF-8 char boundary.
         &name[..name.len() - 4]
     } else {
         name
@@ -317,5 +319,19 @@ async fn finish_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> S
 fn abort_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) {
     if let Some(handle) = task {
         handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_exe_suffix_handles_non_ascii_without_panicking() {
+        assert_eq!(strip_exe_suffix("工具"), "工具");
+        assert_eq!(strip_exe_suffix("脚本.EXE"), "脚本");
+        assert_eq!(strip_exe_suffix("node.exe"), "node");
+        assert_eq!(strip_exe_suffix(".exe"), "");
+        assert_eq!(strip_exe_suffix("uv"), "uv");
     }
 }

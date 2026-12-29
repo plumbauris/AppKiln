@@ -114,7 +114,7 @@ impl RuntimeCatalog {
                     ],
                     sha256: String::new(),
                     archive_type: ArchiveType::Zip,
-                    binary_rel_path: "node-v22.14.0-win-x64/node.exe".into(),
+                    binary_rel_path: "node.exe".into(),
                 },
                 RuntimeAsset {
                     kind: RuntimeKind::Pnpm,
@@ -307,6 +307,7 @@ impl RuntimeManager {
                     .map_err(|e| {
                         SandboxError::Runtime(format!("zip extraction task failed: {e}"))
                     })??;
+                promote_single_top_dir_if_needed(&install_stage, stage_guard.path(), &binary_rel)?;
             }
         }
 
@@ -606,6 +607,39 @@ fn extract_zip_safely(zip_path: &Path, out_dir: &Path) -> Result<(), SandboxErro
         }
     }
 
+    Ok(())
+}
+
+fn promote_single_top_dir_if_needed(
+    install_stage: &Path,
+    stage_root: &Path,
+    binary_rel: &Path,
+) -> Result<(), SandboxError> {
+    if install_stage.join(binary_rel).is_file() {
+        return Ok(());
+    }
+
+    let mut entries = fs::read_dir(install_stage)?.collect::<Result<Vec<_>, io::Error>>()?;
+    if entries.len() != 1 {
+        return Ok(());
+    }
+    let only = entries.pop().expect("len checked == 1");
+    if !only.file_type()?.is_dir() {
+        return Ok(());
+    }
+    let wrapper_dir = only.path();
+    if !wrapper_dir.join(binary_rel).is_file() {
+        return Ok(());
+    }
+
+    // Move wrapper aside so child entries can never collide with the wrapper directory name.
+    let moved_wrapper = stage_root.join(format!("flatten-{}", Uuid::new_v4()));
+    fs::rename(&wrapper_dir, &moved_wrapper)?;
+    for child in fs::read_dir(&moved_wrapper)? {
+        let child = child?;
+        fs::rename(child.path(), install_stage.join(child.file_name()))?;
+    }
+    let _ = fs::remove_dir(&moved_wrapper);
     Ok(())
 }
 

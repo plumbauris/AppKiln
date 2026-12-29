@@ -235,6 +235,59 @@ async fn extracts_valid_zip_and_rejects_zip_slip() {
 }
 
 #[tokio::test]
+async fn flattens_single_top_level_node_zip_dir_to_runtimes_node_root() {
+    let node_zip = build_zip(&[
+        ("node-v22.14.0-win-x64/node.exe", b"fake-node-v22"),
+        ("node-v22.14.0-win-x64/node_modules/npm/bin/npm.cmd", b"@echo ok"),
+    ]);
+    let node_hash = sha256_hex(&node_zip);
+
+    let default_node = RuntimeCatalog::default_windows_x64()
+        .get(RuntimeKind::Node)
+        .cloned()
+        .unwrap();
+    assert_eq!(default_node.binary_rel_path, "node.exe");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let node_c = node_zip.clone();
+    let app = Router::new().route("/node.zip", get(move || async move { node_c.clone() }));
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+    let catalog = RuntimeCatalog::from_assets(vec![RuntimeAsset {
+        kind: RuntimeKind::Node,
+        version: "22.14.0".into(),
+        urls_global: vec![format!("http://127.0.0.1:{port}/node.zip")],
+        urls_china: vec![],
+        sha256: node_hash,
+        archive_type: ArchiveType::Zip,
+        binary_rel_path: "node.exe".into(),
+    }]);
+    let mgr = RuntimeManager::new(root.clone(), catalog);
+    let node_bin = mgr
+        .ensure_runtime(RuntimeKind::Node, MirrorPreset::Global, None)
+        .await
+        .unwrap();
+
+    let expected_bin = root.runtimes_dir().join("node").join("node.exe");
+    assert_eq!(node_bin, expected_bin);
+    assert_eq!(std::fs::read(&expected_bin).unwrap(), b"fake-node-v22");
+    assert!(root
+        .runtimes_dir()
+        .join("node/node_modules/npm/bin/npm.cmd")
+        .is_file());
+    assert!(!root
+        .runtimes_dir()
+        .join("node/node-v22.14.0-win-x64")
+        .exists());
+    assert_eq!(std::fs::read_dir(root.temp_dir()).unwrap().count(), 0);
+
+    srv.abort();
+}
+
+#[tokio::test]
 async fn win_userland_sandbox_resolves_managed_runtime_execs_and_terminates_tree() {
     let tmp = tempfile::tempdir().unwrap();
     let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
