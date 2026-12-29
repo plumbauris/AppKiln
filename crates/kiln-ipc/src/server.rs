@@ -9,6 +9,7 @@ use tokio::io::{split, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use windows::Win32::Foundation::ERROR_NO_DATA;
 
 pub struct IpcServer {
     pipe_name: String,
@@ -50,19 +51,28 @@ impl IpcServer {
                     break;
                 }
                 res = current.connect() => {
-                    res?;
-                    while connections.try_join_next().is_some() {}
+                    if let Err(e) = &res {
+                        if !is_disconnect(e) {
+                            return Err(IpcError::Io(res.unwrap_err()));
+                        }
+                    }
 
                     let connected = current;
-                    // Every subsequent pipe instance gets the exact same user-SID DACL
-                    // and `reject_remote_clients(true)` as the initial instance.
+                    // Bind the next pipe instance with the exact same user-SID DACL and
+                    // `reject_remote_clients(true)` before reaping finished tasks or spawning
+                    // the handler to minimize the zero-listener window.
                     current = bind_pipe_instance(&self.pipe_name, &self.security, false)?;
+                    while connections.try_join_next().is_some() {}
 
-                    let handler = Arc::clone(&handler);
-                    let conn_shutdown = shutdown.clone();
-                    connections.spawn(async move {
-                        let _ = handle_connection(connected, handler, conn_shutdown).await;
-                    });
+                    if res.is_ok() {
+                        let handler = Arc::clone(&handler);
+                        let conn_shutdown = shutdown.clone();
+                        connections.spawn(async move {
+                            let _ = handle_connection(connected, handler, conn_shutdown).await;
+                        });
+                    } else {
+                        drop(connected);
+                    }
                 }
             }
         }
@@ -140,15 +150,16 @@ async fn handle_connection<H: RpcHandler + 'static>(
 
         let mut payload = serde_json::to_vec(&WireResponseOut::from_response(&response))?;
         payload.push(b'\n');
-        match write_half.write_all(&payload).await {
-            Ok(()) => {
-                if let Err(e) = write_half.flush().await {
-                    if is_disconnect(&e) {
-                        break;
-                    }
-                    return Err(IpcError::Io(e));
-                }
-            }
+        let write_res = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            res = async {
+                write_half.write_all(&payload).await?;
+                write_half.flush().await
+            } => res,
+        };
+        match write_res {
+            Ok(()) => {}
             Err(e) if is_disconnect(&e) => break,
             Err(e) => return Err(IpcError::Io(e)),
         }
@@ -160,8 +171,11 @@ async fn handle_connection<H: RpcHandler + 'static>(
 fn is_disconnect(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
-        ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
-    )
+        ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+    ) || err.raw_os_error() == Some(ERROR_NO_DATA.0 as i32)
 }
 
 #[cfg(test)]
@@ -185,5 +199,25 @@ mod tests {
         assert!(second_sddl.contains(&sid));
         assert!(!second_sddl.contains("WD"));
         assert!(!second_sddl.contains("AU"));
+    }
+
+    #[test]
+    fn is_disconnect_recognizes_transient_connect_errors() {
+        assert!(is_disconnect(&std::io::Error::from(ErrorKind::BrokenPipe)));
+        assert!(is_disconnect(&std::io::Error::from(
+            ErrorKind::ConnectionReset
+        )));
+        assert!(is_disconnect(&std::io::Error::from(
+            ErrorKind::ConnectionAborted
+        )));
+        assert!(is_disconnect(&std::io::Error::from(
+            ErrorKind::UnexpectedEof
+        )));
+        assert!(is_disconnect(&std::io::Error::from_raw_os_error(
+            ERROR_NO_DATA.0 as i32
+        )));
+        assert!(!is_disconnect(&std::io::Error::from(
+            ErrorKind::PermissionDenied
+        )));
     }
 }

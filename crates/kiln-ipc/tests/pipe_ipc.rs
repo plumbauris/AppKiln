@@ -119,3 +119,75 @@ async fn daemon_status_round_trips_json() {
     let decoded: DaemonStatus = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, status);
 }
+
+#[tokio::test]
+async fn shutdown_exits_cleanly_with_idle_client_connected() {
+    let pipe_name = format!(r"\\.\pipe\appkilnd-idle-{}", uuid::Uuid::new_v4());
+    let server = IpcServer::bind(&pipe_name).unwrap();
+    let shutdown = CancellationToken::new();
+    let srv_handle = tokio::spawn(server.serve(Arc::new(EchoHandler), shutdown.clone()));
+
+    let mut client = IpcClient::connect_with_retry(&pipe_name, Duration::from_secs(2))
+        .await
+        .unwrap();
+    let resp = client.call("ping", json!({ "alive": true })).await.unwrap();
+    assert_eq!(resp["pong"], json!(true));
+
+    // Keep `client` connected and idle while cancelling the server.
+    shutdown.cancel();
+    let srv_result = tokio::time::timeout(Duration::from_secs(2), srv_handle)
+        .await
+        .expect("server must exit promptly even with an idle client connected");
+    srv_result.unwrap().unwrap();
+    drop(client);
+}
+
+#[tokio::test]
+async fn shutdown_cancels_stalled_response_write() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use tokio::sync::Notify;
+
+    struct LargeResponseHandler {
+        sending: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl RpcHandler for LargeResponseHandler {
+        async fn handle(&self, _method: &str, _params: Value) -> Result<Value, RpcError> {
+            self.sending.notify_one();
+            Ok(json!({ "blob": "x".repeat(2 * 1024 * 1024) }))
+        }
+    }
+
+    let pipe_name = format!(r"\\.\pipe\appkilnd-stalled-{}", uuid::Uuid::new_v4());
+    let server = IpcServer::bind(&pipe_name).unwrap();
+    let shutdown = CancellationToken::new();
+    let sending = Arc::new(Notify::new());
+    let srv_handle = tokio::spawn(server.serve(
+        Arc::new(LargeResponseHandler {
+            sending: Arc::clone(&sending),
+        }),
+        shutdown.clone(),
+    ));
+
+    let mut raw_client = ClientOptions::new().open(&pipe_name).unwrap();
+    raw_client
+        .write_all(br#"{"jsonrpc":"2.0","id":1,"method":"big","params":{}}"#)
+        .await
+        .unwrap();
+    raw_client.write_all(b"\n").await.unwrap();
+    raw_client.flush().await.unwrap();
+
+    // Wait until the handler is returning a payload larger than the pipe buffer,
+    // without ever reading from `raw_client`.
+    sending.notified().await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    shutdown.cancel();
+    let srv_result = tokio::time::timeout(Duration::from_secs(2), srv_handle)
+        .await
+        .expect("server must cancel stalled response write on shutdown");
+    srv_result.unwrap().unwrap();
+    drop(raw_client);
+}
