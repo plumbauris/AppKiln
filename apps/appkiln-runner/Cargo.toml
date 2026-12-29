@@ -8,6 +8,10 @@ license.workspace = true
 ico = "0.6"
 kiln-window = { path = "../../crates/kiln-window" }
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+windows = { workspace = true, features = [
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 wry = { version = "0.58.2", default-features = false }
 
 [dev-dependencies]

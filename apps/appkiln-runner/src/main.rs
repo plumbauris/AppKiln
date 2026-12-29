@@ -12,18 +12,73 @@ use std::thread;
 use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::{Icon, WindowBuilder};
-use wry::{PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowExtWindows;
+use tao::window::{Icon, Window, WindowBuilder};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, WM_DESTROY, WM_USER};
+use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 const DEFAULT_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
+const WEBVIEW_CLOSE_SUBCLASS_ID: usize = (WM_USER + 0x201) as usize;
 
 #[derive(Debug)]
 enum RunnerEvent {
     PageLoaded,
     SmokeDone(Result<(), String>),
+    CloseRequested,
+}
+
+unsafe extern "system" fn webview_container_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    if msg == WM_DESTROY {
+        // Reclaim the proxy before forwarding so it is dropped exactly once even if DefSubclassProc re-enters.
+        let _ = RemoveWindowSubclass(hwnd, Some(webview_container_subclass_proc), id_subclass);
+        if dw_ref_data != 0 {
+            let proxy = Box::from_raw(dw_ref_data as *mut EventLoopProxy<RunnerEvent>);
+            let _ = proxy.send_event(RunnerEvent::CloseRequested);
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// Hooks `WM_DESTROY` on wry's internal `WRY_WEBVIEW` child container HWND.
+/// In `wry` 0.58.2, `add_WindowCloseRequested` calls `DestroyWindow` on that child HWND
+/// instead of the parent `tao` window, so JS `window.close()` would otherwise leave a zombie process.
+fn watch_webview_container_destroy(
+    window: &Window,
+    proxy: EventLoopProxy<RunnerEvent>,
+) -> Result<(), String> {
+    let parent = HWND(window.hwnd() as *mut core::ffi::c_void);
+    let child = unsafe { FindWindowExW(parent, HWND::default(), w!("WRY_WEBVIEW"), PCWSTR::null()) }
+        .map_err(|e| format!("failed to locate WRY_WEBVIEW container window: {e}"))?;
+    if child.0.is_null() {
+        return Err("failed to locate WRY_WEBVIEW container window".into());
+    }
+    let raw_proxy = Box::into_raw(Box::new(proxy));
+    let installed = unsafe {
+        SetWindowSubclass(
+            child,
+            Some(webview_container_subclass_proc),
+            WEBVIEW_CLOSE_SUBCLASS_ID,
+            raw_proxy as usize,
+        )
+    };
+    if !installed.as_bool() {
+        unsafe { drop(Box::from_raw(raw_proxy)) };
+        return Err("failed to subclass WRY_WEBVIEW container window".into());
+    }
+    Ok(())
 }
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -140,6 +195,19 @@ fn write_smoke_output(path: &Path, payload: &str) -> Result<(), String> {
     })
 }
 
+fn teardown_resources(
+    webview: &mut Option<WebView>,
+    window: &mut Option<Window>,
+    web_context: &mut Option<WebContext>,
+    watchdog_tx: &mut Option<mpsc::Sender<()>>,
+) {
+    // Drop WebView2 controller and WebContext before exiting so Chromium flushes localStorage cleanly.
+    drop(webview.take());
+    drop(window.take());
+    drop(web_context.take());
+    drop(watchdog_tx.take());
+}
+
 fn run(config: WebRunnerConfig) -> Result<(), String> {
     // Must be called BEFORE creating the EventLoop or any Win32 window.
     set_process_aumid(&config.app_id).map_err(|e| e.to_string())?;
@@ -228,15 +296,16 @@ fn run(config: WebRunnerConfig) -> Result<(), String> {
     let webview = builder
         .build(&window)
         .map_err(|e| format!("failed to build WebView2 instance: {e}"))?;
+    watch_webview_container_destroy(&window, proxy.clone())?;
 
     let mut webview = Some(webview);
     let mut window = Some(window);
     let mut web_context = Some(web_context);
     let mut watchdog_tx = watchdog_tx_opt;
+    let mut exiting = false;
 
     event_loop.run(move |event, _, control_flow| {
-        if *control_flow != ControlFlow::Exit && !matches!(control_flow, ControlFlow::ExitWithCode(_))
-        {
+        if !exiting {
             *control_flow = ControlFlow::Wait;
         }
 
@@ -245,11 +314,13 @@ fn run(config: WebRunnerConfig) -> Result<(), String> {
                 if let (Some(wv), Some(script)) = (webview.as_ref(), smoke_script_opt.take()) {
                     if let Err(err) = wv.evaluate_script(&script) {
                         eprintln!("failed to evaluate smoke script: {err}");
-                        // Drop WebView2 resources cleanly before exit.
-                        drop(webview.take());
-                        drop(window.take());
-                        drop(web_context.take());
-                        drop(watchdog_tx.take());
+                        exiting = true;
+                        teardown_resources(
+                            &mut webview,
+                            &mut window,
+                            &mut web_context,
+                            &mut watchdog_tx,
+                        );
                         *control_flow = ControlFlow::ExitWithCode(1);
                     }
                 }
@@ -262,22 +333,45 @@ fn run(config: WebRunnerConfig) -> Result<(), String> {
                         1
                     }
                 };
-                // Drop WebView2 controller and WebContext before exiting so Chromium flushes localStorage cleanly.
-                drop(webview.take());
-                drop(window.take());
-                drop(web_context.take());
-                drop(watchdog_tx.take());
+                exiting = true;
+                teardown_resources(
+                    &mut webview,
+                    &mut window,
+                    &mut web_context,
+                    &mut watchdog_tx,
+                );
                 *control_flow = ControlFlow::ExitWithCode(code);
             }
-            Event::WindowEvent {
+            Event::UserEvent(RunnerEvent::CloseRequested)
+            | Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                drop(webview.take());
-                drop(window.take());
-                drop(web_context.take());
-                drop(watchdog_tx.take());
-                *control_flow = ControlFlow::Exit;
+                teardown_resources(
+                    &mut webview,
+                    &mut window,
+                    &mut web_context,
+                    &mut watchdog_tx,
+                );
+                if !exiting {
+                    exiting = true;
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Destroyed,
+                ..
+            } => {
+                teardown_resources(
+                    &mut webview,
+                    &mut window,
+                    &mut web_context,
+                    &mut watchdog_tx,
+                );
+                if !exiting {
+                    exiting = true;
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             _ => {}
         }

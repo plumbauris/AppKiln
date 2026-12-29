@@ -47,6 +47,7 @@ dependencies = [
  "tao",
  "tempfile",
  "tokio",
+ "windows 0.58.0",
  "wry",
 ]
 
