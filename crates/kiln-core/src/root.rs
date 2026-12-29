@@ -184,6 +184,14 @@ impl KilnRoot {
             .unwrap_or_else(|err| panic!("invalid app_id passed to KilnRoot::sandbox_dir: {err}"))
     }
 
+    pub fn try_app_secrets_path(&self, app_id: &str) -> Result<PathBuf, KilnCoreError> {
+        Ok(self.try_sandbox_dir(app_id)?.join(".kiln").join("secrets.dpapi"))
+    }
+
+    pub fn try_app_logs_dir(&self, app_id: &str) -> Result<PathBuf, KilnCoreError> {
+        Ok(self.try_sandbox_dir(app_id)?.join(".kiln").join("logs"))
+    }
+
     pub fn ensure_layout(&self) -> Result<(), KilnCoreError> {
         for dir in [
             self.root.clone(),

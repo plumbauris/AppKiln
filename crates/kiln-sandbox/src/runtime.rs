@@ -1,5 +1,5 @@
 use crate::driver::{ProgressEvent, ProgressSink, SandboxError};
-use kiln_core::{KilnRoot, MirrorPreset};
+use kiln_core::{KilnRoot, MirrorConfig, MirrorPreset};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -85,10 +85,23 @@ impl RuntimeCatalog {
         Self { assets }
     }
 
-    /// Returns the default Windows x64 runtime catalog layout.
+    /// Returns the default Windows x64 runtime catalog with verified upstream SHA-256 digests.
     ///
-    /// Note: `sha256` digests are intentionally left empty (fail-closed) until
-    /// verified release checksums are pinned during packaging/CI.
+    /// Verification sources (checked 2026-12-29):
+    /// - uv 0.9.0:
+    ///   - https://github.com/astral-sh/uv/releases/download/0.9.0/uv-x86_64-pc-windows-msvc.zip.sha256
+    ///   - https://api.github.com/repos/astral-sh/uv/releases/tags/0.9.0 (asset digest)
+    ///   - Also cross-checked by hashing the downloaded archive.
+    /// - node 22.14.0:
+    ///   - https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
+    ///   - https://npmmirror.com/mirrors/node/v22.14.0/SHASUMS256.txt
+    /// - pnpm 10.0.0:
+    ///   - No upstream `.sha256` asset or GitHub API digest is published for v10.0.0 (404/empty).
+    ///   - Digest computed from two independent HTTPS downloads of:
+    ///     https://github.com/pnpm/pnpm/releases/download/v10.0.0/pnpm-win-x64.exe (54,423,430 bytes).
+    /// - MinGit 2.48.1:
+    ///   - https://api.github.com/repos/git-for-windows/git/releases/tags/v2.48.1.windows.1 (release body SHA-256 table)
+    ///   - Also cross-checked by hashing the downloaded archive.
     pub fn default_windows_x64() -> Self {
         Self {
             assets: vec![
@@ -99,7 +112,7 @@ impl RuntimeCatalog {
                         "https://github.com/astral-sh/uv/releases/download/0.9.0/uv-x86_64-pc-windows-msvc.zip".into(),
                     ],
                     urls_china: vec![],
-                    sha256: String::new(),
+                    sha256: "4bad2c47dafb52ad774072fb7a260e5c9f3dbf73441658db1128eb2aec5818eb".into(),
                     archive_type: ArchiveType::Zip,
                     binary_rel_path: "uv.exe".into(),
                 },
@@ -112,7 +125,7 @@ impl RuntimeCatalog {
                     urls_china: vec![
                         "https://npmmirror.com/mirrors/node/v22.14.0/node-v22.14.0-win-x64.zip".into(),
                     ],
-                    sha256: String::new(),
+                    sha256: "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217".into(),
                     archive_type: ArchiveType::Zip,
                     binary_rel_path: "node.exe".into(),
                 },
@@ -123,7 +136,7 @@ impl RuntimeCatalog {
                         "https://github.com/pnpm/pnpm/releases/download/v10.0.0/pnpm-win-x64.exe".into(),
                     ],
                     urls_china: vec![],
-                    sha256: String::new(),
+                    sha256: "a8235a8b4f1efdddd43e09c6d7de72075e7416ddf76428311dafff17b025622f".into(),
                     archive_type: ArchiveType::RawBinary,
                     binary_rel_path: "pnpm.exe".into(),
                 },
@@ -136,7 +149,7 @@ impl RuntimeCatalog {
                     urls_china: vec![
                         "https://npmmirror.com/mirrors/git-for-windows/v2.48.1.windows.1/MinGit-2.48.1-64-bit.zip".into(),
                     ],
-                    sha256: String::new(),
+                    sha256: "11e8f462726827acccc7ecdad541f2544cbe5506d70fef4fa1ffac7c16288709".into(),
                     archive_type: ArchiveType::Zip,
                     binary_rel_path: "cmd/git.exe".into(),
                 },
@@ -177,12 +190,20 @@ impl RuntimeManager {
         }
     }
 
-    /// Returns the installed binary path for `kind` if it is present on disk.
+    /// Returns the installed binary path for `kind` if it is present on disk
+    /// with a `.version` marker matching the catalog version.
     pub fn resolve_installed(&self, kind: RuntimeKind) -> Option<PathBuf> {
         let asset = self.catalog.get(kind)?;
+        let expected_version = asset.version.trim();
+        if expected_version.is_empty() {
+            return None;
+        }
         let rel = validate_safe_rel_path(&asset.binary_rel_path).ok()?;
-        let binary_path = self.runtime_dir(kind).join(rel);
-        binary_path.is_file().then_some(binary_path)
+        let target_dir = self.runtime_dir(kind);
+        let binary_path = target_dir.join(rel);
+        (binary_path.is_file()
+            && read_version_marker(&target_dir).as_deref() == Some(expected_version))
+        .then_some(binary_path)
     }
 
     pub fn status_all(&self) -> Vec<RuntimeStatus> {
@@ -219,6 +240,19 @@ impl RuntimeManager {
         mirror: MirrorPreset,
         progress: Option<ProgressSink>,
     ) -> Result<PathBuf, SandboxError> {
+        self.ensure_runtime_with_config(kind, mirror, &MirrorConfig::default(), progress)
+            .await
+    }
+
+    /// Like `ensure_runtime`, also honoring `mirror_config.github_proxy_prefix`
+    /// when `mirror` is `MirrorPreset::Custom`.
+    pub async fn ensure_runtime_with_config(
+        &self,
+        kind: RuntimeKind,
+        mirror: MirrorPreset,
+        mirror_config: &MirrorConfig,
+        progress: Option<ProgressSink>,
+    ) -> Result<PathBuf, SandboxError> {
         let asset = self
             .catalog
             .get(kind)
@@ -246,7 +280,7 @@ impl RuntimeManager {
         }
 
         let expected_sha256 = validate_sha256_hex(&asset.sha256, kind)?;
-        let urls = candidate_urls(&asset, mirror);
+        let urls = candidate_urls_with_config(&asset, mirror, mirror_config);
         if urls.is_empty() {
             return Err(SandboxError::Runtime(format!(
                 "no download URLs configured for runtime {kind}"
@@ -458,26 +492,59 @@ fn read_version_marker(target_dir: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+#[cfg(test)]
 fn candidate_urls(asset: &RuntimeAsset, mirror: MirrorPreset) -> Vec<String> {
-    let ordered: Vec<&str> = match mirror {
-        MirrorPreset::China => asset
-            .urls_china
-            .iter()
-            .chain(asset.urls_global.iter())
-            .map(String::as_str)
-            .collect(),
-        MirrorPreset::Global | MirrorPreset::Custom => {
-            asset.urls_global.iter().map(String::as_str).collect()
+    candidate_urls_with_config(asset, mirror, &MirrorConfig::default())
+}
+
+fn candidate_urls_with_config(
+    asset: &RuntimeAsset,
+    mirror: MirrorPreset,
+    mirror_config: &MirrorConfig,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let push_unique = |list: &mut Vec<String>, candidate: String| {
+        if !candidate.is_empty() && !list.iter().any(|existing| existing == &candidate) {
+            list.push(candidate);
         }
     };
 
-    let mut out = Vec::new();
-    for raw in ordered {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
-            out.push(trimmed.to_string());
+    match mirror {
+        MirrorPreset::China => {
+            for raw in asset.urls_china.iter().chain(asset.urls_global.iter()) {
+                push_unique(&mut out, raw.trim().to_string());
+            }
+        }
+        MirrorPreset::Global => {
+            for raw in &asset.urls_global {
+                push_unique(&mut out, raw.trim().to_string());
+            }
+        }
+        MirrorPreset::Custom => {
+            if let Some(prefix) = mirror_config
+                .github_proxy_prefix
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let normalized = if prefix.ends_with('/') {
+                    prefix.to_string()
+                } else {
+                    format!("{prefix}/")
+                };
+                for raw in &asset.urls_global {
+                    let trimmed = raw.trim();
+                    if trimmed.starts_with("https://github.com/") {
+                        push_unique(&mut out, format!("{normalized}{trimmed}"));
+                    }
+                }
+            }
+            for raw in &asset.urls_global {
+                push_unique(&mut out, raw.trim().to_string());
+            }
         }
     }
+
     out
 }
 
@@ -677,6 +744,42 @@ mod tests {
         assert_eq!(
             candidate_urls(&asset, MirrorPreset::Global),
             vec!["https://global.example/a", "https://shared.example/b"]
+        );
+
+        let gh_asset = RuntimeAsset {
+            kind: RuntimeKind::Uv,
+            version: "0.9.0".into(),
+            urls_global: vec![
+                "https://other.example/uv.zip".into(),
+                "https://github.com/astral-sh/uv/releases/download/0.9.0/uv.zip".into(),
+            ],
+            urls_china: vec![],
+            sha256: "a".repeat(64),
+            archive_type: ArchiveType::Zip,
+            binary_rel_path: "uv.exe".into(),
+        };
+        let cfg = MirrorConfig {
+            github_proxy_prefix: Some("https://proxy.example".into()),
+            ..MirrorConfig::default()
+        };
+        assert_eq!(
+            candidate_urls_with_config(&gh_asset, MirrorPreset::Custom, &cfg),
+            vec![
+                "https://proxy.example/https://github.com/astral-sh/uv/releases/download/0.9.0/uv.zip",
+                "https://other.example/uv.zip",
+                "https://github.com/astral-sh/uv/releases/download/0.9.0/uv.zip",
+            ]
+        );
+        let blank_cfg = MirrorConfig {
+            github_proxy_prefix: Some("   ".into()),
+            ..MirrorConfig::default()
+        };
+        assert_eq!(
+            candidate_urls_with_config(&gh_asset, MirrorPreset::Custom, &blank_cfg),
+            vec![
+                "https://other.example/uv.zip",
+                "https://github.com/astral-sh/uv/releases/download/0.9.0/uv.zip",
+            ]
         );
     }
 

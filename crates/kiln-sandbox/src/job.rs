@@ -1,12 +1,19 @@
 use crate::driver::SandboxError;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fs;
 use std::mem::size_of;
 use std::path::Path;
 use std::ptr::{addr_of, null_mut};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_MORE_DATA, HANDLE, STILL_ACTIVE,
+    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, HANDLE,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE, TRUE,
+};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
@@ -15,9 +22,12 @@ use windows::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, STARTUPINFOW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, OpenProcess, ResumeThread, TerminateProcess,
+    UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 const INITIAL_PID_CAPACITY: usize = 64;
@@ -103,6 +113,21 @@ impl JobObjectGuard {
         env: &HashMap<String, String>,
         hide_window: bool,
     ) -> Result<SpawnedChild, SandboxError> {
+        self.spawn_child_with_log(program, args, cwd, env, hide_window, None)
+    }
+
+    /// Like `spawn_child`, but optionally redirects both stdout and stderr into
+    /// `log_file` using `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` so only the log (and
+    /// `NUL` stdin) handles are inherited by the child process.
+    pub fn spawn_child_with_log(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &HashMap<String, String>,
+        hide_window: bool,
+        log_file: Option<&Path>,
+    ) -> Result<SpawnedChild, SandboxError> {
         let mut cmd_line = build_command_line_utf16(program, args)?;
         let env_block = if env.is_empty() {
             None
@@ -123,10 +148,7 @@ impl JobObjectGuard {
             flags |= CREATE_UNICODE_ENVIRONMENT;
         }
 
-        let mut si = STARTUPINFOW::default();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
         let mut pi = PROCESS_INFORMATION::default();
-
         let env_ptr = env_block
             .as_ref()
             .map(|buf| buf.as_ptr().cast::<c_void>())
@@ -136,27 +158,83 @@ impl JobObjectGuard {
             .map(|buf| PCWSTR(buf.as_ptr()))
             .unwrap_or(PCWSTR::null());
 
-        // SAFETY: All pointers reference valid buffers living across the call.
-        // Passing `lpApplicationName = None` lets Windows resolve bare program names via PATH.
-        unsafe {
-            CreateProcessW(
-                PCWSTR::null(),
-                PWSTR(cmd_line.as_mut_ptr()),
-                None,
-                None,
-                false,
-                flags,
-                Some(env_ptr),
-                cwd_ptr,
-                &si,
-                &mut pi,
-            )
-            .map_err(|e| {
+        if let Some(log_path) = log_file {
+            if let Some(parent) = log_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+
+            let log_handle = open_inheritable_log_file(log_path)?;
+            let nul_handle = open_inheritable_nul_input()?;
+            let inherit_handles = [nul_handle.0, log_handle.0];
+            let mut attr_list = ProcThreadAttributeListGuard::new(1)?;
+            attr_list.set_handle_list(&inherit_handles)?;
+
+            let mut si_ex = STARTUPINFOEXW::default();
+            si_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            si_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si_ex.StartupInfo.hStdInput = nul_handle.0;
+            si_ex.StartupInfo.hStdOutput = log_handle.0;
+            si_ex.StartupInfo.hStdError = log_handle.0;
+            si_ex.lpAttributeList = attr_list.list;
+
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+
+            // SAFETY: All pointers and handles stay alive until CreateProcessW returns.
+            // Only the explicit handles in `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` are inherited.
+            let create_res = unsafe {
+                CreateProcessW(
+                    PCWSTR::null(),
+                    PWSTR(cmd_line.as_mut_ptr()),
+                    None,
+                    None,
+                    true,
+                    flags,
+                    Some(env_ptr),
+                    cwd_ptr,
+                    &si_ex.StartupInfo,
+                    &mut pi,
+                )
+            };
+
+            // Release attribute list and parent copies immediately after spawning.
+            drop(attr_list);
+            drop(log_handle);
+            drop(nul_handle);
+
+            create_res.map_err(|e| {
                 SandboxError::ProcessSpawn(format!(
                     "CreateProcessW failed for {}: {e}",
                     program.display()
                 ))
             })?;
+        } else {
+            let mut si = STARTUPINFOW::default();
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+
+            // SAFETY: All pointers reference valid buffers living across the call.
+            // Passing `lpApplicationName = None` lets Windows resolve bare program names via PATH.
+            unsafe {
+                CreateProcessW(
+                    PCWSTR::null(),
+                    PWSTR(cmd_line.as_mut_ptr()),
+                    None,
+                    None,
+                    false,
+                    flags,
+                    Some(env_ptr),
+                    cwd_ptr,
+                    &si,
+                    &mut pi,
+                )
+                .map_err(|e| {
+                    SandboxError::ProcessSpawn(format!(
+                        "CreateProcessW failed for {}: {e}",
+                        program.display()
+                    ))
+                })?;
+            }
         }
 
         let process = OwnedHandle(pi.hProcess);
@@ -272,6 +350,139 @@ impl JobObjectGuard {
         }
         Ok(())
     }
+}
+
+struct ProcThreadAttributeListGuard {
+    _buffer: Vec<u64>,
+    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
+impl ProcThreadAttributeListGuard {
+    fn new(attribute_count: u32) -> Result<Self, SandboxError> {
+        let mut size: usize = 0;
+        // SAFETY: First call queries required buffer size; ERROR_INSUFFICIENT_BUFFER is expected.
+        let first = unsafe {
+            InitializeProcThreadAttributeList(
+                LPPROC_THREAD_ATTRIBUTE_LIST::default(),
+                attribute_count,
+                0,
+                &mut size,
+            )
+        };
+        if let Err(err) = first {
+            if err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
+                return Err(SandboxError::Win32(format!(
+                    "InitializeProcThreadAttributeList size query failed: {err}"
+                )));
+            }
+        }
+        if size == 0 {
+            return Err(SandboxError::Win32(
+                "InitializeProcThreadAttributeList returned zero size".into(),
+            ));
+        }
+
+        let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast::<c_void>());
+        // SAFETY: `buffer` is u64-aligned and holds at least `size` bytes.
+        unsafe { InitializeProcThreadAttributeList(list, attribute_count, 0, &mut size) }.map_err(
+            |e| {
+                SandboxError::Win32(format!("InitializeProcThreadAttributeList failed: {e}"))
+            },
+        )?;
+        Ok(Self {
+            _buffer: buffer,
+            list,
+        })
+    }
+
+    fn set_handle_list(&mut self, handles: &[HANDLE]) -> Result<(), SandboxError> {
+        // SAFETY: `handles` is a slice of valid unique inheritable kernel handles.
+        // Caller keeps `handles` alive until CreateProcessW returns.
+        unsafe {
+            UpdateProcThreadAttribute(
+                self.list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(handles.as_ptr().cast::<c_void>()),
+                std::mem::size_of_val(handles),
+                None,
+                None,
+            )
+            .map_err(|e| SandboxError::Win32(format!("UpdateProcThreadAttribute failed: {e}")))
+        }
+    }
+}
+
+impl Drop for ProcThreadAttributeListGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.list` was initialized by InitializeProcThreadAttributeList.
+        unsafe {
+            DeleteProcThreadAttributeList(self.list);
+        }
+    }
+}
+
+fn inheritable_security_attributes() -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: TRUE,
+    }
+}
+
+fn open_inheritable_log_file(path: &Path) -> Result<OwnedHandle, SandboxError> {
+    let wide = to_wide_null(&path.to_string_lossy(), "log_file")?;
+    let sa = inheritable_security_attributes();
+    // SAFETY: `wide` is null-terminated UTF-16 and `sa` lives across the call.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&sa),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|e| {
+        SandboxError::ProcessSpawn(format!(
+            "failed to open log file {}: {e}",
+            path.display()
+        ))
+    })?;
+    if handle == INVALID_HANDLE_VALUE || handle.is_invalid() {
+        return Err(SandboxError::ProcessSpawn(format!(
+            "CreateFileW returned invalid handle for log file {}",
+            path.display()
+        )));
+    }
+    Ok(OwnedHandle(handle))
+}
+
+fn open_inheritable_nul_input() -> Result<OwnedHandle, SandboxError> {
+    let wide = to_wide_null("NUL", "stdin NUL")?;
+    let sa = inheritable_security_attributes();
+    // SAFETY: `wide` is null-terminated UTF-16 and `sa` lives across the call.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Some(&sa),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|e| SandboxError::ProcessSpawn(format!("failed to open NUL stdin: {e}")))?;
+    if handle == INVALID_HANDLE_VALUE || handle.is_invalid() {
+        return Err(SandboxError::ProcessSpawn(
+            "CreateFileW returned invalid handle for NUL stdin".into(),
+        ));
+    }
+    Ok(OwnedHandle(handle))
 }
 
 /// Returns `true` when `pid` refers to a currently running Windows process.

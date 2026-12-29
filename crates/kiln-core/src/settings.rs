@@ -33,12 +33,51 @@ pub struct MirrorConfig {
     pub github_proxy_prefix: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderKind {
+    #[default]
+    #[serde(rename = "openai_compatible")]
+    OpenAiCompatible,
+    Anthropic,
+    Gemini,
+}
+
+impl AiProviderKind {
+    pub fn secret_key_name(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "OPENAI_API_KEY",
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiConfig {
+    pub provider: AiProviderKind,
+    pub model: String,
+    pub base_url: Option<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProviderKind::OpenAiCompatible,
+            model: "gpt-4o-mini".into(),
+            base_url: None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub language: UiLanguage,
     pub mirror_preset: MirrorPreset,
     pub mirror_config: MirrorConfig,
+    pub ai: AiConfig,
     pub inherit_system_proxy: bool,
     pub idle_exit_secs: u64,
     pub tray_keep_alive: bool,
@@ -52,6 +91,7 @@ impl Default for Settings {
             language: UiLanguage::Auto,
             mirror_preset: MirrorPreset::Global,
             mirror_config: MirrorConfig::default(),
+            ai: AiConfig::default(),
             inherit_system_proxy: true,
             idle_exit_secs: 10,
             tray_keep_alive: false,

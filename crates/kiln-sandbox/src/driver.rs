@@ -99,6 +99,7 @@ pub struct LaunchSpec {
     pub env: HashMap<String, String>,
     pub hide_window: bool,
     pub allocate_port: bool,
+    pub log_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

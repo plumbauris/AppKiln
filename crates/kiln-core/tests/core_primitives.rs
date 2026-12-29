@@ -1,6 +1,7 @@
 use kiln_core::{
-    validate_app_id, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
-    MirrorPreset, RegistryDb, SecretStore, Settings, UiLanguage, MAX_APP_ID_LEN,
+    validate_app_id, AiConfig, AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError,
+    KilnManifest, KilnRoot, MirrorPreset, RegistryDb, SecretRedactor, SecretStore, Settings,
+    UiLanguage, MAX_APP_ID_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -263,4 +264,137 @@ fn settings_and_registry_sqlite_wal_crud() {
 
     db.delete_app("a1b2c3d4").unwrap();
     assert!(db.get_app("a1b2c3d4").unwrap().is_none());
+}
+
+#[test]
+fn settings_deserializes_legacy_m0_json_and_roundtrips_ai_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let legacy_path = tmp.path().join("legacy_settings.json");
+    let legacy_json = r#"{
+        "language": "en",
+        "mirrorPreset": "global",
+        "inheritSystemProxy": true,
+        "idleExitSecs": 15,
+        "trayKeepAlive": false,
+        "borderWidthPx": 2,
+        "borderVisible": true
+    }"#;
+    std::fs::write(&legacy_path, legacy_json).unwrap();
+
+    let loaded = Settings::load_or_default(&legacy_path).unwrap();
+    assert_eq!(loaded.language, UiLanguage::En);
+    assert_eq!(loaded.ai.provider, AiProviderKind::OpenAiCompatible);
+    assert_eq!(loaded.ai.model, "gpt-4o-mini");
+    assert_eq!(loaded.ai.base_url, None);
+
+    assert_eq!(
+        AiProviderKind::OpenAiCompatible.secret_key_name(),
+        "OPENAI_API_KEY"
+    );
+    assert_eq!(
+        AiProviderKind::Anthropic.secret_key_name(),
+        "ANTHROPIC_API_KEY"
+    );
+    assert_eq!(AiProviderKind::Gemini.secret_key_name(), "GEMINI_API_KEY");
+
+    assert_eq!(
+        serde_json::to_string(&AiProviderKind::OpenAiCompatible).unwrap(),
+        "\"openai_compatible\""
+    );
+    assert_eq!(
+        serde_json::to_string(&AiProviderKind::Anthropic).unwrap(),
+        "\"anthropic\""
+    );
+    assert_eq!(
+        serde_json::to_string(&AiProviderKind::Gemini).unwrap(),
+        "\"gemini\""
+    );
+
+    let mut s = loaded;
+    s.ai = AiConfig {
+        provider: AiProviderKind::Anthropic,
+        model: "claude-sonnet-4-20250514".into(),
+        base_url: Some("https://proxy.example/anthropic".into()),
+    };
+    let roundtrip_path = tmp.path().join("ai_settings.json");
+    s.save(&roundtrip_path).unwrap();
+    let raw_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&roundtrip_path).unwrap()).unwrap();
+    assert_eq!(raw_json["ai"]["provider"], "anthropic");
+    assert_eq!(raw_json["ai"]["baseUrl"], "https://proxy.example/anthropic");
+    assert_eq!(Settings::load_or_default(&roundtrip_path).unwrap(), s);
+
+    s.ai = AiConfig {
+        provider: AiProviderKind::Gemini,
+        model: "gemini-2.5-flash".into(),
+        base_url: Some("https://proxy.example/gemini".into()),
+    };
+    s.save(&roundtrip_path).unwrap();
+    assert_eq!(Settings::load_or_default(&roundtrip_path).unwrap(), s);
+}
+
+#[test]
+fn kiln_root_app_secret_and_log_paths_validate_app_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_dir = tmp.path().join("AppKiln");
+    let root = KilnRoot::new(root_dir.clone()).unwrap();
+
+    assert_eq!(
+        root.try_app_secrets_path("demo1").unwrap(),
+        root_dir
+            .join("sandboxes")
+            .join("demo1")
+            .join(".kiln")
+            .join("secrets.dpapi")
+    );
+    assert_eq!(
+        root.try_app_logs_dir("demo1").unwrap(),
+        root_dir
+            .join("sandboxes")
+            .join("demo1")
+            .join(".kiln")
+            .join("logs")
+    );
+    assert!(matches!(
+        root.try_app_secrets_path("../evil"),
+        Err(KilnCoreError::InvalidAppId(_))
+    ));
+    assert!(matches!(
+        root.try_app_logs_dir("../evil"),
+        Err(KilnCoreError::InvalidAppId(_))
+    ));
+}
+
+#[test]
+fn secret_redactor_scrubs_longest_first_and_percent_encoded_and_ignores_short() {
+    let redactor = SecretRedactor::new([
+        "sk-1234567890".into(),
+        "sk-1234".into(),
+        "abc".into(),
+        "tok+a/b=c".into(),
+        "SECRET".into(),
+    ]);
+
+    let input = "Authorization: Bearer sk-1234567890 key=tok%2Ba%2Fb%3Dc abc";
+    assert_eq!(
+        redactor.redact(input),
+        "Authorization: Bearer [REDACTED_SECRET] key=[REDACTED_SECRET] abc"
+    );
+
+    // Raw form of encoded secret is also scrubbed, and shorter prefix still works independently.
+    assert_eq!(
+        redactor.redact("raw=tok+a/b=c short=sk-1234"),
+        "raw=[REDACTED_SECRET] short=[REDACTED_SECRET]"
+    );
+
+    // Placeholder itself must not be recursively corrupted when a secret is a substring of it.
+    assert_eq!(
+        redactor.redact("value=sk-1234567890"),
+        "value=[REDACTED_SECRET]"
+    );
+
+    // Debug output must never leak raw secret material.
+    let dbg = format!("{redactor:?}");
+    assert!(!dbg.contains("sk-1234567890"));
+    assert!(!dbg.contains("tok+a/b=c"));
 }

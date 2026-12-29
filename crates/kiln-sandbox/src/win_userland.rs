@@ -93,17 +93,28 @@ impl SandboxDriver for WinUserlandSandbox {
         progress: Option<ProgressSink>,
     ) -> Result<(), SandboxError> {
         let mirror = self.settings.mirror_preset;
+        let mirror_config = &self.settings.mirror_config;
         if spec.python.is_some() {
             self.runtime_manager
-                .ensure_runtime(RuntimeKind::Uv, mirror, progress.clone())
+                .ensure_runtime_with_config(
+                    RuntimeKind::Uv,
+                    mirror,
+                    mirror_config,
+                    progress.clone(),
+                )
                 .await?;
         }
         if spec.node.is_some() {
             self.runtime_manager
-                .ensure_runtime(RuntimeKind::Node, mirror, progress.clone())
+                .ensure_runtime_with_config(
+                    RuntimeKind::Node,
+                    mirror,
+                    mirror_config,
+                    progress.clone(),
+                )
                 .await?;
             self.runtime_manager
-                .ensure_runtime(RuntimeKind::Pnpm, mirror, progress)
+                .ensure_runtime_with_config(RuntimeKind::Pnpm, mirror, mirror_config, progress)
                 .await?;
         }
         Ok(())
@@ -222,12 +233,13 @@ impl SandboxDriver for WinUserlandSandbox {
         let program = self.resolve_program(&launch_spec.program);
 
         let job = JobObjectGuard::create()?;
-        let child = job.spawn_child(
+        let child = job.spawn_child_with_log(
             &program,
             &resolved_args,
             &launch_spec.cwd,
             &env,
             launch_spec.hide_window,
+            launch_spec.log_file.as_deref(),
         )?;
         let handle_id = SandboxHandleId(format!("{}-{}", ctx.app_id, Uuid::new_v4()));
 

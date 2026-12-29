@@ -1,5 +1,5 @@
 use axum::{http::StatusCode, routing::get, Router};
-use kiln_core::{KilnManifest, KilnRoot, MirrorPreset, RuntimeSpec, Settings};
+use kiln_core::{KilnManifest, KilnRoot, MirrorConfig, MirrorPreset, RuntimeSpec, Settings};
 use kiln_sandbox::{
     is_pid_alive, verify_same_volume_hardlink, ArchiveType, CommandSpec, LaunchSpec,
     ProgressEvent, RuntimeAsset, RuntimeCatalog, RuntimeKind, RuntimeManager, SandboxContext,
@@ -415,6 +415,7 @@ async fn win_userland_sandbox_resolves_managed_runtime_execs_and_terminates_tree
                 env: HashMap::new(),
                 hide_window: true,
                 allocate_port: true,
+                log_file: None,
             },
         )
         .await
@@ -435,4 +436,115 @@ async fn win_userland_sandbox_resolves_managed_runtime_execs_and_terminates_tree
     std::thread::sleep(Duration::from_millis(200));
     assert!(!is_pid_alive(handle.root_pid));
     assert!(driver.list_pids(&handle.id).await.is_err());
+}
+
+#[test]
+fn default_windows_x64_catalog_pins_valid_sha256_digests() {
+    let catalog = RuntimeCatalog::default_windows_x64();
+    let assets = catalog.assets();
+    assert_eq!(assets.len(), 4);
+    for kind in [
+        RuntimeKind::Uv,
+        RuntimeKind::Node,
+        RuntimeKind::Pnpm,
+        RuntimeKind::MinGit,
+    ] {
+        let asset = catalog
+            .get(kind)
+            .unwrap_or_else(|| panic!("missing catalog asset for {kind}"));
+        assert_eq!(
+            asset.sha256.len(),
+            64,
+            "expected 64-char sha256 for {kind}, got {:?}",
+            asset.sha256
+        );
+        assert!(
+            asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "expected hex sha256 for {kind}, got {:?}",
+            asset.sha256
+        );
+    }
+}
+
+#[test]
+fn resolve_installed_requires_matching_version_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+    let catalog = RuntimeCatalog::from_assets(vec![RuntimeAsset {
+        kind: RuntimeKind::Uv,
+        version: "0.9.0".into(),
+        urls_global: vec![],
+        urls_china: vec![],
+        sha256: "a".repeat(64),
+        archive_type: ArchiveType::RawBinary,
+        binary_rel_path: "uv.exe".into(),
+    }]);
+    let mgr = RuntimeManager::new(root.clone(), catalog);
+    let uv_dir = root.runtimes_dir().join("uv");
+    let uv_bin = uv_dir.join("uv.exe");
+    std::fs::create_dir_all(&uv_dir).unwrap();
+    std::fs::write(&uv_bin, b"fake").unwrap();
+
+    // Missing .version marker -> None
+    assert_eq!(mgr.resolve_installed(RuntimeKind::Uv), None);
+
+    // Mismatched .version marker -> None
+    std::fs::write(uv_dir.join(".version"), "0.8.0").unwrap();
+    assert_eq!(mgr.resolve_installed(RuntimeKind::Uv), None);
+
+    // Matching .version marker -> Some(path)
+    std::fs::write(uv_dir.join(".version"), "0.9.0\n").unwrap();
+    assert_eq!(mgr.resolve_installed(RuntimeKind::Uv), Some(uv_bin));
+}
+
+#[tokio::test]
+async fn ensure_runtime_with_config_rewrites_github_urls_for_custom_proxy_prefix() {
+    let payload = b"proxied-uv-binary".to_vec();
+    let digest = sha256_hex(&payload);
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_hits_c = Arc::clone(&proxy_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let payload_c = payload.clone();
+    let app = Router::new().route(
+        "/https://github.com/astral-sh/uv/releases/download/0.9.0/uv.exe",
+        get(move || {
+            let body = payload_c.clone();
+            let hits = Arc::clone(&proxy_hits_c);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                body
+            }
+        }),
+    );
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+    let catalog = RuntimeCatalog::from_assets(vec![RuntimeAsset {
+        kind: RuntimeKind::Uv,
+        version: "0.9.0".into(),
+        urls_global: vec![
+            "https://github.com/astral-sh/uv/releases/download/0.9.0/uv.exe".into(),
+        ],
+        urls_china: vec![],
+        sha256: digest,
+        archive_type: ArchiveType::RawBinary,
+        binary_rel_path: "uv.exe".into(),
+    }]);
+    let mgr = RuntimeManager::new(root, catalog);
+    let mirror_cfg = MirrorConfig {
+        github_proxy_prefix: Some(format!("http://127.0.0.1:{port}/")),
+        ..MirrorConfig::default()
+    };
+
+    let bin = mgr
+        .ensure_runtime_with_config(RuntimeKind::Uv, MirrorPreset::Custom, &mirror_cfg, None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&bin).unwrap(), payload);
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+
+    srv.abort();
 }

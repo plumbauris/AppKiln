@@ -229,3 +229,48 @@ async fn port_broker_waits_for_http_ready_and_times_out() {
     .await;
     assert!(err.is_err());
 }
+
+#[test]
+fn job_object_spawn_child_with_log_captures_stdout_and_stderr_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_file = tmp.path().join("nested").join("logs").join("app.log");
+    let job = JobObjectGuard::create().unwrap();
+    let child = job
+        .spawn_child_with_log(
+            &PathBuf::from("python"),
+            &[
+                "-c".into(),
+                "import sys; sys.stdout.write('hello-stdout\\n'); sys.stdout.flush(); \
+                 sys.stderr.write('hello-stderr\\n'); sys.stderr.flush()"
+                    .into(),
+            ],
+            tmp.path(),
+            &HashMap::new(),
+            true,
+            Some(&log_file),
+        )
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(code) = child.try_wait().unwrap() {
+            assert_eq!(code, 0);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child did not exit in time"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let content = std::fs::read_to_string(&log_file).unwrap();
+    assert!(
+        content.contains("hello-stdout"),
+        "expected stdout in log, got: {content:?}"
+    );
+    assert!(
+        content.contains("hello-stderr"),
+        "expected stderr in log, got: {content:?}"
+    );
+}
