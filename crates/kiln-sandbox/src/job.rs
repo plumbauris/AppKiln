@@ -17,7 +17,7 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess,
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
 const INITIAL_PID_CAPACITY: usize = 64;
@@ -190,6 +190,22 @@ impl JobObjectGuard {
         Ok(SpawnedChild {
             pid: pi.dwProcessId,
             process,
+        })
+    }
+
+    /// Assigns an already-spawned process ID to this job object.
+    pub(crate) fn assign_process_id(&self, pid: u32) -> Result<(), SandboxError> {
+        // SAFETY: Requests only the rights required by AssignProcessToJobObject.
+        let handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) }
+            .map_err(|e| {
+                SandboxError::JobObject(format!("OpenProcess failed for pid {pid}: {e}"))
+            })?;
+        let owned = OwnedHandle(handle);
+        // SAFETY: Both `self.handle.0` and `owned.0` are valid handles.
+        unsafe { AssignProcessToJobObject(self.handle.0, owned.0) }.map_err(|e| {
+            SandboxError::JobObject(format!(
+                "AssignProcessToJobObject failed for pid {pid}: {e}"
+            ))
         })
     }
 
