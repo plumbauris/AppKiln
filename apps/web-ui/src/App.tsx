@@ -6,7 +6,7 @@ import {
   RefreshIcon,
   SparkIcon,
 } from "./components/Icons";
-import { persistLocalePreference } from "./i18n";
+import { applyDocumentLang, persistLocalePreference } from "./i18n";
 import type { SupportedLocale } from "./i18n";
 import {
   extractErrorMessage,
@@ -59,6 +59,7 @@ export function App() {
     if (window.location.pathname !== next) {
       window.history.pushState(null, "", next);
     }
+    window.scrollTo({ top: 0 });
     setRoute(next);
   }, []);
 
@@ -75,6 +76,14 @@ export function App() {
       setStatus(nextStatus);
       const nextSettings = await getSettings();
       setSettings(nextSettings);
+      if (
+        isInitial &&
+        !window.localStorage.getItem("appkiln.lang") &&
+        (nextSettings.language === "zh-CN" || nextSettings.language === "en")
+      ) {
+        applyDocumentLang(nextSettings.language);
+        void i18n.changeLanguage(nextSettings.language);
+      }
 
       if (nextStatus.kiln_root) {
         const nextRuntimes = await listRuntimeStatus();
@@ -88,7 +97,7 @@ export function App() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [inDesktop]);
+  }, [i18n, inDesktop]);
 
   useEffect(() => {
     void refreshState(true);
@@ -110,6 +119,7 @@ export function App() {
   function handleWizardComplete(nextStatus: DaemonStatus, nextSettings: Settings) {
     setStatus(nextStatus);
     setSettings(nextSettings);
+    window.scrollTo({ top: 0 });
     void refreshState(false);
   }
 
@@ -338,6 +348,7 @@ export function App() {
             runtimes={runtimes}
             refreshing={refreshing}
             onRefresh={() => void refreshState(false)}
+            onStatusChange={setStatus}
             onSettingsChange={setSettings}
           />
         )}

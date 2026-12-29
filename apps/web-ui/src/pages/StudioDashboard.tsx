@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertIcon,
@@ -12,6 +12,7 @@ import {
 } from "../components/Icons";
 import {
   extractErrorMessage,
+  getDaemonStatus,
   launchM0DemoWindow,
   saveSettings,
 } from "../lib/kilnApi";
@@ -29,6 +30,7 @@ interface StudioDashboardProps {
   runtimes: RuntimeStatus[];
   refreshing: boolean;
   onRefresh: () => void;
+  onStatusChange: (next: DaemonStatus) => void;
   onSettingsChange: (next: Settings) => void;
 }
 
@@ -38,6 +40,7 @@ export function StudioDashboard({
   runtimes,
   refreshing,
   onRefresh,
+  onStatusChange,
   onSettingsChange,
 }: StudioDashboardProps) {
   const { t } = useTranslation();
@@ -47,12 +50,33 @@ export function StudioDashboard({
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
 
+  const runningAppCount = status.running_apps.length;
+
+  useEffect(() => {
+    if (runningAppCount === 0) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void getDaemonStatus()
+        .then((next) => {
+          if (active) onStatusChange(next);
+        })
+        .catch(() => {
+          // Ignore transient poll error; user can click Refresh.
+        });
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [runningAppCount, onStatusChange]);
+
   async function handleLaunchDemo() {
     setActionError(null);
     setLaunching(true);
     try {
       const result = await launchM0DemoWindow();
       setLaunchResult(result);
+      onRefresh();
     } catch (err) {
       setActionError(extractErrorMessage(err));
     } finally {
@@ -457,6 +481,18 @@ export function StudioDashboard({
                   </button>
                 );
               })}
+              {settings.mirrorPreset === "custom" && (
+                <span
+                  className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--kiln-accent-soft)",
+                    borderColor: "var(--kiln-accent)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  {t("dashboard.prefs.custom")}
+                </span>
+              )}
             </fieldset>
 
             <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">

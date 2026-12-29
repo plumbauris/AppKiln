@@ -36,6 +36,14 @@ fn rejects_non_ascii_and_whitespace_kiln_root_paths() {
     }
 
     assert!(KilnRoot::validate_path(Path::new(r"D:\AppKiln")).is_ok());
+    assert!(matches!(
+        KilnRoot::validate_path(Path::new(r"\\?\D:\AppKiln\..\Other")),
+        Err(KilnCoreError::InvalidRootPath(_))
+    ));
+    assert!(matches!(
+        KilnRoot::validate_path(Path::new(r"\\?\D:\App/Kiln")),
+        Err(KilnCoreError::InvalidRootPath(_))
+    ));
     assert!(KilnRoot::validate_path(Path::new(r"D:/AppKiln")).is_ok());
     assert!(KilnRoot::validate_path(Path::new(r"\\?\D:\AppKiln")).is_ok());
 

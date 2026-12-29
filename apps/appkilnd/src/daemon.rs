@@ -4,7 +4,7 @@ use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeManager};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -58,7 +58,7 @@ struct DaemonState {
     bootstrap_path: Option<PathBuf>,
     idle_secs_override: Option<u64>,
     active_clients: HashMap<String, Option<u32>>,
-    running_apps: HashMap<String, u32>,
+    running_apps: HashMap<String, HashSet<u32>>,
     last_activity: Instant,
 }
 
@@ -92,13 +92,13 @@ impl DaemonState {
             }
             _ => true,
         });
-        self.running_apps.retain(|_, pid| {
-            if !kiln_sandbox::is_pid_alive(*pid) {
+        self.running_apps.retain(|_, pids| {
+            let before = pids.len();
+            pids.retain(|pid| kiln_sandbox::is_pid_alive(*pid));
+            if pids.len() < before {
                 pruned = true;
-                false
-            } else {
-                true
             }
+            !pids.is_empty()
         });
         if pruned {
             self.touch_activity();
@@ -163,7 +163,10 @@ impl DaemonHandler {
                 "pong": true,
                 "pid": std::process::id(),
             })),
-            "get_status" => self.status_value(state),
+            "get_status" => {
+                state.prune_dead_pids();
+                self.status_value(state)
+            }
             "get_settings" => {
                 let settings = state
                     .context
@@ -271,7 +274,11 @@ impl DaemonHandler {
                 let raw_app_id = required_non_empty_str(&params, "app_id")?;
                 let app_id = validate_and_normalize_app_id(raw_app_id)?;
                 let pid = required_pid(&params, "pid")?;
-                state.running_apps.insert(app_id.clone(), pid);
+                state
+                    .running_apps
+                    .entry(app_id.clone())
+                    .or_default()
+                    .insert(pid);
                 state.touch_activity();
                 let mut running_apps: Vec<String> = state.running_apps.keys().cloned().collect();
                 running_apps.sort();

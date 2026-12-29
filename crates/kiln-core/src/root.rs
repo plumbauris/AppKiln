@@ -63,20 +63,30 @@ impl KilnRoot {
         }
 
         let mut comps = path.components();
-        match (comps.next(), comps.next()) {
+        let is_verbatim = match (comps.next(), comps.next()) {
             (Some(Component::Prefix(prefix)), Some(Component::RootDir))
-                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+            {
+                matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+            }
             _ => {
                 return Err(KilnCoreError::InvalidRootPath(format!(
                     "path must start with a Windows drive prefix and root separator: {raw}"
                 )));
             }
-        }
+        };
         for comp in comps {
             match comp {
                 Component::Normal(seg) => {
                     let s = seg.to_string_lossy();
-                    if s.contains(['<', '>', ':', '"', '|', '?', '*']) {
+                    if s == ".." {
+                        return Err(KilnCoreError::InvalidRootPath(format!(
+                            "path must not contain '..' or nested root/prefix segments: {raw}"
+                        )));
+                    }
+                    if s.contains(['<', '>', ':', '"', '|', '?', '*'])
+                        || (is_verbatim && s.contains('/'))
+                    {
                         return Err(KilnCoreError::InvalidRootPath(format!(
                             "path contains invalid Windows characters: {raw}"
                         )));

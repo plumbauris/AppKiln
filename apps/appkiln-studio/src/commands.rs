@@ -15,13 +15,15 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, CREATE_NO_WINDOW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW, OpenProcess, TerminateProcess, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UNREGISTER_TIMEOUT: Duration = Duration::from_millis(500);
 const M0_DEMO_APP_ID: &str = "m0demo";
 const M0_DEMO_TITLE: &str = "AppKiln M0 Demo";
+const STUDIO_ICON_ICO: &[u8] = include_bytes!("../icons/icon.ico");
 
 pub struct StudioState {
     pub pipe_name: String,
@@ -129,6 +131,17 @@ fn spawn_detached(program: &Path, args: &[String], creation_flags: u32) -> Resul
     };
 
     Ok(pid)
+}
+
+fn terminate_pid_best_effort(pid: u32) {
+    // SAFETY: `OpenProcess` with `PROCESS_TERMINATE` returns a valid handle on success,
+    // which is closed immediately after `TerminateProcess`.
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(handle, 1);
+            let _ = CloseHandle(handle);
+        }
+    }
 }
 
 fn spawn_daemon_detached(pipe_name: &str) -> Result<u32, String> {
@@ -497,14 +510,20 @@ pub async fn launch_m0_demo_window(
         .map_err(|e| e.to_string())?;
     let workspace_dir = sandbox_dir.join("workspace");
     let webview_dir = sandbox_dir.join("webview2");
+    let kiln_meta_dir = sandbox_dir.join(".kiln");
     fs::create_dir_all(&workspace_dir)
         .map_err(|e| format!("failed to create {}: {e}", workspace_dir.display()))?;
     fs::create_dir_all(&webview_dir)
         .map_err(|e| format!("failed to create {}: {e}", webview_dir.display()))?;
+    fs::create_dir_all(&kiln_meta_dir)
+        .map_err(|e| format!("failed to create {}: {e}", kiln_meta_dir.display()))?;
 
     let index_path = workspace_dir.join("index.html");
     fs::write(&index_path, render_m0_demo_html())
         .map_err(|e| format!("failed to write {}: {e}", index_path.display()))?;
+    let icon_path = kiln_meta_dir.join("icon.ico");
+    fs::write(&icon_path, STUDIO_ICON_ICO)
+        .map_err(|e| format!("failed to write {}: {e}", icon_path.display()))?;
 
     let route_res = rpc_call(
         &state,
@@ -545,10 +564,12 @@ pub async fn launch_m0_demo_window(
         webview_dir.to_string_lossy().into_owned(),
         "--pac-url".to_string(),
         pac_url.clone(),
+        "--icon".to_string(),
+        icon_path.to_string_lossy().into_owned(),
     ];
     let runner_pid = spawn_detached(&runner_bin, &args, DETACHED_PROCESS.0)?;
 
-    rpc_call(
+    if let Err(err) = rpc_call(
         &state,
         "register_running_app",
         json!({
@@ -556,7 +577,11 @@ pub async fn launch_m0_demo_window(
             "pid": runner_pid,
         }),
     )
-    .await?;
+    .await
+    {
+        terminate_pid_best_effort(runner_pid);
+        return Err(err);
+    }
 
     Ok(LaunchDemoResult {
         app_id: M0_DEMO_APP_ID.to_string(),

@@ -64,6 +64,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const rootInputRef = useRef<HTMLInputElement | null>(null);
   const prevStepRef = useRef<StepIndex>(0);
+  const userEditedRootRef = useRef(false);
+  const validateSeqRef = useRef(0);
 
   const rootInputId = useId();
   const rootHintId = useId();
@@ -76,18 +78,14 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
     void suggestKilnRoot()
       .then((suggested) => {
         if (!active) return;
-        if (suggested) {
-          setSuggestedPath(suggested);
-          setRootPath(suggested);
-        } else {
-          setSuggestedPath(null);
-          setRootPath("");
+        setSuggestedPath(suggested ?? null);
+        if (!userEditedRootRef.current) {
+          setRootPath(suggested ?? "");
         }
       })
       .catch(() => {
         if (!active) return;
         setSuggestedPath(null);
-        setRootPath("");
       });
     return () => {
       active = false;
@@ -97,7 +95,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   useEffect(() => {
     if (prevStepRef.current !== step) {
       prevStepRef.current = step;
-      headingRef.current?.focus();
+      window.scrollTo({ top: 0 });
+      headingRef.current?.focus({ preventScroll: true });
     }
   }, [step]);
 
@@ -108,6 +107,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   }
 
   async function validateRootField(raw: string, announceOnError: boolean): Promise<boolean> {
+    const reqId = ++validateSeqRef.current;
     const localMsg = clientRootErrorMessage(raw);
     if (localMsg) {
       setRootError(localMsg);
@@ -116,6 +116,9 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
     }
     try {
       const serverCheck = await validateKilnRoot(raw);
+      if (reqId !== validateSeqRef.current) {
+        return false;
+      }
       if (!serverCheck.valid) {
         const msg = serverCheck.error ?? t("wizard.root.errors.non_ascii");
         setRootError(msg);
@@ -125,7 +128,9 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
     } catch {
       // If backend validation call fails transiently, let configureKilnRoot enforce it on submit.
     }
-    setRootError(null);
+    if (reqId === validateSeqRef.current) {
+      setRootError(null);
+    }
     return true;
   }
 
@@ -228,14 +233,14 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   const rootDescribedBy = rootError ? `${rootHintId} ${rootErrorId}` : rootHintId;
 
   return (
-    <div className="mx-auto max-w-2xl px-5 py-8 sm:py-12">
+    <div className="mx-auto max-w-2xl px-5 py-4 sm:py-5">
       <div className="visually-hidden" aria-live="polite" role="status">
         {announcement}
       </div>
 
-      <div className="mb-7">
+      <div className="mb-4">
         <span
-          className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold tracking-wide"
+          className="inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-xs font-semibold tracking-wide"
           style={{
             backgroundColor: "var(--kiln-accent-soft)",
             color: "var(--kiln-accent)",
@@ -243,15 +248,15 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         >
           {t("wizard.badge")}
         </span>
-        <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
+        <h1 className="mt-2 text-2xl font-bold tracking-tight">
           {t("wizard.title")}
         </h1>
-        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+        <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
           {t("wizard.subtitle")}
         </p>
       </div>
 
-      <nav aria-label={t("wizard.progressLabel")} className="mb-6">
+      <nav aria-label={t("wizard.progressLabel")} className="mb-4">
         <ol className="grid grid-cols-3 gap-2.5">
           {stepsMeta.map((item, idx) => {
             const StepIcon = item.icon;
@@ -307,7 +312,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         </ol>
       </nav>
 
-      <section className="kiln-card rounded-2xl p-6 sm:p-7">
+      <section className="kiln-card rounded-2xl p-5 sm:p-6">
         {submitError && (
           <div
             role="alert"
@@ -346,7 +351,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   <button
                     type="button"
                     onClick={() => {
+                      userEditedRootRef.current = true;
+                      validateSeqRef.current += 1;
                       setRootPath(suggestedPath);
+                      setConfiguredStatus(null);
+                      setHighestStep(0);
                       setRootError(null);
                       setRootTouched(true);
                     }}
@@ -377,7 +386,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 aria-describedby={rootDescribedBy}
                 onChange={(e) => {
                   const next = e.target.value;
+                  userEditedRootRef.current = true;
+                  validateSeqRef.current += 1;
                   setRootPath(next);
+                  setConfiguredStatus(null);
+                  setHighestStep(0);
                   if (rootError && !clientRootErrorMessage(next)) {
                     setRootError(null);
                   }
@@ -397,27 +410,29 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 </p>
               )}
 
-              {rootError ? (
-                <p
-                  id={rootErrorId}
-                  className="mt-2 flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: "var(--kiln-danger)" }}
-                >
-                  <AlertIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{rootError}</span>
-                </p>
-              ) : (
-                rootTouched &&
-                !clientErrorNow && (
+              <div className="mt-2 min-h-5">
+                {rootError ? (
                   <p
-                    className="mt-2 flex items-center gap-1.5 text-xs font-medium"
-                    style={{ color: "var(--kiln-sage)" }}
+                    id={rootErrorId}
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--kiln-danger)" }}
                   >
-                    <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t("wizard.root.validBadge")}</span>
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{rootError}</span>
                   </p>
-                )
-              )}
+                ) : (
+                  rootTouched &&
+                  !clientErrorNow && (
+                    <p
+                      className="flex items-center gap-1.5 text-xs font-medium"
+                      style={{ color: "var(--kiln-sage)" }}
+                    >
+                      <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("wizard.root.validBadge")}</span>
+                    </p>
+                  )
+                )}
+              </div>
             </div>
 
             <div className="mt-7 flex justify-end">
@@ -451,11 +466,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               {t("wizard.steps.network.description")}
             </p>
 
-            <fieldset className="mt-5 space-y-3 border-0 p-0">
-              <legend className="mb-2 text-sm font-medium">{t("wizard.network.mirrorLegend")}</legend>
+            <fieldset className="mt-4 space-y-2.5 border-0 p-0">
+              <legend className="mb-1.5 text-sm font-medium">{t("wizard.network.mirrorLegend")}</legend>
 
               <label
-                className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition"
+                className="flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition"
                 style={{
                   borderColor:
                     mirrorPreset === "global"
@@ -472,7 +487,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   name="mirrorPreset"
                   value="global"
                   checked={mirrorPreset === "global"}
-                  onChange={() => setMirrorPreset("global")}
+                  onChange={() => {
+                    setMirrorPreset("global");
+                    setSavedSettings(null);
+                    setHighestStep((prev) => (prev > 1 ? 1 : prev));
+                  }}
                   className="kiln-accent-check mt-1 h-4 w-4 shrink-0"
                 />
                 <span className="min-w-0 flex-1">
@@ -486,7 +505,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               </label>
 
               <label
-                className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition"
+                className="flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition"
                 style={{
                   borderColor:
                     mirrorPreset === "china"
@@ -503,7 +522,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   name="mirrorPreset"
                   value="china"
                   checked={mirrorPreset === "china"}
-                  onChange={() => setMirrorPreset("china")}
+                  onChange={() => {
+                    setMirrorPreset("china");
+                    setSavedSettings(null);
+                    setHighestStep((prev) => (prev > 1 ? 1 : prev));
+                  }}
                   className="kiln-accent-check mt-1 h-4 w-4 shrink-0"
                 />
                 <span className="min-w-0 flex-1">
@@ -514,7 +537,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     {t("wizard.network.chinaDesc")}
                   </span>
                   <span
-                    className="font-mono-tech mt-2 block break-all rounded-lg px-2.5 py-2 text-[11px] leading-relaxed"
+                    className="font-mono-tech mt-2 block overflow-x-auto whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
                     style={{
                       backgroundColor: "var(--kiln-surface-muted)",
                       color: "var(--kiln-ink-muted)",
@@ -531,7 +554,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
             </fieldset>
 
             <div
-              className="mt-5 rounded-xl border p-4"
+              className="mt-3 rounded-xl border p-3"
               style={{
                 borderColor: "var(--kiln-border)",
                 backgroundColor: "var(--kiln-surface-muted)",
@@ -542,7 +565,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   type="checkbox"
                   name="inheritSystemProxy"
                   checked={inheritSystemProxy}
-                  onChange={(e) => setInheritSystemProxy(e.target.checked)}
+                  onChange={(e) => {
+                    setInheritSystemProxy(e.target.checked);
+                    setSavedSettings(null);
+                    setHighestStep((prev) => (prev > 1 ? 1 : prev));
+                  }}
                   className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
                 />
                 <span>
@@ -556,7 +583,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               </label>
             </div>
 
-            <div className="mt-7 flex items-center justify-between gap-3">
+            <div className="mt-4 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => setStep(0)}

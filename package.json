@@ -3,5 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "scripts": {}
+  "scripts": {
+    "test:ui": "pnpm --dir apps/web-ui test",
+    "build:ui": "pnpm --dir apps/web-ui build",
+    "dev:studio": "pnpm --dir apps/web-ui exec tauri dev --config ../appkiln-studio/tauri.conf.json -- --no-default-features",
+    "build:release": "pnpm --dir apps/web-ui build && cargo build --release --workspace"
+  }
 }
