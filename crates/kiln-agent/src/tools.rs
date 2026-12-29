@@ -1,5 +1,8 @@
 use crate::error::AgentError;
-use crate::policy::{is_blocked_secret_filename, is_reparse_or_symlink, normalize_win_segment, ToolPolicyGate};
+use crate::policy::{
+    is_blocked_secret_filename, is_reparse_or_symlink, normalize_win_segment, PolicyDecision,
+    ToolPolicyGate,
+};
 use crate::provider::ToolDefinition;
 use kiln_core::{KilnManifest, SecretRedactor};
 use kiln_sandbox::{CommandSpec, SandboxContext, SandboxDriver};
@@ -341,6 +344,7 @@ impl WorkspaceToolbox {
                 &query_cmp,
                 case_sensitive,
                 max_results,
+                &self.redactor,
                 &mut matches,
                 &mut truncated,
             );
@@ -351,6 +355,7 @@ impl WorkspaceToolbox {
                 &query_cmp,
                 case_sensitive,
                 max_results,
+                &self.redactor,
                 &mut matches,
                 &mut truncated,
             )?;
@@ -684,6 +689,68 @@ impl WorkspaceToolbox {
             .validate()
             .map_err(|e| AgentError::ToolExecution(format!("manifest validation failed: {e}")))?;
 
+        // Prevent erasing existing protected userdata_paths entries.
+        let existing_userdata = self
+            .current_manifest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .userdata_paths
+            .clone();
+        let new_userdata_norm: BTreeSet<String> = manifest
+            .userdata_paths
+            .iter()
+            .map(|p| normalize_userdata_entry(p))
+            .filter(|p| !p.is_empty())
+            .collect();
+        for protected in &existing_userdata {
+            let norm = normalize_userdata_entry(protected);
+            if !norm.is_empty() && !new_userdata_norm.contains(&norm) {
+                return Err(AgentError::PolicyDenied(format!(
+                    "manifest update must not remove existing userdataPaths entry: {protected:?}"
+                )));
+            }
+        }
+
+        // Validate manifest cwd and build.staticDist paths stay inside workspace/.
+        if let Some(cwd) = &manifest.start.cwd {
+            self.policy.check_read_path(cwd)?;
+        }
+        for step in &manifest.setup {
+            if let Some(cwd) = &step.cwd {
+                self.policy.check_read_path(cwd)?;
+            }
+        }
+        if let Some(build) = &manifest.build {
+            let (_, rel) = self.policy.check_read_path(build.static_dist.as_str()).and_then(|_| {
+                self.policy.check_write_path_with_rel(build.static_dist.as_str())
+            })?;
+            if rel.as_os_str().is_empty() {
+                return Err(AgentError::PolicyDenied(
+                    "build.staticDist must not point to workspace root".into(),
+                ));
+            }
+        }
+
+        // Verify manifest commands are never Red-classified.
+        let mut manifest_cmds: Vec<(String, &str, &[String])> = vec![(
+            "start".into(),
+            manifest.start.cmd.as_str(),
+            manifest.start.args.as_slice(),
+        )];
+        for (i, step) in manifest.setup.iter().enumerate() {
+            manifest_cmds.push((format!("setup[{i}]"), step.cmd.as_str(), step.args.as_slice()));
+        }
+        if let Some(build) = &manifest.build {
+            manifest_cmds.push(("build".into(), build.cmd.as_str(), build.args.as_slice()));
+        }
+        for (label, cmd, cmd_args) in manifest_cmds {
+            if let PolicyDecision::Deny { reason } = self.policy.classify_command(cmd, cmd_args) {
+                return Err(AgentError::PolicyDenied(format!(
+                    "manifest {label} command denied by policy: {reason}"
+                )));
+            }
+        }
+
         let sandbox_dir = self.policy.sandbox_dir();
         if let Ok(sb_meta) = fs::symlink_metadata(sandbox_dir) {
             if is_reparse_or_symlink(&sb_meta) {
@@ -793,6 +860,7 @@ fn search_in_dir(
     query_cmp: &str,
     case_sensitive: bool,
     max_results: usize,
+    redactor: &SecretRedactor,
     matches: &mut Vec<String>,
     truncated: &mut bool,
 ) -> Result<(), AgentError> {
@@ -824,20 +892,40 @@ fn search_in_dir(
             continue;
         }
         if meta.is_dir() {
-            search_in_dir(ws, &path, query_cmp, case_sensitive, max_results, matches, truncated)?;
+            search_in_dir(
+                ws,
+                &path,
+                query_cmp,
+                case_sensitive,
+                max_results,
+                redactor,
+                matches,
+                truncated,
+            )?;
         } else if meta.is_file() && !is_blocked_secret_filename(&name) {
-            search_in_file(ws, &path, query_cmp, case_sensitive, max_results, matches, truncated);
+            search_in_file(
+                ws,
+                &path,
+                query_cmp,
+                case_sensitive,
+                max_results,
+                redactor,
+                matches,
+                truncated,
+            );
         }
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_in_file(
     ws: &Path,
     path: &Path,
     query_cmp: &str,
     case_sensitive: bool,
     max_results: usize,
+    redactor: &SecretRedactor,
     matches: &mut Vec<String>,
     truncated: &mut bool,
 ) {
@@ -883,7 +971,9 @@ fn search_in_file(
                 *truncated = true;
                 return;
             }
-            let snippet = truncate_chars(line, MAX_SEARCH_LINE_CHARS);
+            // ALWAYS redact BEFORE truncating so secrets spanning column 400 never leak.
+            let redacted = redactor.redact(line);
+            let snippet = truncate_chars(&redacted, MAX_SEARCH_LINE_CHARS);
             matches.push(format!("{rel_str}:{}: {snippet}", idx + 1));
         }
     }
@@ -1027,22 +1117,27 @@ fn matches_any_userdata_pattern(rel_path: &str, patterns: &[String]) -> bool {
         .any(|pat| matches_userdata_pattern(rel_path, pat))
 }
 
-fn matches_userdata_pattern(rel_path: &str, pattern: &str) -> bool {
-    let pat = pattern.trim().replace('\\', "/");
-    let pat = pat.trim_start_matches("./").trim_end_matches('/');
-    if pat.is_empty() {
-        return false;
-    }
-    let rel = rel_path.replace('\\', "/");
-    let rel = rel.trim_start_matches("./").trim_end_matches('/');
-    if rel.is_empty() {
-        return false;
-    }
+fn normalize_userdata_entry(raw: &str) -> String {
+    let unified = raw.trim().replace('\\', "/");
+    let trimmed = unified.trim_start_matches("./").trim_end_matches('/');
+    trimmed
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(normalize_win_segment)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
 
-    #[cfg(windows)]
-    let (rel_cmp, pat_cmp) = (rel.to_ascii_lowercase(), pat.to_ascii_lowercase());
-    #[cfg(not(windows))]
-    let (rel_cmp, pat_cmp) = (rel.to_string(), pat.to_string());
+fn matches_userdata_pattern(rel_path: &str, pattern: &str) -> bool {
+    let pat_cmp = normalize_userdata_entry(pattern);
+    if pat_cmp.is_empty() {
+        return false;
+    }
+    let rel_cmp = normalize_userdata_entry(rel_path);
+    if rel_cmp.is_empty() {
+        return false;
+    }
 
     if !pat_cmp.contains('/') {
         let has_glob = pat_cmp.contains('*') || pat_cmp.contains('?');

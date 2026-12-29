@@ -787,3 +787,268 @@ async fn delete_file_batch_requires_approval_and_run_command_checks_cwd_and_boun
     assert!(!out.contains("sk-boundary-secret"));
     assert!(out.contains("truncated"));
 }
+
+#[tokio::test]
+async fn delete_file_blocks_userdata_trailing_dot_and_space_bypasses() {
+    let (_sb, _outside, sandbox_dir, workspace_dir) = make_sandbox("demo-app");
+    fs::create_dir_all(workspace_dir.join("data")).unwrap();
+    fs::write(workspace_dir.join("data/app.db"), "db-bytes").unwrap();
+    fs::write(workspace_dir.join("data/notes.txt"), "user-notes").unwrap();
+
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::AllowOnce,
+    ));
+    let driver = Arc::new(FakeSandboxDriver::new(CommandOutput {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    }));
+    let (_gate, toolbox) = make_toolbox(
+        sandbox_dir,
+        "demo-app",
+        prompter,
+        driver,
+        SecretRedactor::default(),
+    );
+
+    assert!(toolbox
+        .execute("delete_file", json!({ "path": "data/app.db." }))
+        .await
+        .is_err());
+    assert!(toolbox
+        .execute("delete_file", json!({ "path": "data./notes.txt" }))
+        .await
+        .is_err());
+    assert!(toolbox
+        .execute("delete_file", json!({ "path": "data.", "recursive": true }))
+        .await
+        .is_err());
+    assert!(workspace_dir.join("data/app.db").exists());
+    assert!(workspace_dir.join("data/notes.txt").exists());
+}
+
+#[test]
+fn command_classifier_blocks_git_secret_reads_red_bypasses_escapes_and_unsafe_pkg_flags() {
+    let (_sb, outside, sandbox_dir, workspace_dir) = make_sandbox("demo-app");
+    let junction = workspace_dir.join("escape");
+    create_ntfs_junction(&junction, outside.path());
+
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::Deny,
+    ));
+    let gate = ToolPolicyGate::new(sandbox_dir, "demo-app".into(), prompter);
+
+    // Finding 2: git diff --no-index .env /dev/null and git show HEAD:.env must NOT be Green.
+    for (cmd, a) in [
+        ("git", args(&["diff", "--no-index", ".env", "/dev/null"])),
+        ("git", args(&["show", "HEAD:.env"])),
+        ("git", args(&["show", ":.env"])),
+        ("git", args(&["show", "HEAD:sub/.env.local"])),
+        ("git", args(&["diff", "--no-index", "a.txt", "b.txt"])),
+    ] {
+        assert_ne!(
+            gate.classify_command(cmd, &a),
+            PolicyDecision::Allow,
+            "expected non-Green for {cmd} {a:?}"
+        );
+    }
+
+    // Finding 3: Red-tier bypass hardening.
+    for (cmd, a) in [
+        ("format.com", args(&["C:"])),
+        ("reg.exe.", args(&["add", r"HKCU\Software\Evil"])),
+        ("runas.exe.", args(&["/user:admin", "cmd"])),
+        ("net1", args(&["user", "evil", "pass", "/add"])),
+        ("cmd", args(&["/c", "schtasks /create /tn evil"])),
+        ("powershell", args(&["-Command", "-Verb  RunAs"])),
+        (
+            "powershell",
+            args(&["-Command", "Get-Content ${env:USERPROFILE}\\.ssh\\id_rsa"]),
+        ),
+        (
+            "type",
+            args(&[r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies"]),
+        ),
+        ("type", args(&["Cookies"])),
+        ("type", args(&["foo.dpapi"])),
+        ("type", args(&[r"\\localhost\c$\windows\win.ini"])),
+        ("type", args(&[r"C:\PROGRA~1\App\secret.txt"])),
+        ("type", args(&[r"%SystemRoot%\win.ini"])),
+        ("type", args(&[r"%WINDIR%\win.ini"])),
+        ("type", args(&[r"%ProgramFiles%\app\x"])),
+        ("type", args(&[r"%HOME%\.ssh\id_rsa"])),
+        ("type", args(&["$HOME/notes.txt"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::Deny { reason } => assert!(!reason.is_empty()),
+            other => panic!("expected Red for {cmd} {a:?}, got {other:?}"),
+        }
+    }
+
+    // Finding 6: Workspace escape gaps including nonexistent path beneath junction.
+    let junction_new_file = workspace_dir.join("escape").join("new.txt");
+    for (cmd, a) in [
+        ("type", args(&[r"--flag:..\outside"])),
+        ("type", args(&[r"\Users\victim\secret.txt"])),
+        ("type", args(&[r"-I..\outside"])),
+        ("type", args(&["file:///C:/tmp/secret.txt"])),
+        ("type", args(&["/dev/null"])),
+        ("type", args(&[&junction_new_file.to_string_lossy()])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(_) | PolicyDecision::Deny { .. } => {}
+            PolicyDecision::Allow => panic!("expected non-Green for {cmd} {a:?}"),
+        }
+    }
+    // Also verify pnpm build with a nonexistent target beneath a junction is NOT Green.
+    assert!(matches!(
+        gate.classify_command("node", &args(&["--check", &junction_new_file.to_string_lossy()])),
+        PolicyDecision::RequireApproval(_)
+    ));
+
+    // Finding 7: Package manager flag smuggling & remote npx must be Yellow (NOT Green).
+    for (cmd, a) in [
+        ("pnpm", args(&["install", "--config.script-shell=powershell"])),
+        ("pnpm", args(&["install", "--script-shell", "cmd"])),
+        ("pnpm", args(&["install", "--dir", "other"])),
+        ("pnpm", args(&["install", "-C", "other"])),
+        ("npm", args(&["install", "--prefix", "other"])),
+        ("npm", args(&["install", "-g", "evil"])),
+        ("pnpm", args(&["run", "custom"])),
+        ("pnpm", args(&["exec", "something"])),
+        ("npx", args(&["evil-pkg"])),
+        ("npx", args(&["tsc", "--noEmit"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(_) => {}
+            other => panic!("expected Yellow for {cmd} {a:?}, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        gate.classify_command("npx", &args(&["--no-install", "tsc", "--noEmit"])),
+        PolicyDecision::Allow
+    );
+
+    let _ = fs::remove_dir(&junction);
+}
+
+#[tokio::test]
+async fn search_text_redacts_secret_spanning_column_400() {
+    let (_sb, _outside, sandbox_dir, workspace_dir) = make_sandbox("demo-app");
+    let secret = "sk-col400-spanning-secret-abcdef123456";
+    let prefix = "a".repeat(390);
+    fs::write(workspace_dir.join("wide.txt"), format!("{prefix}{secret}zzz\n")).unwrap();
+
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::AllowOnce,
+    ));
+    let driver = Arc::new(FakeSandboxDriver::new(CommandOutput {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    }));
+    let (_gate, toolbox) = make_toolbox(
+        sandbox_dir,
+        "demo-app",
+        prompter,
+        driver,
+        SecretRedactor::new([secret.to_string()]),
+    );
+
+    let out = toolbox
+        .execute("search_text", json!({ "query": "aaaa" }))
+        .await
+        .unwrap();
+    assert!(!out.contains("sk-col400"));
+    assert!(!out.contains(secret));
+}
+
+#[tokio::test]
+async fn write_manifest_rejects_dropping_userdata_escaping_paths_and_red_commands() {
+    let (_sb, _outside, sandbox_dir, _ws) = make_sandbox("demo-app");
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::AllowOnce,
+    ));
+    let driver = Arc::new(FakeSandboxDriver::new(CommandOutput {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    }));
+    let (_gate, toolbox) = make_toolbox(
+        sandbox_dir,
+        "demo-app",
+        prompter,
+        driver,
+        SecretRedactor::default(),
+    );
+
+    // 1. Reject removing existing userdata_paths entries.
+    let mut dropped_userdata = KilnManifest::sample_web("demo-app", "Demo App");
+    dropped_userdata.userdata_paths.clear();
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(dropped_userdata).unwrap() }),
+        )
+        .await
+        .is_err());
+
+    // 2. Reject escaping build.staticDist.
+    let mut escaped_dist = KilnManifest::sample_web("demo-app", "Demo App");
+    escaped_dist.build.as_mut().unwrap().static_dist = "../../outside".into();
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(escaped_dist).unwrap() }),
+        )
+        .await
+        .is_err());
+
+    // 3. Reject escaping start.cwd.
+    let mut escaped_cwd = KilnManifest::sample_web("demo-app", "Demo App");
+    escaped_cwd.start.cwd = Some("../outside".into());
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(escaped_cwd).unwrap() }),
+        )
+        .await
+        .is_err());
+
+    // 4. Reject Red command in start/setup/build.
+    let mut red_start = KilnManifest::sample_web("demo-app", "Demo App");
+    red_start.start.cmd = "reg".into();
+    red_start.start.args = args(&["add", r"HKCU\Software\Evil"]);
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(red_start).unwrap() }),
+        )
+        .await
+        .is_err());
+
+    let mut red_setup = KilnManifest::sample_web("demo-app", "Demo App");
+    red_setup.setup[0].cmd = "schtasks".into();
+    red_setup.setup[0].args = args(&["/create", "/tn", "evil"]);
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(red_setup).unwrap() }),
+        )
+        .await
+        .is_err());
+
+    let mut red_build = KilnManifest::sample_web("demo-app", "Demo App");
+    red_build.build.as_mut().unwrap().cmd = "runas".into();
+    assert!(toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(red_build).unwrap() }),
+        )
+        .await
+        .is_err());
+}

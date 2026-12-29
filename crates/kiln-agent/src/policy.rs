@@ -157,12 +157,12 @@ impl ToolPolicyGate {
         }
 
         let raw_command = format_raw_command(trimmed_cmd, args);
-        let exe_full = command_basename(trimmed_cmd).to_ascii_lowercase();
-        let exe_stem = strip_exe_suffix(&exe_full).to_string();
+        let exe_full = normalize_win_segment(command_basename(trimmed_cmd));
+        let exe_stem = strip_exe_or_com_suffix(&exe_full).to_string();
         let has_path_sep = trimmed_cmd.contains('/') || trimmed_cmd.contains('\\');
 
         // Tier 1: Red (always hard-denied, never bypassed by TrustSession).
-        if let Some(reason) = check_red_rules(&exe_stem, trimmed_cmd, args) {
+        if let Some(reason) = check_red_rules(&exe_stem, &exe_full, trimmed_cmd, args) {
             return PolicyDecision::Deny { reason };
         }
 
@@ -246,6 +246,11 @@ impl ToolPolicyGate {
                 )));
             }
             let normalized = normalize_win_segment(seg);
+            if normalized.is_empty() {
+                return Err(AgentError::PolicyDenied(format!(
+                    "invalid path segment in: {raw:?}"
+                )));
+            }
             if normalized == ".kiln" {
                 return Err(AgentError::PolicyDenied(format!(
                     "access to .kiln metadata is forbidden: {raw:?}"
@@ -281,7 +286,10 @@ impl ToolPolicyGate {
         }
 
         // Check workspace root and every existing ancestor down to the target for symlinks/junctions
-        // and verify canonical containment inside workspace_dir.
+        // and verify canonical containment inside workspace_dir. Capture the canonical relative
+        // prefix so trailing dots/spaces and NTFS 8.3 short names cannot bypass downstream guards.
+        let mut canonical_rel: Option<PathBuf> = None;
+        let mut matched_len = 0usize;
         match fs::symlink_metadata(&self.workspace_dir) {
             Ok(ws_meta) => {
                 if is_reparse_or_symlink(&ws_meta) {
@@ -335,6 +343,11 @@ impl ToolPolicyGate {
                                     )));
                                 }
                             }
+                            canonical_rel = canonical_cur
+                                .strip_prefix(&canonical_ws)
+                                .ok()
+                                .map(Path::to_path_buf);
+                            matched_len = idx + 1;
                         }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                         Err(e) => {
@@ -355,12 +368,15 @@ impl ToolPolicyGate {
             }
         }
 
-        let mut rel = PathBuf::new();
-        let mut abs = self.workspace_dir.clone();
-        for seg in clean_segments {
-            rel.push(&seg);
-            abs.push(&seg);
+        let mut rel = canonical_rel.unwrap_or_default();
+        for seg in &clean_segments[matched_len..] {
+            rel.push(seg.trim_end_matches(|c: char| c == ' ' || c == '.'));
         }
+        let abs = if rel.as_os_str().is_empty() {
+            self.workspace_dir.clone()
+        } else {
+            self.workspace_dir.join(&rel)
+        };
         Ok((abs, rel))
     }
 
@@ -571,23 +587,43 @@ fn command_basename(cmd: &str) -> &str {
     cmd.rsplit(['/', '\\']).next().unwrap_or(cmd)
 }
 
-fn strip_exe_suffix(name: &str) -> &str {
-    name.strip_suffix(".exe").unwrap_or(name)
+fn strip_exe_or_com_suffix(name: &str) -> &str {
+    name.strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".com"))
+        .unwrap_or(name)
 }
 
-fn check_red_rules(exe_stem: &str, cmd: &str, args: &[String]) -> Option<String> {
-    // Privilege escalation binaries.
-    if matches!(exe_stem, "runas" | "gsudo" | "sudo") {
-        return Some(format!("privilege escalation command '{exe_stem}' is forbidden"));
+fn collapse_whitespace_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() && !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            in_ws = false;
+        }
     }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
-    // Registry, firewall, services, scheduled tasks, boot, disk, system admin tools.
-    if matches!(exe_stem, "reg" | "regedit" | "regedt32") {
-        return Some(format!("Windows registry command '{exe_stem}' is forbidden"));
-    }
-    if matches!(
-        exe_stem,
-        "netsh"
+fn is_red_binary(stem: &str) -> bool {
+    matches!(
+        stem,
+        "runas"
+            | "gsudo"
+            | "sudo"
+            | "reg"
+            | "regedit"
+            | "regedt32"
+            | "netsh"
+            | "net1"
             | "schtasks"
             | "sc"
             | "bcdedit"
@@ -602,8 +638,24 @@ fn check_red_rules(exe_stem: &str, cmd: &str, args: &[String]) -> Option<String>
             | "vssadmin"
             | "pnputil"
             | "wevtutil"
-    ) {
-        return Some(format!("system administration command '{exe_stem}' is forbidden"));
+    )
+}
+
+fn git_arg_references_secret(arg: &str) -> bool {
+    for part in arg.split(':') {
+        for seg in part.split(['/', '\\']) {
+            if !seg.is_empty() && is_blocked_secret_filename(seg) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -> Option<String> {
+    // Privilege escalation, registry, firewall, services, scheduled tasks, boot, disk, admin tools.
+    if is_red_binary(exe_stem) {
+        return Some(format!("forbidden system or privilege command '{exe_stem}'"));
     }
     if exe_stem == "net" {
         if let Some(sub) = args.first().map(|s| s.to_ascii_lowercase()) {
@@ -616,31 +668,61 @@ fn check_red_rules(exe_stem: &str, cmd: &str, args: &[String]) -> Option<String>
         }
     }
 
-    // `-Verb RunAs` in args (e.g. PowerShell Start-Process ... -Verb RunAs).
-    let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
-    let joined_lower = lower_args.join(" ");
-    if joined_lower.contains("-verb runas")
-        || joined_lower.contains("-verb:runas")
-        || joined_lower.contains("-verb \"runas\"")
-        || joined_lower.contains("-verb 'runas'")
-    {
+    // Prevent git commands (including rev-specs like `HEAD:.env`, `:.env`, `--no-index .env`)
+    // from reading blocked secret/.env files.
+    if exe_stem == "git" && args.iter().any(|a| git_arg_references_secret(a)) {
+        return Some("git command referencing secret or .env file is forbidden".into());
+    }
+
+    // Collapse runs of whitespace across args so `-Verb  RunAs` and wrapped strings are caught.
+    let collapsed_args: Vec<String> = args.iter().map(|a| collapse_whitespace_lower(a)).collect();
+    let joined_collapsed = collapse_whitespace_lower(&args.join(" "));
+    let joined_unquoted = joined_collapsed.replace(['"', '\''], "");
+
+    if joined_unquoted.contains("-verb runas") || joined_unquoted.contains("-verb:runas") {
         return Some("privilege escalation via -Verb RunAs is forbidden".into());
     }
-    for pair in lower_args.windows(2) {
+    for pair in collapsed_args.windows(2) {
         if pair[0] == "-verb" && pair[1].trim_matches(|c| c == '"' || c == '\'') == "runas" {
             return Some("privilege escalation via -Verb RunAs is forbidden".into());
         }
     }
 
-    // Wrapped registry mutations inside shells/scripts.
-    if joined_lower.contains("reg add")
-        || joined_lower.contains("reg delete")
-        || joined_lower.contains("reg import")
-        || joined_lower.contains("regedit")
-        || joined_lower.contains("hkcu:\\")
-        || joined_lower.contains("hklm:\\")
+    // Wrapped registry mutations / hive references inside any command string.
+    let normalized_joined = joined_unquoted.replace('/', "\\");
+    if normalized_joined.contains("reg add")
+        || normalized_joined.contains("reg delete")
+        || normalized_joined.contains("reg import")
+        || normalized_joined.contains("regedit")
+        || normalized_joined.contains("hkcu\\")
+        || normalized_joined.contains("hklm\\")
+        || normalized_joined.contains("hkcu:\\")
+        || normalized_joined.contains("hklm:\\")
+        || normalized_joined.contains("hkey_current_user")
+        || normalized_joined.contains("hkey_local_machine")
     {
         return Some("Windows registry manipulation is forbidden".into());
+    }
+
+    // Scan wrapped shell command strings with word-boundary checks for Red binaries.
+    if is_shell_or_script(exe_stem, exe_full) {
+        for raw_arg in args {
+            for token in raw_arg.split(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '&' | '|' | ';' | '(' | ')' | '"' | '\'' | '`' | '<' | '>' | ',' | '=')
+            }) {
+                if token.is_empty() {
+                    continue;
+                }
+                let tok_norm = normalize_win_segment(command_basename(token));
+                let tok_stem = strip_exe_or_com_suffix(&tok_norm);
+                if is_red_binary(tok_stem) {
+                    return Some(format!(
+                        "wrapped shell invocation of forbidden command '{tok_stem}' is forbidden"
+                    ));
+                }
+            }
+        }
     }
 
     // Sensitive host paths in cmd or any argument.
@@ -674,32 +756,62 @@ fn find_sensitive_host_path(raw: &str) -> Option<&'static str> {
         ("appdata\\local\\microsoft\\edge", "Edge profile data"),
         ("login data", "browser Login Data"),
         (":\\windows", "Windows system directory"),
+        ("\\windows\\", "Windows system directory"),
         ("\\system32", "System32 directory"),
         (":\\program files", "Program Files directory"),
+        ("progra~1", "Program Files directory"),
+        ("progra~2", "Program Files (x86) directory"),
         ("%userprofile%", "%USERPROFILE%"),
         ("$env:userprofile", "$env:USERPROFILE"),
+        ("${env:userprofile}", "${env:USERPROFILE}"),
         ("%appdata%", "%APPDATA%"),
         ("$env:appdata", "$env:APPDATA"),
+        ("${env:appdata}", "${env:APPDATA}"),
         ("%localappdata%", "%LOCALAPPDATA%"),
         ("$env:localappdata", "$env:LOCALAPPDATA"),
+        ("${env:localappdata}", "${env:LOCALAPPDATA}"),
+        ("%systemroot%", "%SystemRoot%"),
+        ("$env:systemroot", "$env:SystemRoot"),
+        ("${env:systemroot}", "${env:SystemRoot}"),
+        ("%windir%", "%WINDIR%"),
+        ("$env:windir", "$env:WINDIR"),
+        ("${env:windir}", "${env:WINDIR}"),
+        ("%programfiles%", "%ProgramFiles%"),
+        ("$env:programfiles", "$env:ProgramFiles"),
+        ("${env:programfiles}", "${env:ProgramFiles}"),
+        ("%programfiles(x86)%", "%ProgramFiles(x86)%"),
+        ("$env:programfiles(x86)", "$env:ProgramFiles(x86)"),
+        ("${env:programfiles(x86)}", "${env:ProgramFiles(x86)}"),
+        ("%home%", "%HOME%"),
     ] {
         if normalized.contains(needle) {
             return Some(label);
         }
     }
+    if normalized.ends_with("\\windows") {
+        return Some("Windows system directory");
+    }
 
     for seg in normalized.split(|c: char| {
         c == '\\'
             || c.is_whitespace()
-            || matches!(c, '"' | '\'' | '=' | '(' | ')' | ';' | ',' | '&' | '|' | '>' | '<')
+            || matches!(
+                c,
+                '"' | '\'' | '=' | '(' | ')' | ';' | ',' | '&' | '|' | '>' | '<' | ':' | '`'
+            )
     }) {
         let trimmed = seg.trim_end_matches('.');
+        if trimmed.ends_with(".dpapi") {
+            return Some("DPAPI secret file");
+        }
         match trimmed {
             ".ssh" => return Some(".ssh"),
             ".aws" => return Some(".aws"),
             ".gnupg" => return Some(".gnupg"),
             ".kiln" => return Some(".kiln"),
             "secrets.dpapi" => return Some("secrets.dpapi"),
+            "cookies" | "cookies-journal" | "cookies.sqlite" => return Some("browser Cookies"),
+            "$home" => return Some("$HOME"),
             _ => {}
         }
     }
@@ -749,6 +861,8 @@ fn has_dangerous_git_flag(args: &[String]) -> bool {
             || lower.starts_with("--config-env")
             || lower.starts_with("--output")
             || lower == "--ext-diff"
+            || lower == "--no-index"
+            || lower.starts_with("--no-index=")
         {
             return true;
         }
@@ -822,6 +936,22 @@ fn arg_escapes_workspace(arg: &str, workspace_dir: &Path) -> bool {
             return true;
         }
     }
+    let lower = candidate.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        if let Some((_, val)) = candidate.split_once(':') {
+            let val_trimmed = val.trim().trim_matches(|c| c == '"' || c == '\'');
+            if single_value_escapes_workspace(val_trimmed, workspace_dir) {
+                return true;
+            }
+        }
+    }
+    // Check short-flag prefixes such as `-I..\outside` or `-oC:\other`.
+    if candidate.starts_with('-') && !candidate.starts_with("--") && candidate.len() > 2 {
+        let rest = candidate[2..].trim().trim_matches(|c| c == '"' || c == '\'');
+        if single_value_escapes_workspace(rest, workspace_dir) {
+            return true;
+        }
+    }
     false
 }
 
@@ -833,32 +963,122 @@ fn single_value_escapes_workspace(val: &str, workspace_dir: &Path) -> bool {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return false;
     }
+    if lower.starts_with("file:") {
+        return true;
+    }
     if val == "~" || val.starts_with("~/") || val.starts_with("~\\") {
+        return true;
+    }
+    if val.starts_with('\\') {
         return true;
     }
     if val.split(['/', '\\']).any(|seg| seg == "..") {
         return true;
     }
 
-    // Check Windows drive or UNC path.
+    // Check Windows drive or UNC path by walking existing ancestors for reparse points
+    // and canonical containment (so nonexistent tails under a workspace junction cannot slip by).
     let path = Path::new(val);
-    let is_win_abs = path
-        .components()
-        .next()
-        .is_some_and(|c| matches!(c, Component::Prefix(p) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _))));
+    let is_win_abs = path.components().next().is_some_and(|c| {
+        matches!(
+            c,
+            Component::Prefix(p)
+                if matches!(
+                    p.kind(),
+                    Prefix::Disk(_)
+                        | Prefix::VerbatimDisk(_)
+                        | Prefix::UNC(_, _)
+                        | Prefix::VerbatimUNC(_, _)
+                )
+        )
+    });
     if is_win_abs {
-        if let (Ok(canon_ws), Ok(canon_target)) = (fs::canonicalize(workspace_dir), fs::canonicalize(path)) {
-            return !canon_target.starts_with(&canon_ws);
-        }
-        return !path.starts_with(workspace_dir);
+        return win_abs_escapes_workspace(path, workspace_dir);
     }
 
     // Check common POSIX root paths.
     for prefix in [
-        "/etc", "/usr", "/var", "/tmp", "/home", "/root", "/mnt", "/proc", "/sys", "/opt", "/bin",
-        "/sbin",
+        "/dev", "/etc", "/usr", "/var", "/tmp", "/home", "/root", "/mnt", "/proc", "/sys", "/opt",
+        "/bin", "/sbin", "/users",
     ] {
         if lower == prefix || lower.starts_with(&format!("{prefix}/")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn win_abs_escapes_workspace(path: &Path, workspace_dir: &Path) -> bool {
+    let Ok(ws_meta) = fs::symlink_metadata(workspace_dir) else {
+        return true;
+    };
+    if is_reparse_or_symlink(&ws_meta) {
+        return true;
+    }
+    let Ok(canon_ws) = fs::canonicalize(workspace_dir) else {
+        return true;
+    };
+
+    // Walk up until we find the deepest existing ancestor of `path`.
+    let mut cursor = Some(path);
+    while let Some(cur) = cursor {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) {
+                    return true;
+                }
+                let Ok(canon_cur) = fs::canonicalize(cur) else {
+                    return true;
+                };
+                if !canon_cur.starts_with(&canon_ws) {
+                    return true;
+                }
+                // Verify no intermediate ancestor between `canon_ws` and `canon_cur` is a reparse point.
+                if let Ok(rel) = canon_cur.strip_prefix(&canon_ws) {
+                    let mut check = workspace_dir.to_path_buf();
+                    for comp in rel.components() {
+                        check.push(comp);
+                        match fs::symlink_metadata(&check) {
+                            Ok(m) if !is_reparse_or_symlink(&m) => {}
+                            _ => return true,
+                        }
+                    }
+                }
+                return false;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                cursor = cur.parent();
+            }
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+fn has_unsafe_pkg_manager_flag(args: &[String]) -> bool {
+    for arg in args {
+        let lower = arg.to_ascii_lowercase();
+        if lower == "--script-shell"
+            || lower.starts_with("--script-shell=")
+            || lower == "--config.script-shell"
+            || lower.starts_with("--config.script-shell=")
+            || (lower.starts_with("--config.") && lower.contains("script-shell"))
+            || lower == "--dir"
+            || lower.starts_with("--dir=")
+            || lower == "--config.dir"
+            || lower.starts_with("--config.dir=")
+            || lower == "--prefix"
+            || lower.starts_with("--prefix=")
+            || lower == "--config.prefix"
+            || lower.starts_with("--config.prefix=")
+            || lower == "--global"
+            || lower.starts_with("--global=")
+            || lower == "--config.global"
+            || lower.starts_with("--config.global=")
+            || arg == "-C"
+            || (arg.starts_with("-C") && arg.len() > 2)
+            || arg == "-g"
+        {
             return true;
         }
     }
@@ -876,24 +1096,41 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
             (Some("pip"), Some("install" | "list" | "show" | "check" | "freeze" | "compile")) => true,
             _ => false,
         },
-        "pnpm" => match (first, second) {
-            (Some("--version" | "-v"), None) => true,
-            (Some("install" | "i" | "build" | "test" | "lint" | "typecheck" | "list" | "ls"), _) => true,
-            (Some("run"), Some("build" | "test" | "lint" | "typecheck" | "check")) => true,
-            _ => false,
-        },
-        "npm" => match (first, second) {
-            (Some("--version" | "-v"), None) => true,
-            (Some("install" | "ci" | "i" | "list" | "ls" | "test" | "audit"), _) => true,
-            (Some("run"), Some("build" | "test" | "lint" | "typecheck" | "check")) => true,
-            _ => false,
-        },
-        "npx" => match first {
-            Some("--version" | "-v") => second.is_none(),
-            Some("tsc" | "eslint" | "prettier" | "vitest") => true,
-            Some("vite") => second == Some("build"),
-            _ => false,
-        },
+        "pnpm" | "npm" => {
+            if has_unsafe_pkg_manager_flag(args) {
+                return false;
+            }
+            match (first, second) {
+                (Some("--version" | "-v" | "version"), None) => true,
+                (
+                    Some(
+                        "install" | "i" | "add" | "remove" | "ci" | "list" | "ls" | "outdated"
+                        | "audit" | "build" | "typecheck",
+                    ),
+                    _,
+                ) => true,
+                _ => false,
+            }
+        }
+        "npx" => {
+            if has_unsafe_pkg_manager_flag(args) {
+                return false;
+            }
+            if matches!(first, Some("--version" | "-v")) && second.is_none() {
+                return true;
+            }
+            let has_no_install = args.iter().any(|a| a == "--no-install" || a == "--no");
+            let has_yes = args.iter().any(|a| a == "-y" || a == "--yes");
+            if !has_no_install || has_yes {
+                return false;
+            }
+            let mut non_flags = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str);
+            match (non_flags.next(), non_flags.next()) {
+                (Some("tsc" | "eslint" | "prettier" | "vitest"), _) => true,
+                (Some("vite"), Some("build")) => true,
+                _ => false,
+            }
+        }
         "node" => match first {
             Some("--version" | "-v") => second.is_none(),
             Some("--check") => args.len() == 2,
