@@ -1,0 +1,250 @@
+use kiln_ipc::IpcClient;
+use serde_json::json;
+use std::fs;
+use std::process::Command;
+use std::time::Duration;
+
+fn launcher_bin_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_appkilnd")).with_file_name("appkiln-launcher.exe")
+}
+
+async fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if !kiln_sandbox::is_pid_alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    !kiln_sandbox::is_pid_alive(pid)
+}
+
+#[tokio::test]
+async fn launcher_auto_spawns_daemon_serves_rpc_and_gateway_then_exits_when_idle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-lifecycle-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+    let launcher_bin = launcher_bin_path();
+
+    // 1. Run launcher --ping-only against non-running pipe -> must silently spawn appkilnd
+    let out = Command::new(&launcher_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--daemon-bin",
+            daemon_bin,
+            "--kiln-root",
+            &root.to_string_lossy(),
+            "--idle-secs",
+            "2",
+            "--ping-only",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "launcher stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Connect directly, verify status & live PAC endpoint
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+    let pac_url = status["pac_url"].as_str().unwrap();
+    let pac = reqwest::get(pac_url).await.unwrap().text().await.unwrap();
+    assert!(pac.contains(".kiln.local"));
+    drop(client);
+
+    // 3. With zero active clients/apps, daemon must auto-exit shortly after 2s idle timeout
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(
+        !kiln_sandbox::is_pid_alive(daemon_pid),
+        "daemon pid {daemon_pid} did not auto-exit"
+    );
+}
+
+#[tokio::test]
+async fn unconfigured_daemon_supports_full_m0_rpc_surface_and_idle_guards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake_local_app_data = tmp.path().join("LocalAppData");
+    let root = tmp.path().join("Kiln");
+    let static_dir = tmp.path().join("static-app");
+    fs::create_dir_all(&static_dir).unwrap();
+    fs::write(static_dir.join("index.html"), "<h1>hello-kiln</h1>").unwrap();
+
+    let pipe = format!(r"\\.\pipe\appkilnd-rpc-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+
+    let mut child = Command::new(daemon_bin)
+        .env("LOCALAPPDATA", &fake_local_app_data)
+        .args(["--pipe", &pipe, "--idle-secs", "1"])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+
+    let pong = client.call("ping", json!({})).await.unwrap();
+    assert_eq!(pong["pong"], true);
+
+    let initial_status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = initial_status["pid"].as_u64().unwrap() as u32;
+    let gateway_port = initial_status["gateway_port"].as_u64().unwrap() as u16;
+    assert!(initial_status["kiln_root"].is_null());
+
+    // Keep daemon alive across subsequent waits via active client registration.
+    client
+        .call("register_client", json!({ "client_id": "studio-test" }))
+        .await
+        .unwrap();
+
+    // Unconfigured state rejects root-dependent RPCs cleanly.
+    assert!(client.call("list_apps", json!({})).await.is_err());
+    assert!(client.call("runtime_status", json!({})).await.is_err());
+    assert!(client.call("list_secret_keys", json!({})).await.is_err());
+    assert!(client
+        .call("set_secret", json!({ "key": "OPENAI_API_KEY", "value": "sk-test-secret" }))
+        .await
+        .is_err());
+
+    // First-run onboarding configures KilnRoot and persists bootstrap.json in LOCALAPPDATA.
+    let configured = client
+        .call("set_kiln_root", json!({ "root": root.to_string_lossy() }))
+        .await
+        .unwrap();
+    assert_eq!(configured["kiln_root"].as_str(), Some(root.to_string_lossy().as_ref()));
+    assert!(root.join("registry.db").is_file());
+    assert!(root.join("shims").join("python").join("sitecustomize.py").is_file());
+    assert!(fake_local_app_data.join("AppKiln").join("bootstrap.json").is_file());
+
+    // Partial update preserves defaults while enabling trayKeepAlive.
+    let updated = client
+        .call("update_settings", json!({ "trayKeepAlive": true }))
+        .await
+        .unwrap();
+    assert_eq!(updated["trayKeepAlive"], true);
+    assert_eq!(updated["idleExitSecs"], 10);
+    let fetched = client.call("get_settings", json!({})).await.unwrap();
+    assert_eq!(fetched["trayKeepAlive"], true);
+
+    // Secrets are DPAPI-encrypted and list_secret_keys returns only key names.
+    let secret_val = "sk-super-secret-value-12345";
+    client
+        .call("set_secret", json!({ "key": "OPENAI_API_KEY", "value": secret_val }))
+        .await
+        .unwrap();
+    let keys = client.call("list_secret_keys", json!({})).await.unwrap();
+    assert_eq!(keys["keys"], json!(["OPENAI_API_KEY"]));
+    let raw_cipher = fs::read(root.join("config").join("secrets.dpapi")).unwrap();
+    assert!(!raw_cipher.windows(secret_val.len()).any(|w| w == secret_val.as_bytes()));
+
+    // Runtime status lists the 4 core runtimes; apps start empty.
+    let runtimes = client.call("runtime_status", json!({})).await.unwrap();
+    assert_eq!(runtimes["runtimes"].as_array().unwrap().len(), 4);
+    let apps = client.call("list_apps", json!({})).await.unwrap();
+    assert_eq!(apps["apps"], json!([]));
+
+    // Register static route and fetch it through the live gateway proxy.
+    client
+        .call(
+            "register_route",
+            json!({
+                "app_id": "demo-app",
+                "static_dir": static_dir.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+    let http = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{gateway_port}")).unwrap())
+        .build()
+        .unwrap();
+    let body = http
+        .get("http://demo-app.kiln.local/")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("hello-kiln"));
+
+    // Active client prevents auto-exit beyond idle timeout.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(kiln_sandbox::is_pid_alive(daemon_pid));
+
+    // Unregister client while trayKeepAlive is true -> still stays alive.
+    let unreg = client
+        .call("unregister_client", json!({ "client_id": "studio-test" }))
+        .await
+        .unwrap();
+    assert_eq!(unreg["active_clients"], 0);
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(kiln_sandbox::is_pid_alive(daemon_pid));
+
+    // Turning off trayKeepAlive allows idle auto-exit.
+    client
+        .call("update_settings", json!({ "trayKeepAlive": false }))
+        .await
+        .unwrap();
+    drop(client);
+    assert!(
+        wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await,
+        "daemon pid {daemon_pid} did not auto-exit after disabling trayKeepAlive"
+    );
+    let _ = child.wait();
+}
+
+#[tokio::test]
+async fn explicit_kiln_root_skips_bootstrap_and_shutdown_rpc_exits_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake_local_app_data = tmp.path().join("LocalAppData");
+    let root1 = tmp.path().join("KilnOne");
+    let root2 = tmp.path().join("KilnTwo");
+    let pipe = format!(r"\\.\pipe\appkilnd-shutdown-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+
+    let mut child = Command::new(daemon_bin)
+        .env("LOCALAPPDATA", &fake_local_app_data)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root1.to_string_lossy(),
+            "--idle-secs",
+            "30",
+        ])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+    assert_eq!(status["kiln_root"].as_str(), Some(root1.to_string_lossy().as_ref()));
+
+    // Updating root on an explicit --kiln-root daemon must NOT touch host bootstrap.json.
+    client
+        .call("set_kiln_root", json!({ "root": root2.to_string_lossy() }))
+        .await
+        .unwrap();
+    assert!(!fake_local_app_data.join("AppKiln").join("bootstrap.json").exists());
+
+    // Shutdown RPC must return a clean response before tearing down the pipe.
+    let res = client.call("shutdown", json!({})).await.unwrap();
+    assert_eq!(res["shutting_down"], true);
+    drop(client);
+
+    assert!(
+        wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await,
+        "daemon pid {daemon_pid} did not exit after shutdown RPC"
+    );
+    let _ = child.wait();
+}
