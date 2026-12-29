@@ -29,6 +29,15 @@ pub enum AgentError {
 
     #[error("request cancelled")]
     Cancelled,
+
+    #[error("policy denied: {0}")]
+    PolicyDenied(String),
+
+    #[error("approval denied: {0}")]
+    ApprovalDenied(String),
+
+    #[error("tool execution error: {0}")]
+    ToolExecution(String),
 }
 
 pub(crate) fn redact_error_message(redactor: &SecretRedactor, raw: &str) -> String {

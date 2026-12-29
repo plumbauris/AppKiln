@@ -1810,12 +1810,15 @@ dependencies = [
  "bytes",
  "futures-util",
  "kiln-core",
+ "kiln-sandbox",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]
