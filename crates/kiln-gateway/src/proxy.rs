@@ -3,7 +3,7 @@ use crate::routes::{extract_app_id, RouteTable, UpstreamTarget};
 use bytes::Bytes;
 use http::header::{
     ALLOW, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, PROXY_AUTHENTICATE,
-    PROXY_AUTHORIZATION, UPGRADE,
+    PROXY_AUTHORIZATION, TE, TRAILER, UPGRADE,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use http_body_util::combinators::BoxBody;
@@ -218,39 +218,30 @@ where
     let header_end = loop {
         let read_res = tokio::time::timeout(TUNNEL_HEADER_TIMEOUT, client.read(&mut chunk)).await;
         let n = match read_res {
-            Ok(Ok(0)) => {
-                if !buf.is_empty() {
-                    backend.write_all(&buf).await?;
-                }
-                return Ok(());
-            }
+            // Fail closed on EOF or timeout before the header terminator arrives.
+            Ok(Ok(0)) | Err(_) => return Ok(()),
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e),
-            Err(_) => {
-                if !buf.is_empty() {
-                    backend.write_all(&buf).await?;
-                }
-                return Ok(());
-            }
         };
 
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = find_header_end(&buf) {
-            break Some(pos);
+            if pos > MAX_TUNNEL_HEADER_BYTES {
+                return Ok(());
+            }
+            break pos;
         }
         if buf.len() >= MAX_TUNNEL_HEADER_BYTES {
-            break None;
+            return Ok(());
         }
     };
 
-    if let Some(end) = header_end {
-        let rewritten = rewrite_raw_http_host(&buf[..end], target_host);
-        backend.write_all(&rewritten).await?;
-        if buf.len() > end {
-            backend.write_all(&buf[end..]).await?;
-        }
-    } else {
-        backend.write_all(&buf).await?;
+    let Some(rewritten) = rewrite_raw_http_host(&buf[..header_end], target_host) else {
+        return Ok(());
+    };
+    backend.write_all(&rewritten).await?;
+    if buf.len() > header_end {
+        backend.write_all(&buf[header_end..]).await?;
     }
 
     let _ = tokio::io::copy_bidirectional(client, backend).await;
@@ -261,53 +252,79 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|idx| idx + 4)
 }
 
-fn rewrite_raw_http_host(header_block: &[u8], target_host: &str) -> Vec<u8> {
-    let Ok(text) = std::str::from_utf8(header_block) else {
-        return header_block.to_vec();
-    };
-    let Some(trimmed) = text.strip_suffix("\r\n\r\n") else {
-        return header_block.to_vec();
-    };
+fn split_crlf(mut data: &[u8]) -> Vec<&[u8]> {
+    let mut parts = Vec::new();
+    while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
+        parts.push(&data[..pos]);
+        data = &data[pos + 2..];
+    }
+    parts.push(data);
+    parts
+}
 
-    let mut lines = trimmed.split("\r\n");
-    let Some(request_line) = lines.next() else {
-        return header_block.to_vec();
-    };
+fn trim_ascii_bytes(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
 
-    let mut out = String::with_capacity(header_block.len() + 32);
-    out.push_str(request_line);
-    out.push_str("\r\n");
+fn rewrite_raw_http_host(header_block: &[u8], target_host: &str) -> Option<Vec<u8>> {
+    let trimmed = header_block.strip_suffix(b"\r\n\r\n")?;
+    let mut lines = split_crlf(trimmed).into_iter();
+    let request_line = lines.next()?;
+    if request_line.is_empty() || request_line.contains(&b'\r') || request_line.contains(&b'\n') {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(header_block.len() + 32);
+    out.extend_from_slice(request_line);
+    out.extend_from_slice(b"\r\n");
 
     let mut wrote_host = false;
     for line in lines {
-        if let Some((name, _)) = line.split_once(':') {
-            let trimmed_name = name.trim();
-            if trimmed_name.eq_ignore_ascii_case("host") {
+        if line.contains(&b'\r') || line.contains(&b'\n') {
+            return None;
+        }
+        if let Some(colon) = line.iter().position(|&b| b == b':') {
+            let trimmed_name = trim_ascii_bytes(&line[..colon]);
+            if trimmed_name.eq_ignore_ascii_case(b"host") {
                 if !wrote_host {
-                    out.push_str("Host: ");
-                    out.push_str(target_host);
-                    out.push_str("\r\n");
+                    out.extend_from_slice(b"Host: ");
+                    out.extend_from_slice(target_host.as_bytes());
+                    out.extend_from_slice(b"\r\n");
                     wrote_host = true;
                 }
                 continue;
             }
-            if trimmed_name.eq_ignore_ascii_case("proxy-connection")
-                || trimmed_name.eq_ignore_ascii_case("proxy-authorization")
+            if trimmed_name.eq_ignore_ascii_case(b"proxy-connection")
+                || trimmed_name.eq_ignore_ascii_case(b"proxy-authorization")
             {
                 continue;
             }
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
     }
 
     if !wrote_host {
-        out.push_str("Host: ");
-        out.push_str(target_host);
-        out.push_str("\r\n");
+        out.extend_from_slice(b"Host: ");
+        out.extend_from_slice(target_host.as_bytes());
+        out.extend_from_slice(b"\r\n");
     }
-    out.push_str("\r\n");
-    out.into_bytes()
+    out.extend_from_slice(b"\r\n");
+    Some(out)
 }
 
 async fn dispatch_app_request(
@@ -355,7 +372,7 @@ async fn proxy_http(
         let (mut parts, _body) = req.into_parts();
         parts.uri = origin_uri;
         parts.version = http::Version::HTTP_11;
-        strip_proxy_headers(&mut parts.headers, true);
+        strip_hop_by_hop_headers(&mut parts.headers, true);
         parts.headers.insert(HOST, host_value);
 
         let (mut sender, conn) = match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await {
@@ -387,14 +404,14 @@ async fn proxy_http(
         };
 
         if upstream_resp.status() != StatusCode::SWITCHING_PROTOCOLS {
-            strip_proxy_response_headers(upstream_resp.headers_mut());
+            strip_hop_by_hop_headers(upstream_resp.headers_mut(), false);
             return upstream_resp.map(|b| b.boxed());
         }
 
         let status = upstream_resp.status();
         let version = upstream_resp.version();
         let mut resp_headers = upstream_resp.headers().clone();
-        strip_proxy_response_headers(&mut resp_headers);
+        strip_hop_by_hop_headers(&mut resp_headers, true);
         let upstream_upgrade = hyper::upgrade::on(&mut upstream_resp);
 
         tokio::spawn(async move {
@@ -420,7 +437,7 @@ async fn proxy_http(
     let (mut parts, body) = req.into_parts();
     parts.uri = origin_uri;
     parts.version = http::Version::HTTP_11;
-    strip_proxy_headers(&mut parts.headers, false);
+    strip_hop_by_hop_headers(&mut parts.headers, false);
     parts.headers.insert(HOST, host_value);
 
     let (mut sender, conn) = match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await {
@@ -442,7 +459,7 @@ async fn proxy_http(
     let upstream_req = Request::from_parts(parts, body);
     match sender.send_request(upstream_req).await {
         Ok(mut resp) => {
-            strip_proxy_response_headers(resp.headers_mut());
+            strip_hop_by_hop_headers(resp.headers_mut(), false);
             resp.map(|b| b.boxed())
         }
         Err(err) => text_response(
@@ -472,19 +489,38 @@ fn is_upgrade_request(headers: &HeaderMap) -> bool {
     has_upgrade_header && has_connection_upgrade
 }
 
-fn strip_proxy_headers(headers: &mut HeaderMap, preserve_connection: bool) {
+fn strip_hop_by_hop_headers(headers: &mut HeaderMap, preserve_upgrade: bool) {
+    let mut nominated = Vec::new();
+    for value in headers.get_all(CONNECTION) {
+        for raw_token in value.as_bytes().split(|&b| b == b',') {
+            let token = trim_ascii_bytes(raw_token);
+            if token.is_empty()
+                || token.eq_ignore_ascii_case(b"connection")
+                || token.eq_ignore_ascii_case(b"transfer-encoding")
+                || (preserve_upgrade && token.eq_ignore_ascii_case(b"upgrade"))
+            {
+                continue;
+            }
+            if let Ok(name) = HeaderName::from_bytes(token) {
+                nominated.push(name);
+            }
+        }
+    }
+
+    headers.remove(CONNECTION);
+    for name in nominated {
+        headers.remove(&name);
+    }
     headers.remove(&PROXY_CONNECTION);
     headers.remove(PROXY_AUTHORIZATION);
     headers.remove(PROXY_AUTHENTICATE);
-    if !preserve_connection {
-        headers.remove(&KEEP_ALIVE);
-        headers.remove(CONNECTION);
-    }
-}
+    headers.remove(&KEEP_ALIVE);
+    headers.remove(TE);
+    headers.remove(TRAILER);
 
-fn strip_proxy_response_headers(headers: &mut HeaderMap) {
-    headers.remove(&PROXY_CONNECTION);
-    headers.remove(PROXY_AUTHENTICATE);
+    if preserve_upgrade {
+        headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+    }
 }
 
 async fn serve_static(base_dir: &Path, req: &Request<Incoming>) -> Response<GatewayBody> {
@@ -668,4 +704,101 @@ fn full_body(data: impl Into<Bytes>) -> GatewayBody {
 
 fn empty_body() -> GatewayBody {
     Empty::new().map_err(|never| match never {}).boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_raw_http_host_handles_non_utf8_headers() {
+        let raw = b"GET /ws HTTP/1.1\r\n\
+Host: app1.kiln.local\r\n\
+X-Binary: \xff\xfevalue\r\n\
+Proxy-Authorization: Bearer secret\r\n\
+Proxy-Connection: keep-alive\r\n\
+Upgrade: websocket\r\n\r\n";
+
+        let rewritten = rewrite_raw_http_host(raw, "127.0.0.1:5173")
+            .expect("header block should be rewritten");
+
+        assert!(rewritten.windows(b"Host: 127.0.0.1:5173\r\n".len()).any(|w| w == b"Host: 127.0.0.1:5173\r\n"));
+        assert!(!rewritten.windows(b"app1.kiln.local".len()).any(|w| w == b"app1.kiln.local"));
+        assert!(!rewritten.windows(b"Proxy-Authorization".len()).any(|w| w == b"Proxy-Authorization"));
+        assert!(!rewritten.windows(b"Proxy-Connection".len()).any(|w| w == b"Proxy-Connection"));
+        assert!(rewritten.windows(b"X-Binary: \xff\xfevalue\r\n".len()).any(|w| w == b"X-Binary: \xff\xfevalue\r\n"));
+        assert!(rewritten.windows(b"Upgrade: websocket\r\n".len()).any(|w| w == b"Upgrade: websocket\r\n"));
+    }
+
+    #[tokio::test]
+    async fn relay_connect_fails_closed_on_oversized_header() {
+        let (mut client_writer, mut client_reader) = tokio::io::duplex(MAX_TUNNEL_HEADER_BYTES + 2048);
+        let (mut backend_writer, mut backend_reader) = tokio::io::duplex(1024);
+
+        let oversized = vec![b'A'; MAX_TUNNEL_HEADER_BYTES + 512];
+        let writer = tokio::spawn(async move {
+            let _ = client_writer.write_all(&oversized).await;
+            let _ = client_writer.shutdown().await;
+        });
+
+        let relay = tokio::spawn(async move {
+            let _ = relay_connect_with_host_rewrite(&mut client_reader, &mut backend_writer, "127.0.0.1:5173").await;
+        });
+
+        let mut received = Vec::new();
+        backend_reader.read_to_end(&mut received).await.unwrap();
+        let _ = writer.await;
+        let _ = relay.await;
+
+        assert!(received.is_empty(), "oversized header must not be forwarded to backend");
+    }
+
+    #[tokio::test]
+    async fn relay_connect_fails_closed_on_incomplete_header_eof() {
+        let (mut client_writer, mut client_reader) = tokio::io::duplex(1024);
+        let (mut backend_writer, mut backend_reader) = tokio::io::duplex(1024);
+
+        client_writer
+            .write_all(b"GET /ws HTTP/1.1\r\nHost: app1.kiln.local\r\n")
+            .await
+            .unwrap();
+        client_writer.shutdown().await.unwrap();
+
+        relay_connect_with_host_rewrite(&mut client_reader, &mut backend_writer, "127.0.0.1:5173")
+            .await
+            .unwrap();
+        drop(backend_writer);
+
+        let mut received = Vec::new();
+        backend_reader.read_to_end(&mut received).await.unwrap();
+        assert!(received.is_empty(), "incomplete header must not be forwarded to backend");
+    }
+
+    #[test]
+    fn strip_hop_by_hop_headers_upgrade_keeps_only_upgrade_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONNECTION, HeaderValue::from_static("keep-alive, upgrade, X-Hop-Secret"));
+        headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(HeaderName::from_static("x-hop-secret"), HeaderValue::from_static("leaked"));
+        headers.insert(HeaderName::from_static("x-keep-me"), HeaderValue::from_static("ok"));
+        headers.insert(TE, HeaderValue::from_static("trailers"));
+        headers.insert(TRAILER, HeaderValue::from_static("X-Trailer"));
+        headers.insert(&KEEP_ALIVE, HeaderValue::from_static("timeout=5"));
+        headers.insert(&PROXY_CONNECTION, HeaderValue::from_static("keep-alive"));
+        headers.insert(PROXY_AUTHORIZATION, HeaderValue::from_static("Bearer secret"));
+        headers.insert(PROXY_AUTHENTICATE, HeaderValue::from_static("Basic"));
+
+        strip_hop_by_hop_headers(&mut headers, true);
+
+        assert_eq!(headers.get(CONNECTION).and_then(|v| v.to_str().ok()), Some("upgrade"));
+        assert_eq!(headers.get(UPGRADE).and_then(|v| v.to_str().ok()), Some("websocket"));
+        assert_eq!(headers.get("x-keep-me").and_then(|v| v.to_str().ok()), Some("ok"));
+        assert!(headers.get("x-hop-secret").is_none());
+        assert!(headers.get(TE).is_none());
+        assert!(headers.get(TRAILER).is_none());
+        assert!(headers.get(&KEEP_ALIVE).is_none());
+        assert!(headers.get(&PROXY_CONNECTION).is_none());
+        assert!(headers.get(PROXY_AUTHORIZATION).is_none());
+        assert!(headers.get(PROXY_AUTHENTICATE).is_none());
+    }
 }

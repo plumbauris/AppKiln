@@ -254,3 +254,94 @@ async fn byok_placeholder_and_open_proxy_rejection() {
 
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn hop_by_hop_headers_are_stripped_on_requests_and_responses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        "/inspect",
+        get(|headers: HeaderMap| async move {
+            let body = serde_json::json!({
+                "has_proxy_auth": headers.contains_key("proxy-authorization"),
+                "has_proxy_conn": headers.contains_key("proxy-connection"),
+                "has_te": headers.contains_key("te"),
+                "has_trailer": headers.contains_key("trailer"),
+                "has_keep_alive": headers.contains_key("keep-alive"),
+                "has_connection": headers.contains_key("connection"),
+                "has_x_hop_secret": headers.contains_key("x-hop-secret"),
+                "x_end_to_end": headers.get("x-end-to-end").and_then(|v| v.to_str().ok()).unwrap_or(""),
+            })
+            .to_string();
+
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .header("connection", "keep-alive, X-Resp-Hop")
+                .header("x-resp-hop", "resp-leaked")
+                .header("te", "trailers")
+                .header("trailer", "X-Resp-Trailer")
+                .header("keep-alive", "timeout=5")
+                .header("proxy-authenticate", "Basic")
+                .header("x-resp-keep", "kept")
+                .body(axum::body::Body::from(body))
+                .unwrap()
+        }),
+    );
+    let backend_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let gateway = GatewayServer::start().await.unwrap();
+    gateway.set_route("hop1", UpstreamTarget::HttpBackend { port: backend_port });
+
+    let mut tcp = TcpStream::connect(("127.0.0.1", gateway.port())).await.unwrap();
+    tcp.write_all(
+        b"GET http://hop1.kiln.local/inspect HTTP/1.1\r\n\
+Host: hop1.kiln.local\r\n\
+Connection: keep-alive, X-Hop-Secret\r\n\
+X-Hop-Secret: leaked\r\n\
+Proxy-Authorization: Bearer secret\r\n\
+Proxy-Connection: keep-alive\r\n\
+TE: trailers\r\n\
+Trailer: X-Req-Trailer\r\n\
+Keep-Alive: timeout=5\r\n\
+X-End-To-End: preserved\r\n\r\n",
+    )
+    .await
+    .unwrap();
+
+    let mut raw_resp = String::new();
+    let mut buf = [0u8; 4096];
+    let n = tcp.read(&mut buf).await.unwrap();
+    raw_resp.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+    // Wait briefly if headers and body arrive in separate TCP segments.
+    while !raw_resp.contains('}') {
+        let n = tcp.read(&mut buf).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        raw_resp.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+    }
+
+    let (head, body) = raw_resp.split_once("\r\n\r\n").expect("valid HTTP response");
+    let head_lower = head.to_ascii_lowercase();
+    assert!(head.starts_with("HTTP/1.1 200"), "unexpected status line: {head}");
+    assert!(!head_lower.contains("\r\nx-resp-hop:"), "response X-Resp-Hop leaked: {head}");
+    assert!(!head_lower.contains("\r\nte:"), "response TE leaked: {head}");
+    assert!(!head_lower.contains("\r\ntrailer:"), "response Trailer leaked: {head}");
+    assert!(!head_lower.contains("\r\nkeep-alive:"), "response Keep-Alive leaked: {head}");
+    assert!(!head_lower.contains("\r\nproxy-authenticate:"), "response Proxy-Authenticate leaked: {head}");
+    assert!(head_lower.contains("\r\nx-resp-keep: kept"), "end-to-end response header lost: {head}");
+
+    let echoed: serde_json::Value = serde_json::from_str(body).expect("valid JSON body");
+    assert_eq!(echoed["has_proxy_auth"], false);
+    assert_eq!(echoed["has_proxy_conn"], false);
+    assert_eq!(echoed["has_te"], false);
+    assert_eq!(echoed["has_trailer"], false);
+    assert_eq!(echoed["has_keep_alive"], false);
+    assert_eq!(echoed["has_connection"], false);
+    assert_eq!(echoed["has_x_hop_secret"], false);
+    assert_eq!(echoed["x_end_to_end"], "preserved");
+
+    backend_task.abort();
+    gateway.shutdown().await;
+}
