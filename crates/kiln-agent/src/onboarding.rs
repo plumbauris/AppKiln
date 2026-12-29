@@ -1,0 +1,1475 @@
+use crate::error::{redact_error_message, AgentError};
+use crate::importer::{import_source, ImportResult, ImportSource};
+use crate::policy::{is_reparse_or_symlink, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate};
+use crate::provider::{
+    ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmStreamEvent, Role, StreamSink,
+    ToolResult,
+};
+use crate::scanner::{scan_workspace, CompatibilityVerdict, ScanReport};
+use crate::tools::WorkspaceToolbox;
+use async_trait::async_trait;
+use kiln_core::{
+    AppKind, KilnManifest, KilnRoot, ManifestCommand, ReadinessSpec, RuntimeSpec,
+    SecretRequirement, SecretRedactor, SecretStore, Settings, WindowSpec,
+};
+use kiln_sandbox::{
+    CommandSpec, LaunchSpec, PortBroker, ProgressEvent, ProgressSink, RunningSandboxHandle,
+    SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+};
+use kiln_snapshot::SnapshotEngine;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+const DEFAULT_MAX_REPAIR_ROUNDS: u32 = 5;
+const DEFAULT_MAX_AGENT_TURNS: u32 = 20;
+const MAX_LLM_LOG_LINES: usize = 120;
+const MAX_LOG_READ_BYTES: u64 = 256 * 1024;
+const MAX_LOG_TAIL_BYTES: usize = 32 * 1024;
+const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_TOOL_SUMMARY_CHARS: usize = 240;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum OnboardingPhase {
+    Importing,
+    Scanning,
+    Unsupported,
+    AwaitingSecrets,
+    ProvisioningRuntimes,
+    ConfiguringWithAi,
+    InstallingDeps,
+    Launching,
+    SelfHealing { round: u32, max_rounds: u32 },
+    Ready,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OnboardingEvent {
+    Imported {
+        app_id: String,
+        name: String,
+        sandbox_dir: PathBuf,
+    },
+    PhaseChanged {
+        phase: OnboardingPhase,
+    },
+    CompatibilityVerdict {
+        report: ScanReport,
+    },
+    LogLine {
+        source: String,
+        line: String,
+    },
+    AiTextDelta {
+        delta: String,
+    },
+    ToolActivity {
+        tool_name: String,
+        summary: String,
+        is_error: bool,
+    },
+    ApprovalRequested {
+        request: ApprovalRequest,
+    },
+    SecretsRequested {
+        app_id: String,
+        requirements: Vec<SecretRequirement>,
+    },
+    RuntimeProgress {
+        progress: ProgressEvent,
+    },
+    Completed {
+        app_id: String,
+        name: String,
+        origin: Option<String>,
+        repair_rounds_used: u32,
+    },
+    Failed {
+        message: String,
+    },
+    Cancelled,
+}
+
+pub type OnboardingEventSink = Arc<dyn Fn(OnboardingEvent) + Send + Sync>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretSubmission {
+    pub env_values: HashMap<String, String>,
+    pub enable_byok_proxy: bool,
+}
+
+#[async_trait]
+pub trait SecretPrompter: Send + Sync {
+    async fn request_secrets(
+        &self,
+        app_id: &str,
+        reqs: Vec<SecretRequirement>,
+    ) -> Result<SecretSubmission, AgentError>;
+}
+
+#[async_trait]
+pub trait ByokProxyProvisioner: Send + Sync {
+    async fn provision_byok(&self, app_id: &str) -> Result<HashMap<String, String>, AgentError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingConfig {
+    pub max_repair_rounds: u32,
+    pub max_agent_turns: u32,
+    pub auto_install_runtimes: bool,
+}
+
+impl Default for OnboardingConfig {
+    fn default() -> Self {
+        Self {
+            max_repair_rounds: DEFAULT_MAX_REPAIR_ROUNDS,
+            max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+            auto_install_runtimes: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnboardingOutcome {
+    pub app_id: String,
+    pub manifest: KilnManifest,
+    pub running_handle: RunningSandboxHandle,
+    pub origin: Option<String>,
+    pub repair_rounds_used: u32,
+}
+
+pub struct OnboardingDeps {
+    pub root: KilnRoot,
+    pub settings: Settings,
+    pub driver: Arc<dyn SandboxDriver>,
+    pub git_exe: PathBuf,
+    pub provider: Option<Arc<dyn LlmProvider>>,
+    pub approval_prompter: Arc<dyn ApprovalPrompter>,
+    pub secret_prompter: Option<Arc<dyn SecretPrompter>>,
+    pub byok_provisioner: Option<Arc<dyn ByokProxyProvisioner>>,
+    pub config: OnboardingConfig,
+    pub event_sink: Option<OnboardingEventSink>,
+}
+
+pub struct OnboardingOrchestrator {
+    deps: OnboardingDeps,
+}
+
+impl OnboardingOrchestrator {
+    pub fn new(deps: OnboardingDeps) -> Self {
+        Self { deps }
+    }
+
+    pub async fn run(
+        &self,
+        source: &ImportSource,
+        preferred_name: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<OnboardingOutcome, AgentError> {
+        if cancel.is_cancelled() {
+            self.emit_cancelled();
+            return Err(AgentError::Cancelled);
+        }
+
+        self.emit_phase(OnboardingPhase::Importing);
+        let imported = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                self.emit_cancelled();
+                return Err(AgentError::Cancelled);
+            }
+            res = import_source(
+                &self.deps.root,
+                source,
+                preferred_name,
+                &self.deps.git_exe,
+                &self.deps.settings.mirror_config,
+            ) => match res {
+                Ok(imported) => imported,
+                Err(err) => {
+                    self.emit_terminal_error(&SecretRedactor::default(), &err);
+                    return Err(err);
+                }
+            },
+        };
+
+        self.emit(OnboardingEvent::Imported {
+            app_id: imported.app_id.clone(),
+            name: imported.name.clone(),
+            sandbox_dir: imported.sandbox_dir.clone(),
+        });
+
+        self.run_imported(imported, cancel).await
+    }
+
+    pub async fn run_imported(
+        &self,
+        imported: ImportResult,
+        cancel: CancellationToken,
+    ) -> Result<OnboardingOutcome, AgentError> {
+        let mut redactor = SecretRedactor::default();
+        let res = self.run_imported_inner(imported, &mut redactor, cancel).await;
+        if let Err(ref err) = res {
+            self.emit_terminal_error(&redactor, err);
+        }
+        res
+    }
+
+    async fn run_imported_inner(
+        &self,
+        imported: ImportResult,
+        redactor: &mut SecretRedactor,
+        cancel: CancellationToken,
+    ) -> Result<OnboardingOutcome, AgentError> {
+        ensure_not_cancelled(&cancel)?;
+
+        // 1. Pre-flight compatibility scan runs BEFORE any LLM call.
+        self.emit_phase(OnboardingPhase::Scanning);
+        let ws_for_scan = imported.workspace_dir.clone();
+        let report = tokio::task::spawn_blocking(move || scan_workspace(&ws_for_scan))
+            .await
+            .map_err(|e| AgentError::ToolExecution(format!("scan task failed: {e}")))??;
+
+        self.emit(OnboardingEvent::CompatibilityVerdict {
+            report: report.clone(),
+        });
+
+        let suggested_kind = match &report.verdict {
+            CompatibilityVerdict::Unsupported {
+                reason_zh,
+                reason_en,
+                detected_blockers,
+            } => {
+                self.emit_phase(OnboardingPhase::Unsupported);
+                return Err(AgentError::Unsupported {
+                    reason_zh: reason_zh.clone(),
+                    reason_en: reason_en.clone(),
+                    blockers: detected_blockers.clone(),
+                });
+            }
+            CompatibilityVerdict::Supported { suggested_kind, .. } => *suggested_kind,
+        };
+
+        ensure_not_cancelled(&cancel)?;
+
+        // 2. Load existing manifest (if valid) and commit baseline Shadow Git snapshot
+        //    before any AI modification or setup/launch step.
+        let mut manifest_opt = load_and_normalize_manifest(
+            &imported.sandbox_dir,
+            &imported.workspace_dir,
+            &imported.app_id,
+        );
+        if let Some(ref err_msg) = manifest_opt.1 {
+            self.emit_log("manifest", redactor, err_msg);
+        }
+        let mut current_manifest = manifest_opt.0.take();
+        let bootstrap = bootstrap_manifest(&imported, suggested_kind);
+        let snapshot_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
+        let snapshot = SnapshotEngine::new(imported.sandbox_dir.clone(), self.deps.git_exe.clone());
+        commit_snapshot_blocking(snapshot.clone(), snapshot_manifest, "Imported source").await?;
+
+        ensure_not_cancelled(&cancel)?;
+
+        // 3. Load existing DPAPI secrets and prompt for any missing detected secrets.
+        let secrets_path = self
+            .deps
+            .root
+            .try_app_secrets_path(&imported.app_id)
+            .map_err(|e| AgentError::ToolExecution(format!("invalid sandbox secrets path: {e}")))?;
+        let mut secret_env: HashMap<String, String> = SecretStore::load_all(&secrets_path)
+            .map_err(|e| AgentError::ToolExecution(format!("failed to load app secrets: {e}")))?
+            .into_iter()
+            .collect();
+        let mut byok_env: HashMap<String, String> = HashMap::new();
+        let mut byok_enabled = false;
+        *redactor = build_secret_redactor(&secret_env, &byok_env);
+
+        let mut initial_reqs = report.detected_secrets.clone();
+        if let Some(ref manifest) = current_manifest {
+            merge_secret_requirements(&mut initial_reqs, &manifest.required_secrets);
+        }
+        self.ensure_secrets(
+            &imported.app_id,
+            &secrets_path,
+            &initial_reqs,
+            &mut secret_env,
+            &mut byok_env,
+            &mut byok_enabled,
+            redactor,
+            &cancel,
+        )
+        .await?;
+
+        let logs_dir = self
+            .deps
+            .root
+            .try_app_logs_dir(&imported.app_id)
+            .map_err(|e| AgentError::ToolExecution(format!("invalid app logs dir: {e}")))?;
+        fs::create_dir_all(&logs_dir).map_err(|e| {
+            AgentError::ToolExecution(format!("failed to create app logs dir: {e}"))
+        })?;
+        let app_log_path = logs_dir.join("app.log");
+
+        // 4. If no valid manifest exists yet, invoke AI configuration agent first.
+        if current_manifest.is_none() {
+            let Some(provider) = self.deps.provider.clone() else {
+                return Err(AgentError::InvalidConfig(
+                    "no kiln.manifest.json found and no AI provider is configured".into(),
+                ));
+            };
+            self.emit_phase(OnboardingPhase::ConfiguringWithAi);
+            let combined = combine_secret_env(&secret_env, &byok_env);
+            let sandbox_ctx = SandboxContext {
+                app_id: imported.app_id.clone(),
+                sandbox_dir: imported.sandbox_dir.clone(),
+                manifest: bootstrap.clone(),
+                settings: self.deps.settings.clone(),
+                extra_env: combined,
+            };
+            let user_prompt = build_initial_ai_prompt(&imported, &report, &initial_reqs);
+            self.run_agent_loop(
+                provider,
+                sandbox_ctx,
+                redactor,
+                build_system_prompt(&imported.app_id),
+                user_prompt,
+                &cancel,
+            )
+            .await?;
+
+            let (reloaded, err_msg) = load_and_normalize_manifest(
+                &imported.sandbox_dir,
+                &imported.workspace_dir,
+                &imported.app_id,
+            );
+            if let Some(msg) = err_msg {
+                self.emit_log("manifest", redactor, &msg);
+            }
+            current_manifest = reloaded;
+        }
+
+        // 5. Provision -> Setup -> Launch -> Readiness -> Self-Healing loop.
+        let mut repair_rounds_used = 0u32;
+        loop {
+            ensure_not_cancelled(&cancel)?;
+
+            let attempt_result = match current_manifest.clone() {
+                None => Err(AttemptFailure::Repairable(RepairFailure {
+                    error_summary: "No valid kiln.manifest.json exists yet. Use write_manifest to create a valid manifest whose id matches the sandbox app_id.".into(),
+                    log_tail: String::new(),
+                })),
+                Some(manifest) => {
+                    self.try_prepare_and_launch(
+                        &imported,
+                        &manifest,
+                        &snapshot,
+                        &secrets_path,
+                        &app_log_path,
+                        &mut secret_env,
+                        &mut byok_env,
+                        &mut byok_enabled,
+                        redactor,
+                        &cancel,
+                    )
+                    .await
+                }
+            };
+
+            match attempt_result {
+                Ok((manifest, running_handle, origin)) => {
+                    // Commit final snapshot before declaring Ready; clean up process if commit/cancel fails.
+                    if cancel.is_cancelled() {
+                        terminate_tree_quiet(self.deps.driver.as_ref(), &running_handle.id).await;
+                        return Err(AgentError::Cancelled);
+                    }
+                    if let Err(err) = commit_snapshot_blocking(
+                        snapshot.clone(),
+                        manifest.clone(),
+                        "Initial working setup",
+                    )
+                    .await
+                    {
+                        terminate_tree_quiet(self.deps.driver.as_ref(), &running_handle.id).await;
+                        return Err(err);
+                    }
+                    if cancel.is_cancelled() {
+                        terminate_tree_quiet(self.deps.driver.as_ref(), &running_handle.id).await;
+                        return Err(AgentError::Cancelled);
+                    }
+
+                    self.emit_phase(OnboardingPhase::Ready);
+                    self.emit(OnboardingEvent::Completed {
+                        app_id: imported.app_id.clone(),
+                        name: manifest.name.clone(),
+                        origin: origin.clone(),
+                        repair_rounds_used,
+                    });
+                    return Ok(OnboardingOutcome {
+                        app_id: imported.app_id,
+                        manifest,
+                        running_handle,
+                        origin,
+                        repair_rounds_used,
+                    });
+                }
+                Err(AttemptFailure::Fatal(err)) => return Err(err),
+                Err(AttemptFailure::Repairable(failure)) => {
+                    let scrubbed_err = redact_error_message(redactor, &failure.error_summary);
+                    let scrubbed_log =
+                        cap_tail_lines(&redactor.redact(&failure.log_tail), MAX_LLM_LOG_LINES);
+                    let Some(provider) = self.deps.provider.clone() else {
+                        let msg = if scrubbed_log.trim().is_empty() {
+                            scrubbed_err
+                        } else {
+                            format!("{scrubbed_err}\n{scrubbed_log}")
+                        };
+                        return Err(AgentError::ToolExecution(msg));
+                    };
+                    if repair_rounds_used >= self.deps.config.max_repair_rounds {
+                        let msg = if scrubbed_log.trim().is_empty() {
+                            scrubbed_err
+                        } else {
+                            format!("{scrubbed_err}\n{scrubbed_log}")
+                        };
+                        return Err(AgentError::ToolExecution(format!(
+                            "onboarding failed after {repair_rounds_used} repair round(s): {msg}"
+                        )));
+                    }
+
+                    repair_rounds_used += 1;
+                    self.emit_phase(OnboardingPhase::SelfHealing {
+                        round: repair_rounds_used,
+                        max_rounds: self.deps.config.max_repair_rounds,
+                    });
+
+                    let combined = combine_secret_env(&secret_env, &byok_env);
+                    let ctx_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
+                    let sandbox_ctx = SandboxContext {
+                        app_id: imported.app_id.clone(),
+                        sandbox_dir: imported.sandbox_dir.clone(),
+                        manifest: ctx_manifest,
+                        settings: self.deps.settings.clone(),
+                        extra_env: combined,
+                    };
+                    let repair_prompt = build_repair_prompt(
+                        repair_rounds_used,
+                        self.deps.config.max_repair_rounds,
+                        current_manifest.as_ref(),
+                        &scrubbed_err,
+                        &scrubbed_log,
+                    );
+                    self.run_agent_loop(
+                        provider,
+                        sandbox_ctx,
+                        redactor,
+                        build_system_prompt(&imported.app_id),
+                        repair_prompt,
+                        &cancel,
+                    )
+                    .await?;
+
+                    let (reloaded, err_msg) = load_and_normalize_manifest(
+                        &imported.sandbox_dir,
+                        &imported.workspace_dir,
+                        &imported.app_id,
+                    );
+                    if let Some(msg) = err_msg {
+                        self.emit_log("manifest", redactor, &msg);
+                    }
+                    if reloaded.is_some() {
+                        current_manifest = reloaded;
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_prepare_and_launch(
+        &self,
+        imported: &ImportResult,
+        manifest: &KilnManifest,
+        snapshot: &SnapshotEngine,
+        secrets_path: &Path,
+        app_log_path: &Path,
+        secret_env: &mut HashMap<String, String>,
+        byok_env: &mut HashMap<String, String>,
+        byok_enabled: &mut bool,
+        redactor: &mut SecretRedactor,
+        cancel: &CancellationToken,
+    ) -> Result<(KilnManifest, RunningSandboxHandle, Option<String>), AttemptFailure> {
+        // Ensure any secrets newly declared in kiln.manifest.json are collected first.
+        self.ensure_secrets(
+            &imported.app_id,
+            secrets_path,
+            &manifest.required_secrets,
+            secret_env,
+            byok_env,
+            byok_enabled,
+            redactor,
+            cancel,
+        )
+        .await
+        .map_err(AttemptFailure::Fatal)?;
+
+        // Security gate: validate manifest paths and reject Red-classified commands before executing.
+        let policy = ToolPolicyGate::new(
+            imported.sandbox_dir.clone(),
+            imported.app_id.clone(),
+            self.deps.approval_prompter.clone(),
+        );
+        validate_manifest_safety(&policy, manifest).map_err(AttemptFailure::Fatal)?;
+
+        // Keep Shadow Git excludes synced with manifest userdata_paths.
+        let snap_clone = snapshot.clone();
+        let manifest_clone = manifest.clone();
+        tokio::task::spawn_blocking(move || snap_clone.init_or_sync(&manifest_clone))
+            .await
+            .map_err(|e| AttemptFailure::Fatal(AgentError::ToolExecution(format!("snapshot sync task failed: {e}"))))?
+            .map_err(|e| AttemptFailure::Fatal(AgentError::ToolExecution(format!("snapshot sync failed: {e}"))))?;
+
+        // Provision runtimes if enabled and requested.
+        if self.deps.config.auto_install_runtimes
+            && (manifest.runtimes.node.is_some() || manifest.runtimes.python.is_some())
+        {
+            ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
+            self.emit_phase(OnboardingPhase::ProvisioningRuntimes);
+            let progress_sink = self.deps.event_sink.clone().map(|sink| -> ProgressSink {
+                Arc::new(move |progress: ProgressEvent| {
+                    sink(OnboardingEvent::RuntimeProgress { progress });
+                })
+            });
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AttemptFailure::Fatal(AgentError::Cancelled)),
+                res = self.deps.driver.ensure_runtimes(&manifest.runtimes, progress_sink) => {
+                    res.map_err(|e| AttemptFailure::Fatal(AgentError::ToolExecution(
+                        redact_error_message(redactor, &format!("runtime provisioning failed: {e}"))
+                    )))?;
+                }
+            }
+        }
+
+        let combined_secrets = combine_secret_env(secret_env, byok_env);
+        let sandbox_ctx = SandboxContext {
+            app_id: imported.app_id.clone(),
+            sandbox_dir: imported.sandbox_dir.clone(),
+            manifest: manifest.clone(),
+            settings: self.deps.settings.clone(),
+            extra_env: combined_secrets.clone(),
+        };
+
+        // Run setup commands (`manifest.setup`).
+        if !manifest.setup.is_empty() {
+            ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
+            self.emit_phase(OnboardingPhase::InstallingDeps);
+            for (idx, step) in manifest.setup.iter().enumerate() {
+                ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
+                let cwd = policy
+                    .check_read_path(step.cwd.as_deref().unwrap_or("."))
+                    .map_err(AttemptFailure::Fatal)?;
+                let step_env = merge_command_env(&step.env, &combined_secrets);
+                let cmd_spec = CommandSpec {
+                    program: PathBuf::from(&step.cmd),
+                    args: step.args.clone(),
+                    cwd,
+                    env: step_env,
+                    timeout: DEFAULT_SETUP_TIMEOUT,
+                    hide_window: true,
+                };
+                let exec_res = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(AttemptFailure::Fatal(AgentError::Cancelled)),
+                    res = self.deps.driver.exec_command(&sandbox_ctx, cmd_spec) => res,
+                };
+                match exec_res {
+                    Ok(output) => {
+                        let combined_out = format_command_output(&output.stdout, &output.stderr);
+                        let scrubbed_tail = cap_tail_lines(&redactor.redact(&combined_out), MAX_LLM_LOG_LINES);
+                        for line in scrubbed_tail.lines().filter(|l| !l.trim().is_empty()) {
+                            self.emit(OnboardingEvent::LogLine {
+                                source: format!("setup[{idx}]"),
+                                line: line.to_string(),
+                            });
+                        }
+                        if output.exit_code != 0 {
+                            return Err(AttemptFailure::Repairable(RepairFailure {
+                                error_summary: format!(
+                                    "Setup step {idx} (`{}`) failed with exit code {}.",
+                                    step.cmd, output.exit_code
+                                ),
+                                log_tail: scrubbed_tail,
+                            }));
+                        }
+                    }
+                    Err(err) => {
+                        let msg = redact_error_message(redactor, &err.to_string());
+                        return Err(AttemptFailure::Repairable(RepairFailure {
+                            error_summary: format!(
+                                "Setup step {idx} (`{}`) failed to execute: {msg}",
+                                step.cmd
+                            ),
+                            log_tail: String::new(),
+                        }));
+                    }
+                }
+            }
+        }
+
+        // Launch the app inside the sandbox Job Object with stdout/stderr redirected to app.log.
+        ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
+        self.emit_phase(OnboardingPhase::Launching);
+        let start_cwd = policy
+            .check_read_path(manifest.start.cwd.as_deref().unwrap_or("."))
+            .map_err(AttemptFailure::Fatal)?;
+        let launch_env = merge_command_env(&manifest.start.env, &combined_secrets);
+        let allocate_port =
+            manifest.kind == AppKind::Web || manifest_uses_port_placeholder(manifest);
+        let launch_spec = LaunchSpec {
+            program: PathBuf::from(&manifest.start.cmd),
+            args: manifest.start.args.clone(),
+            cwd: start_cwd,
+            env: launch_env,
+            hide_window: matches!(manifest.kind, AppKind::Web),
+            allocate_port,
+            log_file: Some(app_log_path.to_path_buf()),
+        };
+
+        // Call launch_app directly (after cancel check) so a synchronous spawn can never be dropped
+        // with an orphaned Job Object handle on a tokio::select! tie.
+        let handle = match self.deps.driver.launch_app(&sandbox_ctx, &launch_spec).await {
+            Ok(h) => h,
+            Err(err) => {
+                let msg = redact_error_message(redactor, &err.to_string());
+                return Err(AttemptFailure::Repairable(RepairFailure {
+                    error_summary: format!("Failed to launch `{}`: {msg}", manifest.start.cmd),
+                    log_tail: String::new(),
+                }));
+            }
+        };
+
+        if cancel.is_cancelled() {
+            terminate_tree_quiet(self.deps.driver.as_ref(), &handle.id).await;
+            return Err(AttemptFailure::Fatal(AgentError::Cancelled));
+        }
+
+        // Readiness probe (HTTP or visible native GUI window) raced with exit watcher & cancellation.
+        let readiness_res = match &manifest.readiness {
+            ReadinessSpec::Http { url, timeout_sec } => {
+                let resolved_url = match resolve_readiness_url(url, handle.port) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        terminate_tree_quiet(self.deps.driver.as_ref(), &handle.id).await;
+                        return Err(AttemptFailure::Repairable(RepairFailure {
+                            error_summary: err,
+                            log_tail: String::new(),
+                        }));
+                    }
+                };
+                let origin = derive_origin(&resolved_url);
+                let dur = Duration::from_secs((*timeout_sec).max(1) as u64);
+                wait_for_http_ready_with_exit_check(
+                    self.deps.driver.as_ref(),
+                    &handle.id,
+                    &resolved_url,
+                    dur,
+                    cancel,
+                )
+                .await
+                .map(|()| origin)
+            }
+            ReadinessSpec::Window { timeout_sec } => {
+                let dur = Duration::from_secs((*timeout_sec).max(1) as u64);
+                wait_for_visible_window(self.deps.driver.as_ref(), &handle.id, dur, cancel)
+                    .await
+                    .map(|()| None)
+            }
+        };
+
+        match readiness_res {
+            Ok(origin) => Ok((manifest.clone(), handle, origin)),
+            Err(AgentError::Cancelled) => {
+                terminate_tree_quiet(self.deps.driver.as_ref(), &handle.id).await;
+                Err(AttemptFailure::Fatal(AgentError::Cancelled))
+            }
+            Err(err) => {
+                terminate_tree_quiet(self.deps.driver.as_ref(), &handle.id).await;
+                let scrubbed_err = redact_error_message(redactor, &err.to_string());
+                let log_tail = read_log_tail_redacted(app_log_path, redactor, MAX_LLM_LOG_LINES);
+                for line in log_tail.lines().filter(|l| !l.trim().is_empty()) {
+                    self.emit(OnboardingEvent::LogLine {
+                        source: "app".into(),
+                        line: line.to_string(),
+                    });
+                }
+                Err(AttemptFailure::Repairable(RepairFailure {
+                    error_summary: format!("App launch readiness failed: {scrubbed_err}"),
+                    log_tail,
+                }))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ensure_secrets(
+        &self,
+        app_id: &str,
+        secrets_path: &Path,
+        reqs: &[SecretRequirement],
+        secret_env: &mut HashMap<String, String>,
+        byok_env: &mut HashMap<String, String>,
+        byok_enabled: &mut bool,
+        redactor: &mut SecretRedactor,
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
+        let mut seen = HashSet::new();
+        let mut missing = Vec::new();
+        for req in reqs {
+            if !seen.insert(req.env.clone()) {
+                continue;
+            }
+            let already_set = secret_env
+                .get(&req.env)
+                .is_some_and(|v| !v.is_empty());
+            let covered_by_byok = *byok_enabled && req.supports_byok_proxy;
+            if !already_set && !covered_by_byok {
+                missing.push(req.clone());
+            }
+        }
+
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let Some(prompter) = self.deps.secret_prompter.clone() else {
+            let required_missing: Vec<&str> = missing
+                .iter()
+                .filter(|r| !r.optional)
+                .map(|r| r.env.as_str())
+                .collect();
+            if required_missing.is_empty() {
+                return Ok(());
+            }
+            return Err(AgentError::InvalidConfig(format!(
+                "missing required secret(s): {}",
+                required_missing.join(", ")
+            )));
+        };
+
+        self.emit_phase(OnboardingPhase::AwaitingSecrets);
+        self.emit(OnboardingEvent::SecretsRequested {
+            app_id: app_id.to_string(),
+            requirements: missing.clone(),
+        });
+
+        let submission = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            res = prompter.request_secrets(app_id, missing) => res?,
+        };
+
+        for (key, value) in submission.env_values {
+            let trimmed_key = key.trim();
+            if trimmed_key.is_empty() || trimmed_key.contains('\0') || trimmed_key.contains('=') {
+                return Err(AgentError::InvalidConfig(format!(
+                    "invalid secret key name: {trimmed_key:?}"
+                )));
+            }
+            if value.is_empty() {
+                continue;
+            }
+            SecretStore::set_secret(secrets_path, trimmed_key, &value).map_err(|e| {
+                AgentError::ToolExecution(format!("failed to persist secret {trimmed_key}: {e}"))
+            })?;
+            secret_env.insert(trimmed_key.to_string(), value);
+        }
+
+        if submission.enable_byok_proxy {
+            let Some(provisioner) = self.deps.byok_provisioner.clone() else {
+                return Err(AgentError::InvalidConfig(
+                    "BYOK proxy was requested but no provisioner is configured".into(),
+                ));
+            };
+            let provisioned = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                res = provisioner.provision_byok(app_id) => res?,
+            };
+            for (k, v) in provisioned {
+                let trimmed_key = k.trim();
+                if trimmed_key.is_empty() || trimmed_key.contains('\0') || trimmed_key.contains('=') {
+                    continue;
+                }
+                byok_env.insert(trimmed_key.to_string(), v);
+            }
+            *byok_enabled = true;
+        }
+
+        *redactor = build_secret_redactor(secret_env, byok_env);
+        Ok(())
+    }
+
+    async fn run_agent_loop(
+        &self,
+        provider: Arc<dyn LlmProvider>,
+        sandbox_ctx: SandboxContext,
+        redactor: &SecretRedactor,
+        system_prompt: String,
+        initial_user_prompt: String,
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
+        let forwarding_prompter = Arc::new(EventApprovalPrompter {
+            inner: self.deps.approval_prompter.clone(),
+            redactor: redactor.clone(),
+            event_sink: self.deps.event_sink.clone(),
+        });
+        let policy = Arc::new(ToolPolicyGate::new(
+            sandbox_ctx.sandbox_dir.clone(),
+            sandbox_ctx.app_id.clone(),
+            forwarding_prompter,
+        ));
+        let toolbox = WorkspaceToolbox::new(
+            policy,
+            self.deps.driver.clone(),
+            sandbox_ctx,
+            redactor.clone(),
+        );
+        let tools = toolbox.tool_definitions();
+        let mut messages = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![ContentPart::Text(initial_user_prompt)],
+        }];
+
+        let max_turns = self.deps.config.max_agent_turns.max(1);
+        for _turn in 0..max_turns {
+            ensure_not_cancelled(cancel)?;
+
+            let sink_opt = self.deps.event_sink.clone();
+            let sink_redactor = redactor.clone();
+            let sink: StreamSink = Arc::new(move |ev| {
+                if let (Some(ref out), LlmStreamEvent::TextDelta(delta)) = (&sink_opt, ev) {
+                    out(OnboardingEvent::AiTextDelta {
+                        delta: sink_redactor.redact(&delta),
+                    });
+                }
+            });
+
+            let req = LlmRequest {
+                system_prompt: Some(system_prompt.clone()),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                max_tokens: None,
+                temperature: Some(0.0),
+            };
+
+            let resp = provider.stream_chat(req, sink, cancel.clone()).await?;
+            ensure_not_cancelled(cancel)?;
+
+            let mut assistant_parts = Vec::new();
+            if !resp.text.is_empty() {
+                assistant_parts.push(ContentPart::Text(redactor.redact(&resp.text)));
+            }
+            for call in &resp.tool_calls {
+                assistant_parts.push(ContentPart::ToolCall(call.clone()));
+            }
+            if !assistant_parts.is_empty() {
+                messages.push(ChatMessage {
+                    role: Role::Assistant,
+                    parts: assistant_parts,
+                });
+            }
+
+            if resp.tool_calls.is_empty() {
+                return Ok(());
+            }
+
+            let mut result_parts = Vec::with_capacity(resp.tool_calls.len());
+            for call in resp.tool_calls {
+                ensure_not_cancelled(cancel)?;
+                let exec_res = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                    res = toolbox.execute(&call.name, call.arguments) => res,
+                };
+                let (content, is_error) = match exec_res {
+                    Ok(out) => (redactor.redact(&out), false),
+                    Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                    Err(err) => (redact_error_message(redactor, &err.to_string()), true),
+                };
+                self.emit(OnboardingEvent::ToolActivity {
+                    tool_name: call.name.clone(),
+                    summary: truncate_chars(&content, MAX_TOOL_SUMMARY_CHARS),
+                    is_error,
+                });
+                result_parts.push(ContentPart::ToolResult(ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content,
+                    is_error,
+                }));
+            }
+            messages.push(ChatMessage {
+                role: Role::Tool,
+                parts: result_parts,
+            });
+        }
+
+        self.emit_log(
+            "agent",
+            redactor,
+            &format!("Reached max_agent_turns ({max_turns}); proceeding to launch verification"),
+        );
+        Ok(())
+    }
+
+    fn emit(&self, event: OnboardingEvent) {
+        if let Some(ref sink) = self.deps.event_sink {
+            sink(event);
+        }
+    }
+
+    fn emit_phase(&self, phase: OnboardingPhase) {
+        self.emit(OnboardingEvent::PhaseChanged { phase });
+    }
+
+    fn emit_log(&self, source: &str, redactor: &SecretRedactor, raw: &str) {
+        self.emit(OnboardingEvent::LogLine {
+            source: source.to_string(),
+            line: redactor.redact(raw),
+        });
+    }
+
+    fn emit_cancelled(&self) {
+        self.emit_phase(OnboardingPhase::Cancelled);
+        self.emit(OnboardingEvent::Cancelled);
+    }
+
+    fn emit_terminal_error(&self, redactor: &SecretRedactor, err: &AgentError) {
+        match err {
+            AgentError::Cancelled => self.emit_cancelled(),
+            AgentError::Unsupported { .. } => {
+                // PhaseChanged(Unsupported) and CompatibilityVerdict were already emitted.
+            }
+            other => {
+                let message = redact_error_message(redactor, &other.to_string());
+                self.emit_phase(OnboardingPhase::Failed);
+                self.emit(OnboardingEvent::Failed { message });
+            }
+        }
+    }
+}
+
+struct RepairFailure {
+    error_summary: String,
+    log_tail: String,
+}
+
+enum AttemptFailure {
+    Fatal(AgentError),
+    Repairable(RepairFailure),
+}
+
+struct EventApprovalPrompter {
+    inner: Arc<dyn ApprovalPrompter>,
+    redactor: SecretRedactor,
+    event_sink: Option<OnboardingEventSink>,
+}
+
+#[async_trait]
+impl ApprovalPrompter for EventApprovalPrompter {
+    async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        let redacted = ApprovalRequest {
+            id: req.id,
+            app_id: req.app_id,
+            action_kind: req.action_kind,
+            title_zh: self.redactor.redact(&req.title_zh),
+            title_en: self.redactor.redact(&req.title_en),
+            summary_zh: self.redactor.redact(&req.summary_zh),
+            summary_en: self.redactor.redact(&req.summary_en),
+            impact_zh: self.redactor.redact(&req.impact_zh),
+            impact_en: self.redactor.redact(&req.impact_en),
+            raw_command: self.redactor.redact(&req.raw_command),
+        };
+        if let Some(ref sink) = self.event_sink {
+            sink(OnboardingEvent::ApprovalRequested {
+                request: redacted.clone(),
+            });
+        }
+        self.inner.request_approval(redacted).await
+    }
+}
+
+/// Polls until a visible top-level window belonging to any PID in the sandbox job
+/// appears, the sandbox process tree exits, `cancel` fires, or `timeout` expires.
+pub async fn wait_for_visible_window(
+    driver: &dyn SandboxDriver,
+    handle_id: &SandboxHandleId,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        ensure_not_cancelled(cancel)?;
+        let pids = match driver.list_pids(handle_id).await {
+            Ok(p) => p,
+            Err(SandboxError::NotFound(_)) => {
+                return Err(AgentError::ToolExecution(
+                    "sandbox process exited before showing a visible window".into(),
+                ));
+            }
+            Err(e) => {
+                return Err(AgentError::ToolExecution(format!(
+                    "failed to query sandbox PIDs: {e}"
+                )));
+            }
+        };
+        if pids.is_empty() {
+            return Err(AgentError::ToolExecution(
+                "sandbox process exited before showing a visible window".into(),
+            ));
+        }
+
+        if has_visible_window_for_pids(&pids)? {
+            return Ok(());
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(AgentError::ToolExecution(format!(
+                "no visible window appeared within {timeout:?}"
+            )));
+        }
+        let wait = READINESS_POLL_INTERVAL.min(remaining);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_visible_window_for_pids(pids: &[u32]) -> Result<bool, AgentError> {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct EnumCtx<'a> {
+        pids: &'a HashSet<u32>,
+        found: bool,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx<'_>);
+        if IsWindowVisible(hwnd).as_bool() {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if ctx.pids.contains(&pid) {
+                ctx.found = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let pid_set: HashSet<u32> = pids.iter().copied().collect();
+    let mut ctx = EnumCtx {
+        pids: &pid_set,
+        found: false,
+    };
+    // SAFETY: `ctx` outlives the synchronous `EnumWindows` call. Returning FALSE to stop
+    // enumeration causes `EnumWindows` to return Err, so `ctx.found` is the source of truth.
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut EnumCtx<'_>) as isize)) };
+    Ok(ctx.found)
+}
+
+#[cfg(not(windows))]
+fn has_visible_window_for_pids(_pids: &[u32]) -> Result<bool, AgentError> {
+    Err(AgentError::ToolExecution(
+        "native window readiness probing is only supported on Windows".into(),
+    ))
+}
+
+async fn wait_for_http_ready_with_exit_check(
+    driver: &dyn SandboxDriver,
+    handle_id: &SandboxHandleId,
+    url: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    let probe = PortBroker::wait_http_ready(url, timeout);
+    let exit_watcher = async {
+        loop {
+            match driver.list_pids(handle_id).await {
+                Ok(pids) if pids.is_empty() => return,
+                Err(SandboxError::NotFound(_)) => return,
+                _ => {}
+            }
+            tokio::time::sleep(READINESS_POLL_INTERVAL).await;
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AgentError::Cancelled),
+        _ = exit_watcher => Err(AgentError::ToolExecution(format!(
+            "sandbox process exited before HTTP endpoint became ready at {url}"
+        ))),
+        res = probe => res.map_err(|e| AgentError::ToolExecution(format!("HTTP readiness failed: {e}"))),
+    }
+}
+
+async fn terminate_tree_quiet(driver: &dyn SandboxDriver, handle_id: &SandboxHandleId) {
+    let _ = driver.terminate_tree(handle_id).await;
+}
+
+fn ensure_not_cancelled(cancel: &CancellationToken) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        Err(AgentError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+async fn commit_snapshot_blocking(
+    snapshot: SnapshotEngine,
+    manifest: KilnManifest,
+    summary: &str,
+) -> Result<(), AgentError> {
+    let summary = summary.to_string();
+    tokio::task::spawn_blocking(move || {
+        snapshot.init_or_sync(&manifest)?;
+        snapshot.commit_snapshot(&summary)?;
+        Ok::<(), kiln_snapshot::SnapshotError>(())
+    })
+    .await
+    .map_err(|e| AgentError::ToolExecution(format!("snapshot task failed: {e}")))?
+    .map_err(|e| AgentError::ToolExecution(format!("snapshot commit failed: {e}")))
+}
+
+fn load_and_normalize_manifest(
+    sandbox_dir: &Path,
+    workspace_dir: &Path,
+    app_id: &str,
+) -> (Option<KilnManifest>, Option<String>) {
+    let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
+    let workspace_manifest = workspace_dir.join("kiln.manifest.json");
+
+    let (path, from_workspace) = if is_safe_regular_file(&sandbox_manifest) {
+        (sandbox_manifest.clone(), false)
+    } else if is_safe_regular_file(&workspace_manifest) {
+        (workspace_manifest, true)
+    } else {
+        return (None, None);
+    };
+
+    let mut manifest = match KilnManifest::load(&path) {
+        Ok(m) => m,
+        Err(err) => {
+            return (
+                None,
+                Some(format!(
+                    "Ignoring invalid kiln.manifest.json at {}: {err}",
+                    path.display()
+                )),
+            );
+        }
+    };
+
+    let id_changed = manifest.id != app_id;
+    if id_changed {
+        manifest.id = app_id.to_string();
+    }
+    if from_workspace || id_changed {
+        if let Err(err) = manifest.save(&sandbox_manifest) {
+            return (
+                None,
+                Some(format!("Failed to persist normalized manifest: {err}")),
+            );
+        }
+    }
+    (Some(manifest), None)
+}
+
+fn is_safe_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !is_reparse_or_symlink(&m) && m.is_file())
+        .unwrap_or(false)
+}
+
+fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
+    let readiness = match kind {
+        AppKind::Web => ReadinessSpec::Http {
+            url: "http://127.0.0.1:{{PORT}}/".into(),
+            timeout_sec: 45,
+        },
+        AppKind::NativeGui => ReadinessSpec::Window { timeout_sec: 30 },
+    };
+    KilnManifest {
+        schema: "https://appkiln.dev/schemas/manifest-v1.json".into(),
+        schema_version: 1,
+        id: imported.app_id.clone(),
+        name: imported.name.clone(),
+        kind,
+        runtimes: RuntimeSpec::default(),
+        required_secrets: vec![],
+        setup: vec![],
+        start: ManifestCommand {
+            cmd: "placeholder".into(),
+            args: vec![],
+            cwd: Some(".".into()),
+            env: BTreeMap::new(),
+        },
+        build: None,
+        readiness,
+        window: WindowSpec {
+            width: 1180,
+            height: 780,
+            title: imported.name.clone(),
+        },
+        userdata_paths: vec!["data".into(), "*.sqlite".into(), "*.db".into()],
+        source: imported.source_meta.clone(),
+    }
+}
+
+fn validate_manifest_safety(
+    policy: &ToolPolicyGate,
+    manifest: &KilnManifest,
+) -> Result<(), AgentError> {
+    if let Some(cwd) = &manifest.start.cwd {
+        policy.check_read_path(cwd)?;
+    }
+    for step in &manifest.setup {
+        if let Some(cwd) = &step.cwd {
+            policy.check_read_path(cwd)?;
+        }
+        if let PolicyDecision::Deny { reason } = policy.classify_command(&step.cmd, &step.args) {
+            return Err(AgentError::PolicyDenied(format!(
+                "manifest setup command denied by policy: {reason}"
+            )));
+        }
+    }
+    if let PolicyDecision::Deny { reason } =
+        policy.classify_command(&manifest.start.cmd, &manifest.start.args)
+    {
+        return Err(AgentError::PolicyDenied(format!(
+            "manifest start command denied by policy: {reason}"
+        )));
+    }
+    Ok(())
+}
+
+fn manifest_uses_port_placeholder(manifest: &KilnManifest) -> bool {
+    if manifest.start.args.iter().any(|a| a.contains("{{PORT}}")) {
+        return true;
+    }
+    if manifest.start.env.values().any(|v| v.contains("{{PORT}}")) {
+        return true;
+    }
+    matches!(&manifest.readiness, ReadinessSpec::Http { url, .. } if url.contains("{{PORT}}"))
+}
+
+fn resolve_readiness_url(template: &str, allocated_port: Option<u16>) -> Result<String, String> {
+    if template.contains("{{PORT}}") {
+        let Some(port) = allocated_port else {
+            return Err(format!(
+                "readiness URL {template:?} references {{{{PORT}}}} but no loopback port was allocated"
+            ));
+        };
+        Ok(template.replace("{{PORT}}", &port.to_string()))
+    } else {
+        Ok(template.to_string())
+    }
+}
+
+fn derive_origin(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    };
+    Some(origin)
+}
+
+fn build_secret_redactor(
+    secret_env: &HashMap<String, String>,
+    byok_env: &HashMap<String, String>,
+) -> SecretRedactor {
+    let mut values: Vec<String> = secret_env.values().cloned().collect();
+    for (k, v) in byok_env {
+        let upper = k.to_ascii_uppercase();
+        if upper.ends_with("_URL") || upper.ends_with("_HOST") || upper.ends_with("_PORT") {
+            continue;
+        }
+        values.push(v.clone());
+    }
+    SecretRedactor::new(values)
+}
+
+fn combine_secret_env(
+    secret_env: &HashMap<String, String>,
+    byok_env: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut combined = secret_env.clone();
+    for (k, v) in byok_env {
+        let existing_ci = combined
+            .keys()
+            .find(|ek| ek.eq_ignore_ascii_case(k))
+            .cloned();
+        if let Some(old_k) = existing_ci {
+            combined.remove(&old_k);
+        }
+        combined.insert(k.clone(), v.clone());
+    }
+    combined
+}
+
+fn merge_command_env(
+    cmd_env: &BTreeMap<String, String>,
+    secret_overrides: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    for (k, v) in cmd_env {
+        if secret_overrides.keys().any(|sk| sk.eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        env.insert(k.clone(), v.clone());
+    }
+    env
+}
+
+fn merge_secret_requirements(target: &mut Vec<SecretRequirement>, extras: &[SecretRequirement]) {
+    let mut seen: HashSet<String> = target.iter().map(|s| s.env.clone()).collect();
+    for req in extras {
+        if seen.insert(req.env.clone()) {
+            target.push(req.clone());
+        }
+    }
+}
+
+fn format_command_output(stdout: &str, stderr: &str) -> String {
+    match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout.to_string(),
+        (true, false) => stderr.to_string(),
+        (false, false) => format!("{stdout}\n{stderr}"),
+    }
+}
+
+fn read_log_tail_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usize) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return String::new();
+    };
+    let file_len = meta.len();
+    let skip_partial_first_line = file_len > MAX_LOG_READ_BYTES;
+    if skip_partial_first_line {
+        let offset = file_len - MAX_LOG_READ_BYTES;
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return String::new();
+        }
+    }
+    let mut buf = Vec::new();
+    if file.take(MAX_LOG_READ_BYTES).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let slice = if skip_partial_first_line {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            &buf[..]
+        }
+    } else {
+        &buf[..]
+    };
+    let raw = String::from_utf8_lossy(slice);
+    // Always redact BEFORE capping lines/bytes so secrets crossing truncation bounds never leak.
+    let redacted = redactor.redact(&raw);
+    cap_tail_lines(&redacted, max_lines)
+}
+
+fn cap_tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let mut tail = lines[start..].join("\n");
+    if tail.len() > MAX_LOG_TAIL_BYTES {
+        let mut cut = tail.len() - MAX_LOG_TAIL_BYTES;
+        while cut < tail.len() && !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        tail = tail[cut..].to_string();
+    }
+    tail
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(max_chars).collect();
+    format!("{prefix}...")
+}
+
+fn build_system_prompt(app_id: &str) -> String {
+    format!(
+        "You are AppKiln's zero-config onboarding engineer. Configure and repair the imported app inside the isolated sandbox so it launches cleanly.\n\
+         Rules:\n\
+         - Always call write_manifest with id \"{app_id}\".\n\
+         - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
+         - Never read, write, or ask for secret/.env values; reference only environment variable names in requiredSecrets.\n\
+         - Make minimal, surgical edits via patch_file/write_file and do not leave background server processes running."
+    )
+}
+
+fn build_initial_ai_prompt(
+    imported: &ImportResult,
+    report: &ScanReport,
+    reqs: &[SecretRequirement],
+) -> String {
+    let secret_names: Vec<&str> = reqs.iter().map(|r| r.env.as_str()).collect();
+    let report_json = serde_json::to_string_pretty(report).unwrap_or_default();
+    format!(
+        "App name: {}\nApp ID: {}\nScan report:\n{}\nConfigured secret env var names (values are hidden and injected at runtime): {:?}\n\
+         Inspect the workspace, install/configure minimal files if needed, and save a valid kiln.manifest.json via write_manifest.",
+        imported.name, imported.app_id, report_json, secret_names
+    )
+}
+
+fn build_repair_prompt(
+    round: u32,
+    max_rounds: u32,
+    manifest: Option<&KilnManifest>,
+    scrubbed_error: &str,
+    scrubbed_log_tail: &str,
+) -> String {
+    let manifest_block = manifest
+        .and_then(|m| serde_json::to_string_pretty(m).ok())
+        .unwrap_or_else(|| "<missing>".into());
+    let log_section = if scrubbed_log_tail.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nLog tail (redacted, <= {MAX_LLM_LOG_LINES} lines):\n{scrubbed_log_tail}"
+        )
+    };
+    format!(
+        "Self-healing repair round {round}/{max_rounds}.\n\
+         Current kiln.manifest.json:\n{manifest_block}\n\n\
+         Error summary (redacted):\n{scrubbed_error}{log_section}\n\n\
+         Diagnose and fix the root cause with minimal changes using the workspace tools. Do not start long-running servers directly; AppKiln will relaunch and verify readiness after you finish."
+    )
+}

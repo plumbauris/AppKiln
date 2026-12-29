@@ -36,6 +36,13 @@ pub enum AgentError {
     #[error("approval denied: {0}")]
     ApprovalDenied(String),
 
+    #[error("unsupported project: {reason_en}")]
+    Unsupported {
+        reason_zh: String,
+        reason_en: String,
+        blockers: Vec<String>,
+    },
+
     #[error("tool execution error: {0}")]
     ToolExecution(String),
 }

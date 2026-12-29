@@ -9,6 +9,7 @@ async-trait.workspace = true
 futures-util = "0.3"
 kiln-core = { path = "../kiln-core" }
 kiln-sandbox = { path = "../kiln-sandbox" }
+kiln-snapshot = { path = "../kiln-snapshot" }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -17,6 +18,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 axum = "0.8"
