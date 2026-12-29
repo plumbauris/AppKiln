@@ -1,0 +1,42 @@
+use kiln_core::SecretRedactor;
+use thiserror::Error;
+
+const MAX_ERROR_MESSAGE_CHARS: usize = 2048;
+
+#[derive(Debug, Error)]
+pub enum AgentError {
+    #[error("authentication failed ({provider}): {message}")]
+    Auth { provider: String, message: String },
+
+    #[error("rate limited ({provider}): {message}")]
+    RateLimited { provider: String, message: String },
+
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    #[error("http error ({provider}): {status} {message}")]
+    Http {
+        provider: String,
+        status: u16,
+        message: String,
+    },
+
+    #[error("transport error: {0}")]
+    Transport(String),
+
+    #[error("stream decode error: {0}")]
+    Decode(String),
+
+    #[error("request cancelled")]
+    Cancelled,
+}
+
+pub(crate) fn redact_error_message(redactor: &SecretRedactor, raw: &str) -> String {
+    let scrubbed = redactor.redact(raw);
+    let trimmed = scrubbed.trim();
+    if trimmed.chars().count() <= MAX_ERROR_MESSAGE_CHARS {
+        return trimmed.to_string();
+    }
+    let truncated: String = trimmed.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
+    format!("{truncated}...")
+}
