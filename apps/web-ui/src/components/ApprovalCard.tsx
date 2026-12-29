@@ -1,0 +1,156 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { AlertIcon, ChevronDownIcon, ShieldKeyIcon } from "./Icons";
+import { extractErrorMessage, respondApproval } from "../lib/kilnApi";
+import type { ApprovalDecision, ApprovalRequest } from "../lib/kilnApi";
+
+interface ApprovalCardProps {
+  jobId: string;
+  request: ApprovalRequest;
+  onResolved: (decision: ApprovalDecision) => void;
+}
+
+export function ApprovalCard({ jobId, request, onResolved }: ApprovalCardProps) {
+  const { t, i18n } = useTranslation();
+  const isEn = i18n.language === "en";
+  const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const title = isEn ? request.title_en : request.title_zh;
+  const summary = isEn ? request.summary_en : request.summary_zh;
+  const impact = isEn ? request.impact_en : request.impact_zh;
+
+  async function decide(decision: ApprovalDecision) {
+    setError(null);
+    setSubmitting(decision);
+    try {
+      await respondApproval(jobId, request.id, decision);
+      onResolved(decision);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  return (
+    <section
+      aria-labelledby={`approval-title-${request.id}`}
+      className="rounded-2xl border p-4 sm:p-5"
+      style={{
+        backgroundColor: "var(--kiln-amber-soft)",
+        borderColor: "var(--kiln-amber)",
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold"
+          style={{
+            backgroundColor: "var(--kiln-surface)",
+            color: "var(--kiln-amber)",
+          }}
+        >
+          <ShieldKeyIcon className="h-3.5 w-3.5" />
+          <span>{t("approval.badge")}</span>
+        </span>
+        <span className="font-mono-tech text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+          {t("approval.actionKindLabel")}: {request.action_kind}
+        </span>
+      </div>
+
+      <h3
+        id={`approval-title-${request.id}`}
+        className="mt-2.5 text-base font-semibold"
+        style={{ color: "var(--kiln-ink)" }}
+      >
+        {title}
+      </h3>
+      <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+        {summary}
+      </p>
+      <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+        {impact}
+      </p>
+
+      <details
+        className="mt-3 rounded-xl border px-3 py-2"
+        style={{
+          backgroundColor: "var(--kiln-surface)",
+          borderColor: "var(--kiln-border)",
+        }}
+      >
+        <summary className="kiln-summary flex items-center gap-1.5 text-xs font-semibold">
+          <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+          <span>{t("approval.rawCommandToggle")}</span>
+        </summary>
+        <pre
+          className="font-mono-tech mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg p-2.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--kiln-surface-muted)",
+            color: "var(--kiln-ink)",
+          }}
+        >
+          {request.raw_command}
+        </pre>
+      </details>
+
+      <div className="mt-2 min-h-5">
+        {error && (
+          <p
+            role="alert"
+            className="flex items-center gap-1.5 text-xs font-medium"
+            style={{ color: "var(--kiln-danger)" }}
+          >
+            <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+            <span>{error}</span>
+          </p>
+        )}
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={submitting !== null}
+          onClick={() => void decide("deny")}
+          className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+          style={{
+            borderColor: "var(--kiln-danger)",
+            backgroundColor: "var(--kiln-surface)",
+            color: "var(--kiln-danger)",
+          }}
+        >
+          {submitting === "deny" ? t("approval.submitting") : t("approval.deny")}
+        </button>
+        <button
+          type="button"
+          disabled={submitting !== null}
+          onClick={() => void decide("trust_session")}
+          className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+          style={{
+            borderColor: "var(--kiln-border-strong)",
+            backgroundColor: "var(--kiln-surface)",
+            color: "var(--kiln-ink)",
+          }}
+        >
+          {submitting === "trust_session"
+            ? t("approval.submitting")
+            : t("approval.trustSession")}
+        </button>
+        <button
+          type="button"
+          disabled={submitting !== null}
+          onClick={() => void decide("allow_once")}
+          className="min-h-10 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
+          style={{
+            backgroundColor: "var(--kiln-accent)",
+            color: "var(--kiln-accent-ink)",
+          }}
+        >
+          {submitting === "allow_once"
+            ? t("approval.submitting")
+            : t("approval.allowOnce")}
+        </button>
+      </div>
+    </section>
+  );
+}

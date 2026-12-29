@@ -3,9 +3,12 @@
 mod commands;
 
 use commands::{
-    configure_kiln_root, ensure_daemon_running, get_daemon_status, get_settings,
-    launch_m0_demo_window, list_runtime_status, save_byok_secret, save_settings,
-    suggest_kiln_root, unregister_client_best_effort, validate_kiln_root, StudioState,
+    cancel_onboarding, configure_kiln_root, delete_app, ensure_daemon_running, ensure_runtime,
+    get_app_logs, get_app_secret_status, get_daemon_status, get_onboarding_job, get_settings,
+    import_source, launch_app, launch_m0_demo_window, list_apps, list_runtime_status,
+    list_secret_keys, list_templates, respond_approval, revoke_byok_proxy, save_byok_secret,
+    save_settings, stop_app, submit_app_secrets, suggest_kiln_root,
+    unregister_client_best_effort, validate_kiln_root, StudioState,
 };
 use kiln_ipc::default_pipe_name;
 use tauri::{Manager, RunEvent};
@@ -42,6 +45,21 @@ fn main() {
             save_byok_secret,
             list_runtime_status,
             launch_m0_demo_window,
+            list_templates,
+            import_source,
+            get_onboarding_job,
+            respond_approval,
+            submit_app_secrets,
+            cancel_onboarding,
+            list_apps,
+            launch_app,
+            stop_app,
+            get_app_logs,
+            get_app_secret_status,
+            revoke_byok_proxy,
+            delete_app,
+            ensure_runtime,
+            list_secret_keys,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AppKiln Studio");

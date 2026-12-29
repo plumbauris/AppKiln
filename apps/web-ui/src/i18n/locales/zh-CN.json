@@ -22,6 +22,9 @@
     "saved": "已保存",
     "copy": "复制",
     "copied": "已复制",
+    "close": "关闭",
+    "cancel": "取消",
+    "done": "完成",
     "browserPreviewTitle": "当前在浏览器预览模式中运行",
     "browserPreviewBody": "请通过 appkiln-studio.exe 启动桌面端，以连接 appkilnd 本地命名管道、DPAPI 密钥库与 WebView2 沙盒。",
     "errorPrefix": "操作失败"
@@ -94,9 +97,13 @@
     }
   },
   "dashboard": {
-    "eyebrow": "M0 核心原语已就绪",
-    "title": "工作台",
-    "subtitle": "实时查看 appkilnd 守护进程、本地虚拟域名网关与便携运行时状态。",
+    "eyebrow": "M1 本地沙盒工作台",
+    "title": "应用库",
+    "subtitle": "从 GitHub、本地文件夹、ZIP 或空白模板导入源码，一键装配并运行在隔离沙盒中。",
+    "importCta": "导入源码",
+    "aiSettingsCta": "AI 模型设置",
+    "diagnosticsToggle": "M0 诊断、运行时与环境偏好",
+    "diagnosticsSubtitle": "守护进程、虚拟域名网关、便携运行时安装及镜像代理设置",
     "statusRunning": "运行中",
     "daemonCardTitle": "守护进程 (appkilnd)",
     "pidLabel": "进程 PID",
@@ -121,9 +128,12 @@
     },
     "runtimes": {
       "title": "便携运行时",
-      "subtitle": "将在 M1 自动按需下载并经 SHA-256 校验安装到 KilnRoot\\runtimes。",
+      "subtitle": "按需下载并经 SHA-256 校验安装到 KilnRoot\\runtimes。",
       "installed": "已安装",
       "notInstalled": "待安装",
+      "install": "一键安装",
+      "installing": "安装中…",
+      "installDone": "运行时已就绪",
       "targetVersion": "目标版本",
       "installedVersion": "当前版本",
       "binaryPath": "预期路径",
@@ -144,6 +154,200 @@
       "idlePolicy": "闲时自动退出"
     },
     "secondsUnit": "秒"
+  },
+  "apps": {
+    "sectionTitle": "我的应用",
+    "countLabel": "{{count}} 个应用",
+    "emptyTitle": "还没有导入任何应用",
+    "emptyBody": "点击“导入源码”，从 GitHub、本地目录、ZIP 压缩包或内置空白模板创建你的第一个沙盒应用。",
+    "emptyCta": "立即导入",
+    "status": {
+      "importing": "装配中",
+      "draft": "草稿",
+      "installed": "已安装",
+      "uninstalling": "卸载中",
+      "running": "运行中"
+    },
+    "kind": {
+      "web": "Web",
+      "native_gui": "Native GUI"
+    },
+    "actions": {
+      "launch": "启动",
+      "launching": "启动中…",
+      "openWindow": "打开窗口",
+      "stop": "停止",
+      "stopping": "停止中…",
+      "logs": "日志",
+      "secrets": "密钥 / BYOK",
+      "progress": "查看进度",
+      "deleteDraft": "删除草稿",
+      "confirmDelete": "确认删除",
+      "deleting": "删除中…"
+    },
+    "deleteConfirmText": "确定永久删除“{{name}}”及其沙盒文件？此操作不可撤销。",
+    "logsModal": {
+      "title": "运行日志（已脱敏）",
+      "empty": "暂无日志输出。",
+      "loading": "正在读取日志…",
+      "refresh": "刷新日志"
+    },
+    "originLabel": "虚拟源站",
+    "appIdLabel": "应用 ID"
+  },
+  "import": {
+    "title": "导入源码",
+    "subtitle": "选择一种来源，AppKiln 将在独立沙盒中自动扫描兼容性并完成依赖装配。",
+    "tablistLabel": "导入来源方式",
+    "tabs": {
+      "git": "GitHub / Git",
+      "local_dir": "本地文件夹",
+      "zip": "ZIP 压缩包",
+      "template": "空白模板"
+    },
+    "fields": {
+      "gitUrlLabel": "Git 仓库地址",
+      "gitUrlPlaceholder": "https://github.com/owner/repo.git",
+      "gitUrlHint": "支持 https://、http://127.0.0.1 本地测试源或 file:/// 本地仓库路径。",
+      "localDirLabel": "本地文件夹绝对路径",
+      "localDirPlaceholder": "D:\\Projects\\my-tool",
+      "localDirHint": "将安全复制该目录内容至独立沙盒，不会修改原目录。",
+      "zipPathLabel": "ZIP 压缩包绝对路径",
+      "zipPathPlaceholder": "D:\\Downloads\\my-tool.zip",
+      "zipPathHint": "解压时自动拦截 Zip Slip 路径穿越与符号链接。",
+      "templateLabel": "选择内置模板",
+      "templateLoading": "正在加载模板…",
+      "templateEmpty": "暂未获取到内置模板。",
+      "customNameLabel": "自定义应用名称（可选）",
+      "customNamePlaceholder": "留空则自动根据仓库或目录命名"
+    },
+    "errors": {
+      "empty_url": "请输入 Git 仓库地址。",
+      "git_flag_injection": "仓库地址不能以 '-' 开头。",
+      "whitespace_in_url": "仓库地址不能包含空格或控制字符。",
+      "forbidden_git_syntax": "检测到不安全的 Git 参数或 ext:: 协议。",
+      "unsupported_git_scheme": "仅支持 https://、http://127.0.0.1 或 file:/// 协议，且不可包含反斜杠。",
+      "embedded_credentials": "不允许在 Git URL 中嵌入用户名或密码。",
+      "invalid_git_port": "Git URL 端口号格式不正确。",
+      "http_non_loopback": "明文 http:// 仅允许用于 127.0.0.1 本地地址，请改用 https://。",
+      "invalid_file_url": "file:// 地址必须指向本机（如 file:///D:/repo），且不可包含反斜杠。",
+      "empty_path": "请输入有效的本地绝对路径。",
+      "path_nul_or_control": "路径不能包含控制字符。",
+      "not_zip": "请选择以 .zip 结尾的压缩包文件。",
+      "empty_template": "请先选择一个内置模板。"
+    },
+    "submit": "开始导入并装配",
+    "submitting": "正在创建沙盒…"
+  },
+  "onboarding": {
+    "title": "自动装配进度",
+    "jobLabel": "任务 ID",
+    "appLabel": "应用 ID",
+    "phases": {
+      "importing": "导入源码",
+      "scanning": "扫描兼容性",
+      "awaiting_secrets": "等待密钥",
+      "provisioning_runtimes": "准备运行时",
+      "configuring_with_ai": "AI 生成配置",
+      "installing_deps": "安装依赖",
+      "launching": "启动与体检",
+      "self_healing": "自修复（第 {{round}}/{{maxRounds}} 轮）",
+      "ready": "装配完成",
+      "unsupported": "暂不支持",
+      "failed": "装配失败",
+      "cancelled": "已取消"
+    },
+    "unsupported": {
+      "title": "该仓库暂不在 v0.1 支持范围内",
+      "blockersLabel": "检测到的限制项",
+      "hint": "v0.1 专注支持轻量级 Tier 1 Web 与 Tier 1.5 Python 桌面 GUI 应用。"
+    },
+    "secretsPrompt": {
+      "title": "需要配置应用密钥或开启 BYOK 代理",
+      "description": "检测到该应用需要 {{count}} 项环境变量。密钥仅经 DPAPI 加密存储在本地，填入后将自动继续装配。",
+      "action": "配置密钥 / BYOK"
+    },
+    "ready": {
+      "title": "应用已就绪并正在后台运行",
+      "originLabel": "虚拟访问地址",
+      "openApp": "打开应用窗口"
+    },
+    "failedTitle": "装配未完成",
+    "cancelledTitle": "装配任务已取消",
+    "logsTitle": "实时日志（已脱敏）",
+    "logsEmpty": "等待输出…",
+    "cancelJob": "取消装配",
+    "cancelling": "正在取消…",
+    "closeDrawer": "收起抽屉",
+    "keepRunningHint": "收起抽屉不会中断后台装配，可随时在应用卡片点击“查看进度”重新打开。"
+  },
+  "approval": {
+    "badge": "需要你的确认",
+    "actionKindLabel": "操作类型",
+    "rawCommandToggle": "查看原始命令",
+    "allowOnce": "仅允许本次",
+    "trustSession": "本次会话信任",
+    "deny": "拒绝",
+    "submitting": "处理中…"
+  },
+  "secrets": {
+    "title": "应用密钥与 BYOK 代理",
+    "subtitle": "所有密钥通过 Windows DPAPI 加密绑定到当前应用沙盒，界面与日志绝不显示明文。",
+    "configuredTitle": "已配置密钥（仅键名）",
+    "configuredNone": "尚未配置任何专属密钥。",
+    "configuredBadge": "已配置",
+    "requiredTitle": "应用声明/检测到的密钥",
+    "requiredEmpty": "暂未检测到强制环境变量，你仍可开启 BYOK 代理或手动添加自定义键。",
+    "optionalBadge": "可选",
+    "byokBadge": "支持 BYOK 代理",
+    "keepExistingPlaceholder": "已配置，留空保持不变",
+    "inputPlaceholder": "输入密钥值（保存后立即清空）",
+    "showValue": "显示输入内容",
+    "hideValue": "隐藏输入内容",
+    "customTitle": "添加自定义环境变量（可选）",
+    "customKeyPlaceholder": "例如 CUSTOM_API_KEY",
+    "customValuePlaceholder": "密钥值",
+    "byok": {
+      "title": "启用 BYOK 安全代理",
+      "description": "向应用注入受限的短期回环代理令牌（OPENAI_BASE_URL / OPENAI_API_KEY），真实 AI 服务密钥绝不进入应用进程。",
+      "enabledBadge": "代理已启用",
+      "revoke": "撤销代理令牌",
+      "revoking": "撤销中…"
+    },
+    "onboardingHint": "保存后将立即把配置同步给正在等待的装配任务并继续运行。",
+    "save": "加密保存",
+    "saveAndContinue": "保存并继续装配",
+    "saving": "保存中…",
+    "savedToast": "密钥已加密保存。",
+    "cancelOnboarding": "取消装配"
+  },
+  "aiSettings": {
+    "title": "AI 模型设置",
+    "subtitle": "选择用于自动装配与自修复的原生 SSE 模型协议。API Key 通过 DPAPI 加密保存，绝不回显明文。",
+    "providerLegend": "模型协议",
+    "providers": {
+      "openai_compatible": "OpenAI 兼容接口",
+      "openai_compatibleHint": "支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow 与本地 Ollama。",
+      "anthropic": "Anthropic 原生接口",
+      "anthropicHint": "Claude Messages API。",
+      "gemini": "Google Gemini 原生接口",
+      "geminiHint": "Gemini generateContent / SSE API。"
+    },
+    "presetsLabel": "快捷预设（点击自动填入地址与默认模型）",
+    "baseUrlLabel": "Base URL（留空使用协议默认地址）",
+    "baseUrlPlaceholder": "https://api.openai.com/v1",
+    "modelLabel": "模型 ID",
+    "modelPlaceholder": "例如 gpt-4o-mini",
+    "apiKeyLabel": "更新 API Key（留空保持当前密钥）",
+    "apiKeyPlaceholder": "输入新密钥（保存后立即清空）",
+    "configuredBadge": "已配置：{{key}}",
+    "notConfiguredBadge": "尚未配置：{{key}}",
+    "showKey": "显示密钥",
+    "hideKey": "隐藏密钥",
+    "securityNote": "所有密钥仅保存在本机 secrets.dpapi 中；界面只展示已配置的键名徽标。",
+    "save": "保存设置",
+    "saving": "保存中…",
+    "savedToast": "AI 设置已更新。"
   },
   "companion": {
     "badge": "M2 预留入口",

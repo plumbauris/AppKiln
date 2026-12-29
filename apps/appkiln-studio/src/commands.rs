@@ -3,6 +3,7 @@ use kiln_ipc::{DaemonStatus, IpcClient, IpcError};
 use kiln_sandbox::RuntimeStatus;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::size_of;
@@ -592,6 +593,253 @@ pub async fn launch_m0_demo_window(
     })
 }
 
+fn build_import_params(
+    source_type: &str,
+    url: Option<&str>,
+    path: Option<&str>,
+    template_id: Option<&str>,
+    name: Option<&str>,
+) -> Result<Value, String> {
+    let mut map = serde_json::Map::new();
+    let kind = source_type.trim();
+    match kind {
+        "git" => {
+            let trimmed = url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "url is required for git import".to_string())?;
+            map.insert("source_type".into(), json!("git"));
+            map.insert("url".into(), json!(trimmed));
+        }
+        "local_dir" => {
+            let trimmed = path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "path is required for local_dir import".to_string())?;
+            map.insert("source_type".into(), json!("local_dir"));
+            map.insert("path".into(), json!(trimmed));
+        }
+        "zip" => {
+            let trimmed = path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "path is required for zip import".to_string())?;
+            map.insert("source_type".into(), json!("zip"));
+            map.insert("path".into(), json!(trimmed));
+        }
+        "template" => {
+            let trimmed = template_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "template_id is required for template import".to_string())?;
+            map.insert("source_type".into(), json!("template"));
+            map.insert("template_id".into(), json!(trimmed));
+        }
+        other => {
+            return Err(format!(
+                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', or 'template'"
+            ));
+        }
+    }
+    if let Some(trimmed_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("name".into(), json!(trimmed_name));
+    }
+    Ok(Value::Object(map))
+}
+
+fn validate_approval_decision(decision: &str) -> Result<&str, String> {
+    let trimmed = decision.trim();
+    match trimmed {
+        "allow_once" | "trust_session" | "deny" => Ok(trimmed),
+        other => Err(format!(
+            "invalid approval decision '{other}'; expected 'allow_once', 'trust_session', or 'deny'"
+        )),
+    }
+}
+
+fn require_non_empty<'a>(val: &'a str, field: &str) -> Result<&'a str, String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+pub async fn list_templates(state: State<'_, StudioState>) -> Result<Value, String> {
+    let val = rpc_call(&state, "list_templates", json!({})).await?;
+    val.get("templates")
+        .cloned()
+        .ok_or_else(|| "missing 'templates' field in list_templates response".to_string())
+}
+
+#[tauri::command]
+pub async fn import_source(
+    state: State<'_, StudioState>,
+    source_type: String,
+    url: Option<String>,
+    path: Option<String>,
+    template_id: Option<String>,
+    name: Option<String>,
+) -> Result<Value, String> {
+    let params = build_import_params(
+        &source_type,
+        url.as_deref(),
+        path.as_deref(),
+        template_id.as_deref(),
+        name.as_deref(),
+    )?;
+    rpc_call(&state, "import_source", params).await
+}
+
+#[tauri::command]
+pub async fn get_onboarding_job(
+    state: State<'_, StudioState>,
+    job_id: String,
+) -> Result<Value, String> {
+    let id = require_non_empty(&job_id, "job_id")?;
+    rpc_call(&state, "get_onboarding_job", json!({ "job_id": id })).await
+}
+
+#[tauri::command]
+pub async fn respond_approval(
+    state: State<'_, StudioState>,
+    job_id: String,
+    approval_id: String,
+    decision: String,
+) -> Result<Value, String> {
+    let jid = require_non_empty(&job_id, "job_id")?;
+    let aid = require_non_empty(&approval_id, "approval_id")?;
+    let valid_decision = validate_approval_decision(&decision)?;
+    rpc_call(
+        &state,
+        "respond_approval",
+        json!({
+            "job_id": jid,
+            "approval_id": aid,
+            "decision": valid_decision,
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn submit_app_secrets(
+    state: State<'_, StudioState>,
+    app_id: String,
+    job_id: Option<String>,
+    secrets: HashMap<String, String>,
+    enable_byok_proxy: bool,
+) -> Result<Value, String> {
+    let aid = require_non_empty(&app_id, "app_id")?;
+    let mut params = serde_json::Map::new();
+    params.insert("app_id".into(), json!(aid));
+    if let Some(jid) = job_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("job_id".into(), json!(jid));
+    }
+    // Never log secret values.
+    params.insert("secrets".into(), json!(secrets));
+    params.insert("enable_byok_proxy".into(), json!(enable_byok_proxy));
+    rpc_call(&state, "submit_app_secrets", Value::Object(params)).await
+}
+
+#[tauri::command]
+pub async fn cancel_onboarding(
+    state: State<'_, StudioState>,
+    job_id: String,
+) -> Result<Value, String> {
+    let id = require_non_empty(&job_id, "job_id")?;
+    rpc_call(&state, "cancel_onboarding", json!({ "job_id": id })).await
+}
+
+#[tauri::command]
+pub async fn list_apps(state: State<'_, StudioState>) -> Result<Value, String> {
+    let val = rpc_call(&state, "list_apps", json!({})).await?;
+    val.get("apps")
+        .cloned()
+        .ok_or_else(|| "missing 'apps' field in list_apps response".to_string())
+}
+
+#[tauri::command]
+pub async fn launch_app(
+    state: State<'_, StudioState>,
+    app_id: String,
+    open_window: Option<bool>,
+) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    rpc_call(
+        &state,
+        "launch_app",
+        json!({
+            "app_id": id,
+            "open_window": open_window.unwrap_or(true),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_app(state: State<'_, StudioState>, app_id: String) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    rpc_call(&state, "stop_app", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn get_app_logs(
+    state: State<'_, StudioState>,
+    app_id: String,
+    tail: Option<usize>,
+) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    let mut params = serde_json::Map::new();
+    params.insert("app_id".into(), json!(id));
+    if let Some(count) = tail {
+        params.insert("tail".into(), json!(count));
+    }
+    let val = rpc_call(&state, "get_app_logs", Value::Object(params)).await?;
+    val.get("lines")
+        .cloned()
+        .ok_or_else(|| "missing 'lines' field in get_app_logs response".to_string())
+}
+
+#[tauri::command]
+pub async fn get_app_secret_status(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    rpc_call(&state, "get_app_secret_status", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn revoke_byok_proxy(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    rpc_call(&state, "revoke_byok_proxy", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn delete_app(state: State<'_, StudioState>, app_id: String) -> Result<Value, String> {
+    let id = require_non_empty(&app_id, "app_id")?;
+    rpc_call(&state, "delete_app", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn ensure_runtime(state: State<'_, StudioState>, kind: String) -> Result<Value, String> {
+    let trimmed = require_non_empty(&kind, "kind")?;
+    rpc_call(&state, "ensure_runtime", json!({ "kind": trimmed })).await
+}
+
+#[tauri::command]
+pub async fn list_secret_keys(state: State<'_, StudioState>) -> Result<Value, String> {
+    let val = rpc_call(&state, "list_secret_keys", json!({})).await?;
+    val.get("keys")
+        .cloned()
+        .ok_or_else(|| "missing 'keys' field in list_secret_keys response".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +858,40 @@ mod tests {
         assert!(html.contains("location.origin"));
         assert!(html.contains("localStorage"));
         assert!(html.contains("AppKiln · 软陶"));
+    }
+
+    #[test]
+    fn build_import_params_validates_all_four_source_types() {
+        let git = build_import_params("git", Some(" https://github.com/a/b.git "), None, None, Some("My App")).unwrap();
+        assert_eq!(git["source_type"], "git");
+        assert_eq!(git["url"], "https://github.com/a/b.git");
+        assert_eq!(git["name"], "My App");
+
+        let dir = build_import_params("local_dir", None, Some("D:\\demo"), None, None).unwrap();
+        assert_eq!(dir["source_type"], "local_dir");
+        assert_eq!(dir["path"], "D:\\demo");
+        assert!(dir.get("name").is_none());
+
+        let zip = build_import_params("zip", None, Some("D:\\demo.zip"), None, Some("   ")).unwrap();
+        assert_eq!(zip["source_type"], "zip");
+        assert!(zip.get("name").is_none());
+
+        let tpl = build_import_params("template", None, None, Some("blank-web-vite"), None).unwrap();
+        assert_eq!(tpl["source_type"], "template");
+        assert_eq!(tpl["template_id"], "blank-web-vite");
+
+        assert!(build_import_params("git", Some("  "), None, None, None).is_err());
+        assert!(build_import_params("local_dir", None, None, None, None).is_err());
+        assert!(build_import_params("zip", None, Some(""), None, None).is_err());
+        assert!(build_import_params("template", None, None, None, None).is_err());
+        assert!(build_import_params("svn", Some("https://example.com"), None, None, None).is_err());
+    }
+
+    #[test]
+    fn validate_approval_decision_accepts_only_known_decisions() {
+        assert_eq!(validate_approval_decision("allow_once").unwrap(), "allow_once");
+        assert_eq!(validate_approval_decision(" trust_session ").unwrap(), "trust_session");
+        assert_eq!(validate_approval_decision("deny").unwrap(), "deny");
+        assert!(validate_approval_decision("allow_always").is_err());
     }
 }

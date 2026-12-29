@@ -22,6 +22,9 @@
     "saved": "Saved",
     "copy": "Copy",
     "copied": "Copied",
+    "close": "Close",
+    "cancel": "Cancel",
+    "done": "Done",
     "browserPreviewTitle": "Running in browser preview mode",
     "browserPreviewBody": "Launch appkiln-studio.exe to connect to the appkilnd Named Pipe, DPAPI secret store, and WebView2 sandbox.",
     "errorPrefix": "Action failed"
@@ -94,9 +97,13 @@
     }
   },
   "dashboard": {
-    "eyebrow": "M0 core primitives ready",
-    "title": "Studio",
-    "subtitle": "Live view of the appkilnd daemon, virtual-origin gateway, and portable runtimes.",
+    "eyebrow": "M1 Local Sandbox Studio",
+    "title": "App Library",
+    "subtitle": "Import source code from GitHub, a local folder, a ZIP archive, or a blank template and run it inside an isolated sandbox.",
+    "importCta": "Import Source",
+    "aiSettingsCta": "AI Settings",
+    "diagnosticsToggle": "M0 diagnostics, runtimes & preferences",
+    "diagnosticsSubtitle": "Daemon health, virtual-origin gateway, portable runtime installer, and mirror/proxy settings",
     "statusRunning": "Running",
     "daemonCardTitle": "Daemon (appkilnd)",
     "pidLabel": "PID",
@@ -121,9 +128,12 @@
     },
     "runtimes": {
       "title": "Portable runtimes",
-      "subtitle": "Downloaded on demand with SHA-256 verification under KilnRoot\\runtimes in M1.",
+      "subtitle": "Downloaded on demand with SHA-256 verification under KilnRoot\\runtimes.",
       "installed": "Installed",
       "notInstalled": "Not installed",
+      "install": "Install",
+      "installing": "Installing…",
+      "installDone": "Runtime ready",
       "targetVersion": "Target",
       "installedVersion": "Detected",
       "binaryPath": "Expected path",
@@ -144,6 +154,200 @@
       "idlePolicy": "Idle auto-exit"
     },
     "secondsUnit": "s"
+  },
+  "apps": {
+    "sectionTitle": "Your apps",
+    "countLabel": "{{count}} app(s)",
+    "emptyTitle": "No apps imported yet",
+    "emptyBody": "Click Import Source to create your first sandboxed app from GitHub, a local folder, a ZIP archive, or a blank template.",
+    "emptyCta": "Import your first app",
+    "status": {
+      "importing": "Importing",
+      "draft": "Draft",
+      "installed": "Installed",
+      "uninstalling": "Uninstalling",
+      "running": "Running"
+    },
+    "kind": {
+      "web": "Web",
+      "native_gui": "Native GUI"
+    },
+    "actions": {
+      "launch": "Launch",
+      "launching": "Launching…",
+      "openWindow": "Open Window",
+      "stop": "Stop",
+      "stopping": "Stopping…",
+      "logs": "Logs",
+      "secrets": "Secrets / BYOK",
+      "progress": "View Progress",
+      "deleteDraft": "Delete Draft",
+      "confirmDelete": "Confirm Delete",
+      "deleting": "Deleting…"
+    },
+    "deleteConfirmText": "Permanently delete “{{name}}” and its sandbox files? This cannot be undone.",
+    "logsModal": {
+      "title": "App Logs (Redacted)",
+      "empty": "No log lines recorded yet.",
+      "loading": "Loading logs…",
+      "refresh": "Refresh logs"
+    },
+    "originLabel": "Origin",
+    "appIdLabel": "App ID"
+  },
+  "import": {
+    "title": "Import Source",
+    "subtitle": "Pick a source and AppKiln will scan compatibility and assemble dependencies inside an isolated sandbox.",
+    "tablistLabel": "Import source mode",
+    "tabs": {
+      "git": "GitHub / Git",
+      "local_dir": "Local Folder",
+      "zip": "ZIP Archive",
+      "template": "Blank Templates"
+    },
+    "fields": {
+      "gitUrlLabel": "Git repository URL",
+      "gitUrlPlaceholder": "https://github.com/owner/repo.git",
+      "gitUrlHint": "Supports https://, local http://127.0.0.1 test origins, or local file:/// paths.",
+      "localDirLabel": "Local folder path",
+      "localDirPlaceholder": "D:\\Projects\\my-tool",
+      "localDirHint": "Copies files safely into a sandbox without modifying the original directory.",
+      "zipPathLabel": "ZIP archive path",
+      "zipPathPlaceholder": "D:\\Downloads\\my-tool.zip",
+      "zipPathHint": "Extraction blocks Zip Slip traversal and symlinks automatically.",
+      "templateLabel": "Choose a built-in template",
+      "templateLoading": "Loading templates…",
+      "templateEmpty": "No built-in templates were returned.",
+      "customNameLabel": "Custom app name (optional)",
+      "customNamePlaceholder": "Leave blank to derive from repo or folder name"
+    },
+    "errors": {
+      "empty_url": "Enter a Git repository URL.",
+      "git_flag_injection": "Repository URL must not start with '-'.",
+      "whitespace_in_url": "Repository URL must not contain whitespace or control characters.",
+      "forbidden_git_syntax": "Blocked unsafe Git option or ext:: protocol syntax.",
+      "unsupported_git_scheme": "Only https://, http://127.0.0.1, or file:/// URLs without backslashes are allowed.",
+      "embedded_credentials": "Embedded credentials in Git URLs are not allowed.",
+      "invalid_git_port": "Invalid port number in Git URL.",
+      "http_non_loopback": "Plain http:// is only allowed for 127.0.0.1. Use https:// instead.",
+      "invalid_file_url": "file:// URLs must target the local machine (e.g. file:///D:/repo) without backslashes.",
+      "empty_path": "Enter a valid absolute local path.",
+      "path_nul_or_control": "Path must not contain control characters.",
+      "not_zip": "Select a file ending in .zip.",
+      "empty_template": "Select a built-in template first."
+    },
+    "submit": "Import & Assemble",
+    "submitting": "Creating sandbox…"
+  },
+  "onboarding": {
+    "title": "Live Onboarding",
+    "jobLabel": "Job ID",
+    "appLabel": "App ID",
+    "phases": {
+      "importing": "Importing",
+      "scanning": "Scanning",
+      "awaiting_secrets": "Awaiting secrets",
+      "provisioning_runtimes": "Runtimes",
+      "configuring_with_ai": "AI config",
+      "installing_deps": "Installing deps",
+      "launching": "Launching",
+      "self_healing": "Self-healing ({{round}}/{{maxRounds}})",
+      "ready": "Ready",
+      "unsupported": "Unsupported",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "unsupported": {
+      "title": "Not supported in v0.1",
+      "blockersLabel": "Detected blockers",
+      "hint": "v0.1 focuses on lightweight Tier 1 Web and Tier 1.5 Python desktop GUI apps."
+    },
+    "secretsPrompt": {
+      "title": "App secrets or BYOK proxy required",
+      "description": "This app requested {{count}} environment variable(s). Values are encrypted via DPAPI locally and resume onboarding immediately.",
+      "action": "Configure Secrets / BYOK"
+    },
+    "ready": {
+      "title": "App is ready and running in the background",
+      "originLabel": "Virtual origin",
+      "openApp": "Open App Window"
+    },
+    "failedTitle": "Onboarding failed",
+    "cancelledTitle": "Onboarding cancelled",
+    "logsTitle": "Live logs (redacted)",
+    "logsEmpty": "Waiting for output…",
+    "cancelJob": "Cancel",
+    "cancelling": "Cancelling…",
+    "closeDrawer": "Hide drawer",
+    "keepRunningHint": "Hiding this drawer keeps onboarding running. Reopen it anytime via View Progress on the app card."
+  },
+  "approval": {
+    "badge": "Approval required",
+    "actionKindLabel": "Action",
+    "rawCommandToggle": "Inspect raw command",
+    "allowOnce": "Allow Once",
+    "trustSession": "Trust Session",
+    "deny": "Deny",
+    "submitting": "Submitting…"
+  },
+  "secrets": {
+    "title": "App Secrets & BYOK Proxy",
+    "subtitle": "Secrets are encrypted with Windows DPAPI for this app sandbox only. Plaintext values are never shown in UI or logs.",
+    "configuredTitle": "Configured keys (names only)",
+    "configuredNone": "No app-specific secrets configured yet.",
+    "configuredBadge": "Configured",
+    "requiredTitle": "Declared / detected secrets",
+    "requiredEmpty": "No required env vars were detected. You can still toggle BYOK proxy or add a custom key.",
+    "optionalBadge": "Optional",
+    "byokBadge": "Supports BYOK proxy",
+    "keepExistingPlaceholder": "Configured — leave blank to keep",
+    "inputPlaceholder": "Enter secret value (cleared on save)",
+    "showValue": "Show value",
+    "hideValue": "Hide value",
+    "customTitle": "Add custom env variable (optional)",
+    "customKeyPlaceholder": "e.g. CUSTOM_API_KEY",
+    "customValuePlaceholder": "Secret value",
+    "byok": {
+      "title": "Enable BYOK Proxy",
+      "description": "Injects a scoped short-lived loopback token (OPENAI_BASE_URL / OPENAI_API_KEY) so your real provider API key never enters the app process.",
+      "enabledBadge": "Proxy active",
+      "revoke": "Revoke Proxy",
+      "revoking": "Revoking…"
+    },
+    "onboardingHint": "Saving delivers these settings to the paused onboarding job and resumes automatically.",
+    "save": "Encrypt & Save",
+    "saveAndContinue": "Save & Resume Onboarding",
+    "saving": "Saving…",
+    "savedToast": "Secrets encrypted and saved.",
+    "cancelOnboarding": "Cancel Onboarding"
+  },
+  "aiSettings": {
+    "title": "AI Model Settings",
+    "subtitle": "Choose the native SSE provider used for onboarding and self-healing. API keys are stored via DPAPI and never echoed.",
+    "providerLegend": "Provider protocol",
+    "providers": {
+      "openai_compatible": "OpenAI-compatible",
+      "openai_compatibleHint": "Works with OpenAI, DeepSeek, OpenRouter, SiliconFlow, and local Ollama.",
+      "anthropic": "Anthropic Messages",
+      "anthropicHint": "Native Claude API.",
+      "gemini": "Google Gemini",
+      "geminiHint": "Native Gemini SSE API."
+    },
+    "presetsLabel": "Quick presets (fills Base URL & default model)",
+    "baseUrlLabel": "Base URL (leave blank for provider default)",
+    "baseUrlPlaceholder": "https://api.openai.com/v1",
+    "modelLabel": "Model ID",
+    "modelPlaceholder": "e.g. gpt-4o-mini",
+    "apiKeyLabel": "Update API key (leave blank to keep existing)",
+    "apiKeyPlaceholder": "Enter new API key (cleared on save)",
+    "configuredBadge": "Configured: {{key}}",
+    "notConfiguredBadge": "Not configured: {{key}}",
+    "showKey": "Show key",
+    "hideKey": "Hide key",
+    "securityNote": "API keys are stored only in local secrets.dpapi; the UI displays configured key names only.",
+    "save": "Save settings",
+    "saving": "Saving…",
+    "savedToast": "AI settings saved."
   },
   "companion": {
     "badge": "Reserved for M2",

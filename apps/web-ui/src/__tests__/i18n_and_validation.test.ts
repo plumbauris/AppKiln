@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import en from "../i18n/locales/en.json";
-import { getKilnRootValidationError, isValidAsciiRootPath } from "../lib/kilnApi";
+import {
+  getKilnRootValidationError,
+  isValidAsciiRootPath,
+  validateImportSource,
+} from "../lib/kilnApi";
 
 function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -15,6 +19,28 @@ function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
 describe("i18n bilingual parity", () => {
   it("keeps zh-CN and en translation keys strictly identical", () => {
     expect(collectKeys(zhCN).sort()).toEqual(collectKeys(en).sort());
+  });
+
+  it("includes all required M1 namespaces in both locales", () => {
+    const zhKeys = collectKeys(zhCN);
+    const enKeys = collectKeys(en);
+    for (const prefix of [
+      "apps.",
+      "import.",
+      "onboarding.",
+      "approval.",
+      "secrets.",
+      "aiSettings.",
+    ]) {
+      expect(
+        zhKeys.some((k) => k.startsWith(prefix)),
+        `zh-CN missing ${prefix}`,
+      ).toBe(true);
+      expect(
+        enKeys.some((k) => k.startsWith(prefix)),
+        `en missing ${prefix}`,
+      ).toBe(true);
+    }
   });
 });
 
@@ -55,5 +81,68 @@ describe("KilnRoot client-side ASCII validation", () => {
       expect(getKilnRootValidationError(bad), bad).toBe("invalid_chars");
       expect(isValidAsciiRootPath(bad), bad).toBe(false);
     }
+  });
+});
+
+describe("validateImportSource", () => {
+  it("accepts safe git URLs (https, http://127.0.0.1, local file://)", () => {
+    expect(validateImportSource("git", "https://github.com/org/repo.git")).toBeNull();
+    expect(validateImportSource("git", "http://127.0.0.1:8080/repo.git")).toBeNull();
+    expect(validateImportSource("git", "file:///D:/repos/demo")).toBeNull();
+    expect(validateImportSource("git", "file://localhost/D:/repos/demo")).toBeNull();
+  });
+
+  it("rejects unsafe git URLs, flag injection, whitespace, and non-loopback http", () => {
+    expect(validateImportSource("git", "")).toBe("empty_url");
+    expect(validateImportSource("git", "   ")).toBe("empty_url");
+    expect(validateImportSource("git", "-u https://github.com/org/repo.git")).toBe(
+      "git_flag_injection",
+    );
+    expect(validateImportSource("git", "https://github.com/org/repo name.git")).toBe(
+      "whitespace_in_url",
+    );
+    expect(validateImportSource("git", "https://github.com/org/repo\t.git")).toBe(
+      "whitespace_in_url",
+    );
+    expect(validateImportSource("git", "ext::sh -c calc")).toBe("whitespace_in_url");
+    expect(validateImportSource("git", "ext::cmd")).toBe("forbidden_git_syntax");
+    expect(validateImportSource("git", "https://github.com/org/r?--upload-pack=x")).toBe(
+      "forbidden_git_syntax",
+    );
+    expect(validateImportSource("git", "https://user:pass@github.com/org/repo.git")).toBe(
+      "embedded_credentials",
+    );
+    expect(validateImportSource("git", "https://github.com:notaport/org/repo.git")).toBe(
+      "invalid_git_port",
+    );
+    expect(validateImportSource("git", "http://example.com/repo.git")).toBe(
+      "http_non_loopback",
+    );
+    expect(validateImportSource("git", "ssh://git@github.com/org/repo.git")).toBe(
+      "unsupported_git_scheme",
+    );
+    expect(validateImportSource("git", "git@github.com:org/repo.git")).toBe(
+      "unsupported_git_scheme",
+    );
+    expect(validateImportSource("git", "file://server/share/repo")).toBe("invalid_file_url");
+    expect(validateImportSource("git", "file:///")).toBe("invalid_file_url");
+    expect(validateImportSource("git", "file:///-flag")).toBe("invalid_file_url");
+    expect(validateImportSource("git", "https://github.com/org\\repo")).toBe(
+      "unsupported_git_scheme",
+    );
+  });
+
+  it("validates local folder, zip archive, and template sources", () => {
+    expect(validateImportSource("local_dir", "D:\\fixtures\\hello")).toBeNull();
+    expect(validateImportSource("local_dir", "")).toBe("empty_path");
+    expect(validateImportSource("local_dir", "D:\\bad\x00path")).toBe("path_nul_or_control");
+
+    expect(validateImportSource("zip", "D:\\fixtures\\demo.zip")).toBeNull();
+    expect(validateImportSource("zip", "D:\\fixtures\\DEMO.ZIP")).toBeNull();
+    expect(validateImportSource("zip", "")).toBe("empty_path");
+    expect(validateImportSource("zip", "D:\\fixtures\\demo.tar.gz")).toBe("not_zip");
+
+    expect(validateImportSource("template", "blank-web-vite")).toBeNull();
+    expect(validateImportSource("template", "  ")).toBe("empty_template");
   });
 });
