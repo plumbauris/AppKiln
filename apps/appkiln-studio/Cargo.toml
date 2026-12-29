@@ -1,0 +1,19 @@
+[package]
+name = "appkiln-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kiln-core = { path = "../../crates/kiln-core" }
+kiln-ipc = { path = "../../crates/kiln-ipc" }
+kiln-sandbox = { path = "../../crates/kiln-sandbox" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
+uuid.workspace = true
+windows.workspace = true

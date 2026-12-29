@@ -1,0 +1,157 @@
+{
+  "brand": {
+    "name": "AppKiln",
+    "subtitle": "软陶",
+    "tagline": "Local malleable software sandbox"
+  },
+  "nav": {
+    "studio": "Studio",
+    "companion": "Companion",
+    "switchLanguage": "Switch language",
+    "zhLabel": "中文",
+    "enLabel": "English"
+  },
+  "common": {
+    "loading": "Connecting to local daemon…",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "retry": "Retry",
+    "back": "Back",
+    "next": "Next",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "copy": "Copy",
+    "copied": "Copied",
+    "browserPreviewTitle": "Running in browser preview mode",
+    "browserPreviewBody": "Launch appkiln-studio.exe to connect to the appkilnd Named Pipe, DPAPI secret store, and WebView2 sandbox.",
+    "errorPrefix": "Action failed"
+  },
+  "wizard": {
+    "badge": "First-run setup",
+    "title": "Prepare your Kiln workspace",
+    "subtitle": "Configure your sandbox root, network preset, and optional BYOK key in three quick steps. Everything stays on your machine.",
+    "progressLabel": "Setup steps",
+    "stepCompleted": "completed",
+    "steps": {
+      "root": {
+        "short": "KilnRoot",
+        "title": "Choose a short ASCII KilnRoot",
+        "description": "Keeping runtimes, caches, and sandboxes inside a short ASCII path prevents Windows non-ASCII usernames, spaces, and MAX_PATH limits from breaking Python/Node projects."
+      },
+      "network": {
+        "short": "Network",
+        "title": "Pick a mirror preset and proxy mode",
+        "description": "Switch package registry mirrors with one click. When system proxy inheritance is enabled, sandboxed tools follow Windows proxy settings while .kiln.local always stays direct."
+      },
+      "byok": {
+        "short": "BYOK Key",
+        "title": "Optional: add your initial AI API key",
+        "description": "Keys are encrypted locally via Windows DPAPI in secrets.dpapi and are never stored in plaintext configs or chat history. You can skip this and add one later."
+      }
+    },
+    "root": {
+      "label": "KilnRoot directory path",
+      "hint": "Use printable ASCII characters only, no spaces or control characters, up to 120 characters. Example: D:\\AppKiln.",
+      "useSuggested": "Use suggested path",
+      "submit": "Confirm root & continue",
+      "errors": {
+        "empty": "Enter a valid absolute path such as D:\\AppKiln.",
+        "non_ascii": "Path contains non-ASCII characters. Use a plain ASCII directory path.",
+        "whitespace": "Path must not contain spaces, tabs, or control characters.",
+        "too_long": "Path exceeds 120 characters. Choose a shorter directory to preserve MAX_PATH headroom."
+      },
+      "validBadge": "Path looks good"
+    },
+    "network": {
+      "mirrorLegend": "Package mirror preset",
+      "globalTitle": "Global",
+      "globalDesc": "Connect directly to official PyPI, npm, and GitHub origins. Best for open networks or active proxies.",
+      "chinaTitle": "China Mirrors",
+      "chinaDesc": "Use Tsinghua PyPI, npmmirror, and NJU uv Python mirrors for faster, steadier downloads in mainland China.",
+      "proxyLabel": "Inherit Windows system proxy",
+      "proxyHint": "Reads WinHTTP/WinINET system proxy settings while forcing NO_PROXY=127.0.0.1,localhost,.kiln.local.",
+      "submit": "Save network settings & continue"
+    },
+    "byok": {
+      "providerLegend": "Select provider protocol (optional)",
+      "openai": "OpenAI-compatible",
+      "openaiHint": "Works with OpenAI, DeepSeek, OpenRouter, SiliconFlow, and local servers (OPENAI_API_KEY).",
+      "anthropic": "Anthropic Messages",
+      "anthropicHint": "Native Claude API (ANTHROPIC_API_KEY).",
+      "gemini": "Google Gemini",
+      "geminiHint": "Native Gemini API (GEMINI_API_KEY).",
+      "keyLabel": "API key (leave blank to skip)",
+      "keyPlaceholder": "e.g. sk-...",
+      "showKey": "Show key",
+      "hideKey": "Hide key",
+      "securityNote": "Encrypted with Windows DPAPI for your current user profile. Never echoed in plaintext or written to logs.",
+      "skip": "Skip & enter Studio",
+      "saveAndEnter": "Encrypt & enter Studio",
+      "saveFailed": "Failed to store secret via DPAPI"
+    }
+  },
+  "dashboard": {
+    "eyebrow": "M0 core primitives ready",
+    "title": "Studio",
+    "subtitle": "Live view of the appkilnd daemon, virtual-origin gateway, and portable runtimes.",
+    "statusRunning": "Running",
+    "daemonCardTitle": "Daemon (appkilnd)",
+    "pidLabel": "PID",
+    "clientsLabel": "Active clients",
+    "runningAppsLabel": "Running apps",
+    "gatewayCardTitle": "Gateway (kiln-gateway)",
+    "portLabel": "Port",
+    "pacLabel": "PAC URL",
+    "rootCardTitle": "Sandbox root (KilnRoot)",
+    "rootHint": "Runtimes, package stores, registry.db, and app sandboxes live under this directory.",
+    "verifyCard": {
+      "badge": "End-to-end check",
+      "title": "M0 Verification Window",
+      "description": "Writes a self-contained HTML demo page, registers the http://m0demo.kiln.local/ static route on appkilnd, and spawns appkiln-runner to verify virtual origin routing and cross-restart localStorage persistence.",
+      "action": "Launch M0 Verification Window",
+      "launching": "Launching window…",
+      "launchedTitle": "Verification window launched",
+      "originLabel": "Virtual origin",
+      "runnerPidLabel": "Runner PID",
+      "indexLabel": "Demo page path",
+      "relaunchHint": "Increment the counter in the window, close it, and launch again to confirm persistence."
+    },
+    "runtimes": {
+      "title": "Portable runtimes",
+      "subtitle": "Downloaded on demand with SHA-256 verification under KilnRoot\\runtimes in M1.",
+      "installed": "Installed",
+      "notInstalled": "Not installed",
+      "targetVersion": "Target",
+      "installedVersion": "Detected",
+      "binaryPath": "Expected path",
+      "labels": {
+        "uv": "uv (Python)",
+        "node": "Node.js",
+        "pnpm": "pnpm",
+        "min_git": "MinGit"
+      }
+    },
+    "prefs": {
+      "title": "Network & lifecycle preferences",
+      "mirrorLabel": "Mirror preset",
+      "global": "Global",
+      "china": "China Mirrors",
+      "custom": "Custom",
+      "proxyToggle": "Inherit system proxy",
+      "idlePolicy": "Idle auto-exit"
+    },
+    "secondsUnit": "s"
+  },
+  "companion": {
+    "badge": "Reserved for M2",
+    "title": "Companion AI",
+    "subtitle": "A lightweight, dockable workbench beside every hosted app window.",
+    "description": "In M2 this surface hosts multimodal app customization, window screenshot context, safe Shadow Git edits, and one-click rollback wired directly to the live runner window.",
+    "features": {
+      "docked": "Edge ear-tab and docked companion window that never squeezes app layouts",
+      "vision": "On-demand app window capture to guide UI and layout tweaks",
+      "rollback": "Automatic pre-edit snapshots that preserve user data and untracked files"
+    },
+    "backToStudio": "Back to Studio"
+  }
+}

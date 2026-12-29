@@ -1,0 +1,157 @@
+{
+  "brand": {
+    "name": "AppKiln",
+    "subtitle": "软陶",
+    "tagline": "本地桌面可塑软件沙盒"
+  },
+  "nav": {
+    "studio": "工作台",
+    "companion": "伴生助手",
+    "switchLanguage": "切换语言",
+    "zhLabel": "中文",
+    "enLabel": "English"
+  },
+  "common": {
+    "loading": "正在连接本地守护进程…",
+    "refresh": "刷新状态",
+    "refreshing": "刷新中…",
+    "retry": "重试",
+    "back": "上一步",
+    "next": "下一步",
+    "saving": "保存中…",
+    "saved": "已保存",
+    "copy": "复制",
+    "copied": "已复制",
+    "browserPreviewTitle": "当前在浏览器预览模式中运行",
+    "browserPreviewBody": "请通过 appkiln-studio.exe 启动桌面端，以连接 appkilnd 本地命名管道、DPAPI 密钥库与 WebView2 沙盒。",
+    "errorPrefix": "操作失败"
+  },
+  "wizard": {
+    "badge": "首次启动引导",
+    "title": "准备你的软陶工作窑",
+    "subtitle": "三步完成沙盒根目录、网络环境与可选 AI 密钥配置，所有数据都留在你的本机。",
+    "progressLabel": "初始化步骤",
+    "stepCompleted": "已完成",
+    "steps": {
+      "root": {
+        "short": "沙盒目录",
+        "title": "选择 KilnRoot 短路径",
+        "description": "为了避免 Windows 中文用户名、空格及 260 字符 MAX_PATH 问题破坏 Python/Node 开源项目，运行时、缓存与沙盒统一存放在纯 ASCII 短路径中。"
+      },
+      "network": {
+        "short": "网络与镜像",
+        "title": "配置下载镜像与系统代理",
+        "description": "按所在网络环境一键切换包管理镜像源；开启系统代理继承后，沙盒进程将自动沿用 Windows 系统代理（本地 .kiln.local 流量始终直连）。"
+      },
+      "byok": {
+        "short": "BYOK 密钥",
+        "title": "可选：配置初始 AI 模型密钥",
+        "description": "密钥通过 Windows DPAPI 加密存储在本地 secrets.dpapi 中，绝不写入明文配置文件或对话记录。你也可以先跳过，稍后再添加。"
+      }
+    },
+    "root": {
+      "label": "KilnRoot 根目录路径",
+      "hint": "仅限纯 ASCII 字符，不可包含空格或控制字符，长度不超过 120 个字符。推荐例如 D:\\AppKiln。",
+      "useSuggested": "使用推荐路径",
+      "submit": "确认目录并继续",
+      "errors": {
+        "empty": "请输入一个有效的绝对路径，例如 D:\\AppKiln。",
+        "non_ascii": "路径包含非 ASCII 字符（如中文），请改为纯英文数字路径。",
+        "whitespace": "路径不能包含空格、制表符或控制字符。",
+        "too_long": "路径长度超过 120 个字符，请缩短目录层级以预留 MAX_PATH 空间。"
+      },
+      "validBadge": "路径校验通过"
+    },
+    "network": {
+      "mirrorLegend": "包管理镜像预设",
+      "globalTitle": "Global 官方源",
+      "globalDesc": "直连 PyPI、npm、GitHub 官方源，适合国际网络或已配置代理的环境。",
+      "chinaTitle": "China Mirrors 国内镜像",
+      "chinaDesc": "自动切换清华大学 PyPI、npmmirror 与南京大学 uv Python 镜像，国内下载更稳定。",
+      "proxyLabel": "继承 Windows 系统代理",
+      "proxyHint": "自动读取 WinHTTP/WinINET 系统代理并强制保持 NO_PROXY=127.0.0.1,localhost,.kiln.local。",
+      "submit": "保存网络设置并继续"
+    },
+    "byok": {
+      "providerLegend": "选择模型协议（可选）",
+      "openai": "OpenAI 兼容接口",
+      "openaiHint": "支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow 等（保存为 OPENAI_API_KEY）。",
+      "anthropic": "Anthropic 原生接口",
+      "anthropicHint": "Claude Messages API（保存为 ANTHROPIC_API_KEY）。",
+      "gemini": "Google Gemini 原生接口",
+      "geminiHint": "Gemini API（保存为 GEMINI_API_KEY）。",
+      "keyLabel": "API Key（留空则跳过）",
+      "keyPlaceholder": "例如 sk-...",
+      "showKey": "显示密钥",
+      "hideKey": "隐藏密钥",
+      "securityNote": "密钥仅由本机 DPAPI 绑定当前 Windows 用户加密存储，界面与日志永不回显明文。",
+      "skip": "跳过并进入工作台",
+      "saveAndEnter": "加密保存并进入工作台",
+      "saveFailed": "密钥加密保存失败"
+    }
+  },
+  "dashboard": {
+    "eyebrow": "M0 核心原语已就绪",
+    "title": "工作台",
+    "subtitle": "实时查看 appkilnd 守护进程、本地虚拟域名网关与便携运行时状态。",
+    "statusRunning": "运行中",
+    "daemonCardTitle": "守护进程 (appkilnd)",
+    "pidLabel": "进程 PID",
+    "clientsLabel": "活跃客户端",
+    "runningAppsLabel": "运行中应用",
+    "gatewayCardTitle": "本地网关 (kiln-gateway)",
+    "portLabel": "监听端口",
+    "pacLabel": "PAC 路由地址",
+    "rootCardTitle": "沙盒根目录 (KilnRoot)",
+    "rootHint": "所有运行时、缓存、注册表与沙盒工作区均隔离在此路径下。",
+    "verifyCard": {
+      "badge": "端到端验证",
+      "title": "M0 验证窗口",
+      "description": "自动生成本地自包含 HTML 页面、向 appkilnd 注册 http://m0demo.kiln.local/ 静态路由，并拉起独立 appkiln-runner WebView2 窗口验证虚拟域名与跨重启 localStorage 持久化。",
+      "action": "启动 M0 验证窗口",
+      "launching": "正在启动窗口…",
+      "launchedTitle": "验证窗口已启动",
+      "originLabel": "虚拟源站",
+      "runnerPidLabel": "Runner PID",
+      "indexLabel": "演示页面路径",
+      "relaunchHint": "在弹出的窗口中点击计数器递增，关闭窗口后再次点击启动，计数应保持不变。"
+    },
+    "runtimes": {
+      "title": "便携运行时",
+      "subtitle": "将在 M1 自动按需下载并经 SHA-256 校验安装到 KilnRoot\\runtimes。",
+      "installed": "已安装",
+      "notInstalled": "待安装",
+      "targetVersion": "目标版本",
+      "installedVersion": "当前版本",
+      "binaryPath": "预期路径",
+      "labels": {
+        "uv": "uv (Python)",
+        "node": "Node.js",
+        "pnpm": "pnpm",
+        "min_git": "MinGit"
+      }
+    },
+    "prefs": {
+      "title": "网络与环境偏好",
+      "mirrorLabel": "镜像预设",
+      "global": "Global",
+      "china": "China Mirrors",
+      "custom": "自定义",
+      "proxyToggle": "继承系统代理",
+      "idlePolicy": "闲时自动退出"
+    },
+    "secondsUnit": "秒"
+  },
+  "companion": {
+    "badge": "M2 预留入口",
+    "title": "伴生 AI 助手",
+    "subtitle": "磁吸在每个独立应用窗口侧边的轻量化改造工坊。",
+    "description": "M2 阶段将在此挂载实时多模态对话、屏幕截图批注、Shadow Git 安全修改与一键回滚，并直接联动目标应用窗口的热更新状态。",
+    "features": {
+      "docked": "边缘耳标与紧邻侧边磁吸窗口，不挤压应用排版",
+      "vision": "按需截取当前应用窗口画面，辅助定位界面调整",
+      "rollback": "每次 AI 修改前自动生成快照，保留用户数据与独立文件"
+    },
+    "backToStudio": "返回工作台"
+  }
+}

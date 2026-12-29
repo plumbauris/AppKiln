@@ -10,6 +10,7 @@ members = [
     "apps/appkilnd",
     "apps/appkiln-launcher",
     "apps/appkiln-runner",
+    "apps/appkiln-studio",
 ]
 
 [workspace.package]

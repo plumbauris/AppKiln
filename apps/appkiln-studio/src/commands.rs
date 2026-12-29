@@ -1,0 +1,565 @@
+use kiln_core::{KilnRoot, Settings};
+use kiln_ipc::{DaemonStatus, IpcClient, IpcError};
+use kiln_sandbox::RuntimeStatus;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::fs;
+use std::io::ErrorKind;
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::State;
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessW, CREATE_NO_WINDOW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const UNREGISTER_TIMEOUT: Duration = Duration::from_millis(500);
+const M0_DEMO_APP_ID: &str = "m0demo";
+const M0_DEMO_TITLE: &str = "AppKiln M0 Demo";
+
+pub struct StudioState {
+    pub pipe_name: String,
+    pub client_id: String,
+    pub unregistered: AtomicBool,
+}
+
+impl StudioState {
+    pub fn new(pipe_name: String, client_id: String) -> Self {
+        Self {
+            pipe_name,
+            client_id,
+            unregistered: AtomicBool::new(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KilnRootValidationResult {
+    pub valid: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchDemoResult {
+    pub app_id: String,
+    pub origin: String,
+    pub pac_url: String,
+    pub runner_pid: u32,
+    pub index_path: String,
+}
+
+fn resolve_sibling_exe(file_name: &str) -> Result<PathBuf, String> {
+    let current = std::env::current_exe()
+        .map_err(|e| format!("failed to locate studio executable: {e}"))?;
+    Ok(current.with_file_name(file_name))
+}
+
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+fn build_command_line_utf16(program: &Path, args: &[String]) -> Result<Vec<u16>, String> {
+    let mut line = quote_windows_arg(&program.to_string_lossy());
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote_windows_arg(arg));
+    }
+    if line.contains('\0') {
+        return Err("command line must not contain NUL bytes".to_string());
+    }
+    Ok(line.encode_utf16().chain(std::iter::once(0)).collect())
+}
+
+fn spawn_detached(program: &Path, args: &[String], creation_flags: u32) -> Result<u32, String> {
+    let mut cmd_line = build_command_line_utf16(program, args)?;
+    let mut si = STARTUPINFOW::default();
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut pi = PROCESS_INFORMATION::default();
+
+    // `bInheritHandles = false` avoids holding any inherited pipes/handles open.
+    // SAFETY: `cmd_line` is valid null-terminated UTF-16 living across the call,
+    // and `si`/`pi` are properly sized output structures.
+    let pid = unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            PWSTR(cmd_line.as_mut_ptr()),
+            None,
+            None,
+            false,
+            windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(creation_flags),
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("failed to spawn {}: {e}", program.display()))?;
+        let pid = pi.dwProcessId;
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+        pid
+    };
+
+    Ok(pid)
+}
+
+fn spawn_daemon_detached(pipe_name: &str) -> Result<u32, String> {
+    let daemon_bin = resolve_sibling_exe("appkilnd.exe")?;
+    let args = vec!["--pipe".to_string(), pipe_name.to_string()];
+    spawn_detached(&daemon_bin, &args, (CREATE_NO_WINDOW | DETACHED_PROCESS).0)
+}
+
+fn is_disconnect_error(err: &IpcError) -> bool {
+    match err {
+        IpcError::ConnectionClosed => true,
+        IpcError::Io(io_err) => {
+            matches!(
+                io_err.kind(),
+                ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+            ) || io_err.raw_os_error() == Some(ERROR_NO_DATA.0 as i32)
+        }
+        _ => false,
+    }
+}
+
+pub async fn ensure_daemon_running(pipe_name: &str, client_id: &str) -> Result<(), String> {
+    let should_spawn = match IpcClient::connect_once(pipe_name).await {
+        Ok(mut client) => match client.call("ping", json!({})).await {
+            Ok(_) => {
+                client
+                    .call("register_client", json!({ "client_id": client_id }))
+                    .await
+                    .map_err(|e| format!("failed to register studio client: {e}"))?;
+                return Ok(());
+            }
+            Err(err) if is_disconnect_error(&err) => true,
+            Err(err) => return Err(format!("appkilnd ping failed: {err}")),
+        },
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => true,
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => false,
+        Err(err) => return Err(format!("failed to connect to pipe {pipe_name}: {err}")),
+    };
+
+    if should_spawn {
+        spawn_daemon_detached(pipe_name)?;
+    }
+
+    let mut client = IpcClient::connect_with_retry(pipe_name, CONNECT_TIMEOUT)
+        .await
+        .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
+    client
+        .call("register_client", json!({ "client_id": client_id }))
+        .await
+        .map_err(|e| format!("failed to register studio client: {e}"))?;
+    Ok(())
+}
+
+pub async fn unregister_client_best_effort(state: &StudioState) {
+    if state.unregistered.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let pipe_name = state.pipe_name.clone();
+    let client_id = state.client_id.clone();
+    let _ = tokio::time::timeout(UNREGISTER_TIMEOUT, async move {
+        if let Ok(mut client) = IpcClient::connect_once(&pipe_name).await {
+            let _ = client
+                .call("unregister_client", json!({ "client_id": client_id }))
+                .await;
+        }
+    })
+    .await;
+}
+
+async fn rpc_call(state: &StudioState, method: &str, params: Value) -> Result<Value, String> {
+    let mut client = match IpcClient::connect_once(&state.pipe_name).await {
+        Ok(client) => client,
+        Err(IpcError::Io(err))
+            if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32)
+                || err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) =>
+        {
+            ensure_daemon_running(&state.pipe_name, &state.client_id).await?;
+            IpcClient::connect_with_retry(&state.pipe_name, CONNECT_TIMEOUT)
+                .await
+                .map_err(|e| format!("failed to reconnect to appkilnd: {e}"))?
+        }
+        Err(err) => return Err(format!("failed to connect to appkilnd: {err}")),
+    };
+
+    client
+        .call(method, params)
+        .await
+        .map_err(|e| format!("RPC '{method}' failed: {e}"))
+}
+
+fn render_m0_demo_html() -> String {
+    r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AppKiln · 软陶 — M0 Verification</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fbf7f2;
+      --card: #ffffff;
+      --muted-bg: #f3ece3;
+      --border: #dfd3c6;
+      --ink: #241c17;
+      --muted: #5f5249;
+      --accent: #b84a27;
+      --accent-ink: #ffffff;
+      --sage: #276347;
+      --sage-bg: #e6f3ec;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #181411;
+        --card: #231d19;
+        --muted-bg: #2d2520;
+        --border: #4a3f36;
+        --ink: #f5eee6;
+        --muted: #c7b9ab;
+        --accent: #e07a56;
+        --accent-ink: #1b120d;
+        --sage: #73c89e;
+        --sage-bg: #1b3126;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    }
+    main {
+      width: min(560px, 100%);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 12px 32px -20px rgb(36 28 23 / 0.25);
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--sage-bg);
+      color: var(--sage);
+    }
+    h1 { margin: 12px 0 6px; font-size: 24px; line-height: 1.25; }
+    p { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+    .meta {
+      background: var(--muted-bg);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      font-size: 13px;
+    }
+    .meta strong { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+    code { font-family: "Cascadia Code", Consolas, ui-monospace, monospace; font-size: 13px; word-break: break-all; }
+    .counter-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .count {
+      font-family: "Cascadia Code", Consolas, ui-monospace, monospace;
+      font-size: 32px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+    }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #inc { background: var(--accent); color: var(--accent-ink); }
+    #reset { background: var(--muted-bg); color: var(--ink); border-color: var(--border); }
+    .note { margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">M0 End-to-End · 端到端验证通过</span>
+    <h1>AppKiln · 软陶</h1>
+    <p>欢迎来到独立 WebView2 沙盒验证窗口。Welcome to the isolated WebView2 verification window served through kiln-gateway.</p>
+
+    <div class="meta">
+      <strong>location.origin (Virtual Origin / 虚拟域名)</strong>
+      <code id="origin-value">—</code>
+    </div>
+
+    <div class="counter-box">
+      <div>
+        <div style="font-size:12px;color:var(--muted);">localStorage Counter / 持久化计数</div>
+        <div class="count" id="counter-value">0</div>
+      </div>
+      <div class="actions">
+        <button id="inc" type="button">+1 递增 / Increment</button>
+        <button id="reset" type="button">重置 / Reset</button>
+      </div>
+    </div>
+
+    <p class="note" id="updated-at"></p>
+  </main>
+  <script>
+    const KEY = "appkiln.m0demo.counter";
+    const TS_KEY = "appkiln.m0demo.updatedAt";
+    const originEl = document.getElementById("origin-value");
+    const countEl = document.getElementById("counter-value");
+    const updatedEl = document.getElementById("updated-at");
+
+    originEl.textContent = location.origin;
+
+    function render() {
+      const raw = Number.parseInt(localStorage.getItem(KEY) || "0", 10);
+      const count = Number.isFinite(raw) ? raw : 0;
+      const ts = localStorage.getItem(TS_KEY);
+      countEl.textContent = String(count);
+      updatedEl.textContent = ts
+        ? "Last saved / 上次保存: " + ts + " — close and relaunch this window to verify persistence."
+        : "Click +1, then close and relaunch this window to verify cross-restart persistence.";
+    }
+
+    document.getElementById("inc").addEventListener("click", () => {
+      const current = Number.parseInt(localStorage.getItem(KEY) || "0", 10) || 0;
+      localStorage.setItem(KEY, String(current + 1));
+      localStorage.setItem(TS_KEY, new Date().toLocaleString());
+      render();
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+      localStorage.setItem(KEY, "0");
+      localStorage.setItem(TS_KEY, new Date().toLocaleString());
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>
+"#.to_string()
+}
+
+#[tauri::command]
+pub async fn get_daemon_status(state: State<'_, StudioState>) -> Result<DaemonStatus, String> {
+    let val = rpc_call(&state, "get_status", json!({})).await?;
+    serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))
+}
+
+#[tauri::command]
+pub fn suggest_kiln_root() -> String {
+    KilnRoot::suggest_default().to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub fn validate_kiln_root(path: String) -> KilnRootValidationResult {
+    match KilnRoot::validate_path(Path::new(&path)) {
+        Ok(()) => KilnRootValidationResult {
+            valid: true,
+            error: None,
+        },
+        Err(err) => KilnRootValidationResult {
+            valid: false,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn configure_kiln_root(
+    state: State<'_, StudioState>,
+    path: String,
+) -> Result<DaemonStatus, String> {
+    KilnRoot::validate_path(Path::new(&path)).map_err(|e| e.to_string())?;
+    let val = rpc_call(&state, "set_kiln_root", json!({ "root": path })).await?;
+    serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, StudioState>) -> Result<Settings, String> {
+    let val = rpc_call(&state, "get_settings", json!({})).await?;
+    serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, StudioState>,
+    settings: Value,
+) -> Result<Settings, String> {
+    let val = rpc_call(&state, "update_settings", settings).await?;
+    serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_byok_secret(
+    state: State<'_, StudioState>,
+    key: String,
+    value: String,
+) -> Result<Value, String> {
+    if key.trim().is_empty() {
+        return Err("secret key must not be empty".to_string());
+    }
+    if value.trim().is_empty() {
+        return Err("secret value must not be empty".to_string());
+    }
+    // Never log secret values.
+    rpc_call(&state, "set_secret", json!({ "key": key, "value": value })).await
+}
+
+#[tauri::command]
+pub async fn list_runtime_status(
+    state: State<'_, StudioState>,
+) -> Result<Vec<RuntimeStatus>, String> {
+    let val = rpc_call(&state, "runtime_status", json!({})).await?;
+    let list = val
+        .get("runtimes")
+        .cloned()
+        .ok_or_else(|| "missing 'runtimes' field in runtime_status response".to_string())?;
+    serde_json::from_value(list).map_err(|e| format!("invalid runtime_status payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn launch_m0_demo_window(
+    state: State<'_, StudioState>,
+) -> Result<LaunchDemoResult, String> {
+    let status_val = rpc_call(&state, "get_status", json!({})).await?;
+    let status: DaemonStatus = serde_json::from_value(status_val)
+        .map_err(|e| format!("invalid daemon status payload: {e}"))?;
+    let root_str = status
+        .kiln_root
+        .ok_or_else(|| "kiln_root must be configured before launching demo window".to_string())?;
+    let kiln_root = KilnRoot::new(PathBuf::from(root_str)).map_err(|e| e.to_string())?;
+
+    let sandbox_dir = kiln_root.sandbox_dir(M0_DEMO_APP_ID);
+    let workspace_dir = sandbox_dir.join("workspace");
+    let webview_dir = sandbox_dir.join("webview");
+    fs::create_dir_all(&workspace_dir)
+        .map_err(|e| format!("failed to create {}: {e}", workspace_dir.display()))?;
+    fs::create_dir_all(&webview_dir)
+        .map_err(|e| format!("failed to create {}: {e}", webview_dir.display()))?;
+
+    let index_path = workspace_dir.join("index.html");
+    fs::write(&index_path, render_m0_demo_html())
+        .map_err(|e| format!("failed to write {}: {e}", index_path.display()))?;
+
+    let route_res = rpc_call(
+        &state,
+        "register_route",
+        json!({
+            "app_id": M0_DEMO_APP_ID,
+            "static_dir": workspace_dir.to_string_lossy().into_owned(),
+        }),
+    )
+    .await?;
+
+    let raw_origin = route_res
+        .get("origin")
+        .and_then(Value::as_str)
+        .unwrap_or("http://m0demo.kiln.local/");
+    let origin = if raw_origin.ends_with('/') {
+        raw_origin.to_string()
+    } else {
+        format!("{raw_origin}/")
+    };
+    let pac_url = route_res
+        .get("pac_url")
+        .and_then(Value::as_str)
+        .unwrap_or(&status.pac_url)
+        .to_string();
+
+    let runner_bin = resolve_sibling_exe("appkiln-runner.exe")?;
+    let args = vec![
+        "--mode".to_string(),
+        "web".to_string(),
+        "--app-id".to_string(),
+        M0_DEMO_APP_ID.to_string(),
+        "--title".to_string(),
+        M0_DEMO_TITLE.to_string(),
+        "--url".to_string(),
+        origin.clone(),
+        "--user-data-dir".to_string(),
+        webview_dir.to_string_lossy().into_owned(),
+        "--pac-url".to_string(),
+        pac_url.clone(),
+    ];
+    let runner_pid = spawn_detached(&runner_bin, &args, DETACHED_PROCESS.0)?;
+
+    Ok(LaunchDemoResult {
+        app_id: M0_DEMO_APP_ID.to_string(),
+        origin,
+        pac_url,
+        runner_pid,
+        index_path: index_path.to_string_lossy().into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_windows_arg_handles_spaces_quotes_and_trailing_backslashes() {
+        assert_eq!(quote_windows_arg("simple"), "simple");
+        assert_eq!(quote_windows_arg("AppKiln M0 Demo"), "\"AppKiln M0 Demo\"");
+        assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
+        assert_eq!(quote_windows_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+    }
+
+    #[test]
+    fn render_m0_demo_html_contains_origin_and_local_storage_counter() {
+        let html = render_m0_demo_html();
+        assert!(html.contains("location.origin"));
+        assert!(html.contains("localStorage"));
+        assert!(html.contains("AppKiln · 软陶"));
+    }
+}

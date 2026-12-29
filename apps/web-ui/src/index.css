@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+  --kiln-bg: #fbf7f2;
+  --kiln-surface: #ffffff;
+  --kiln-surface-muted: #f3ece3;
+  --kiln-border: #dfd3c6;
+  --kiln-border-strong: #877768;
+  --kiln-ink: #241c17;
+  --kiln-ink-muted: #5f5249;
+  --kiln-accent: #b84a27;
+  --kiln-accent-hover: #993b1d;
+  --kiln-accent-soft: #f8eae3;
+  --kiln-accent-ink: #ffffff;
+  --kiln-sage: #276347;
+  --kiln-sage-soft: #e6f3ec;
+  --kiln-amber: #8a4f0f;
+  --kiln-amber-soft: #fbf0de;
+  --kiln-danger: #a4262c;
+  --kiln-danger-soft: #fceceb;
+  --kiln-shadow: 0 1px 2px rgb(36 28 23 / 0.05), 0 8px 24px -16px rgb(36 28 23 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --kiln-bg: #181411;
+    --kiln-surface: #231d19;
+    --kiln-surface-muted: #2d2520;
+    --kiln-border: #4a3f36;
+    --kiln-border-strong: #8e7e71;
+    --kiln-ink: #f5eee6;
+    --kiln-ink-muted: #c7b9ab;
+    --kiln-accent: #e07a56;
+    --kiln-accent-hover: #ea9172;
+    --kiln-accent-soft: #3d241b;
+    --kiln-accent-ink: #1b120d;
+    --kiln-sage: #73c89e;
+    --kiln-sage-soft: #1b3126;
+    --kiln-amber: #eab363;
+    --kiln-amber-soft: #362918;
+    --kiln-danger: #f28b8f;
+    --kiln-danger-soft: #3b1e20;
+    --kiln-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 10px 28px -18px rgb(0 0 0 / 0.55);
+  }
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--kiln-bg);
+    background-image:
+      radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--kiln-accent) 7%, transparent) 0%, transparent 42%),
+      radial-gradient(circle at 90% 92%, color-mix(in oklab, var(--kiln-sage) 6%, transparent) 0%, transparent 38%);
+    color: var(--kiln-ink);
+    font-family:
+      "Segoe UI Variable Text",
+      "Segoe UI",
+      "PingFang SC",
+      "Microsoft YaHei UI",
+      system-ui,
+      sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+@layer components {
+  .font-mono-tech {
+    font-family:
+      "Cascadia Code",
+      "JetBrains Mono",
+      "SFMono-Regular",
+      Consolas,
+      ui-monospace,
+      monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kiln-card {
+    background-color: var(--kiln-surface);
+    border: 1px solid var(--kiln-border);
+    box-shadow: var(--kiln-shadow);
+  }
+
+  .kiln-input {
+    background-color: var(--kiln-surface);
+    border: 1.5px solid var(--kiln-border-strong);
+    color: var(--kiln-ink);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .kiln-input:focus-visible {
+    outline: 3px solid color-mix(in oklab, var(--kiln-accent) 40%, transparent);
+    outline-offset: 1px;
+    border-color: var(--kiln-accent);
+  }
+
+  .kiln-input[aria-invalid="true"] {
+    border-color: var(--kiln-danger);
+  }
+
+  .kiln-accent-check {
+    accent-color: var(--kiln-accent);
+  }
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--kiln-accent);
+  outline-offset: 2px;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (forced-colors: active) {
+  .kiln-card {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .kiln-input {
+    border: 1px solid CanvasText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
