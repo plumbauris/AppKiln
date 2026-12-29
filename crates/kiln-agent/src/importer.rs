@@ -403,7 +403,10 @@ fn validate_git_url(raw: &str) -> Result<String, AgentError> {
         }
         let local_path = if let Some(p) = rest.strip_prefix('/') {
             p
-        } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        } else if rest
+            .get(..10)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+        {
             &rest[10..]
         } else {
             return Err(AgentError::PolicyDenied(

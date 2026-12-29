@@ -138,6 +138,7 @@ async fn import_git_local_bare_repo_and_reject_unsafe_urls() {
         "file://\\\\attacker.example\\share\\repo.git",
         "file:///\\\\attacker.example\\share\\repo.git",
         "file://localhost//attacker.example/share/repo.git",
+        "file://中文中文中文",
         "file:///",
         "file://localhost/",
         "",
