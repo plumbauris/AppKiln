@@ -1,3 +1,4 @@
+use crate::byok::ByokRegistry;
 use crate::pac::generate_pac_script;
 use crate::routes::{extract_app_id, RouteTable, UpstreamTarget};
 use bytes::Bytes;
@@ -16,16 +17,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
-pub type GatewayBody = BoxBody<Bytes, hyper::Error>;
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type GatewayBody = BoxBody<Bytes, BoxError>;
 
 const MAX_TUNNEL_HEADER_BYTES: usize = 64 * 1024;
 const TUNNEL_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 static PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
 static KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
 
-pub async fn handle_request(
+pub(crate) async fn handle_request(
     req: Request<Incoming>,
     routes: RouteTable,
+    byok: ByokRegistry,
     gateway_port: u16,
     shutdown: CancellationToken,
 ) -> Result<Response<GatewayBody>, hyper::Error> {
@@ -39,7 +42,7 @@ pub async fn handle_request(
             return Ok(dispatch_app_request(req, &routes, &app_id, shutdown).await);
         }
         if is_local_gateway_authority(authority_str, gateway_port) {
-            return Ok(handle_direct_request(req, gateway_port));
+            return Ok(handle_direct_request(req, gateway_port, &byok).await);
         }
         return Ok(text_response(
             StatusCode::FORBIDDEN,
@@ -62,7 +65,7 @@ pub async fn handle_request(
         }
     }
 
-    Ok(handle_direct_request(req, gateway_port))
+    Ok(handle_direct_request(req, gateway_port, &byok).await)
 }
 
 fn is_local_gateway_authority(authority: &str, gateway_port: u16) -> bool {
@@ -92,7 +95,11 @@ fn is_local_gateway_authority(authority: &str, gateway_port: u16) -> bool {
     is_loopback && port.map(|p| p == expected_port).unwrap_or(true)
 }
 
-fn handle_direct_request(req: Request<Incoming>, gateway_port: u16) -> Response<GatewayBody> {
+async fn handle_direct_request(
+    req: Request<Incoming>,
+    gateway_port: u16,
+    byok: &ByokRegistry,
+) -> Response<GatewayBody> {
     let path = req.uri().path();
     let method = req.method();
 
@@ -120,22 +127,8 @@ fn handle_direct_request(req: Request<Incoming>, gateway_port: u16) -> Response<
     }
 
     if let Some(rest) = path.strip_prefix("/v1/byok/") {
-        let app_id = rest.split('/').next().unwrap_or("");
-        if app_id.is_empty() {
-            return text_response(StatusCode::BAD_REQUEST, "Missing app_id in BYOK path");
-        }
-        let payload = serde_json::json!({
-            "error": "byok_proxy_not_implemented",
-            "message": "BYOK proxy is reserved for M1",
-            "app_id": app_id,
-        })
-        .to_string();
-        return Response::builder()
-            .status(StatusCode::NOT_IMPLEMENTED)
-            .header(CONTENT_TYPE, "application/json; charset=utf-8")
-            .header(CONTENT_LENGTH, payload.len())
-            .body(full_body(payload))
-            .expect("valid response");
+        let rest_owned = rest.to_string();
+        return byok.handle_request(req, &rest_owned).await;
     }
 
     text_response(StatusCode::NOT_FOUND, "Not found")
@@ -405,7 +398,7 @@ async fn proxy_http(
 
         if upstream_resp.status() != StatusCode::SWITCHING_PROTOCOLS {
             strip_hop_by_hop_headers(upstream_resp.headers_mut(), false);
-            return upstream_resp.map(|b| b.boxed());
+            return upstream_resp.map(|b| b.map_err(|err| -> BoxError { Box::new(err) }).boxed());
         }
 
         let status = upstream_resp.status();
@@ -460,7 +453,7 @@ async fn proxy_http(
     match sender.send_request(upstream_req).await {
         Ok(mut resp) => {
             strip_hop_by_hop_headers(resp.headers_mut(), false);
-            resp.map(|b| b.boxed())
+            resp.map(|b| b.map_err(|err| -> BoxError { Box::new(err) }).boxed())
         }
         Err(err) => text_response(
             StatusCode::BAD_GATEWAY,
@@ -489,7 +482,7 @@ fn is_upgrade_request(headers: &HeaderMap) -> bool {
     has_upgrade_header && has_connection_upgrade
 }
 
-fn strip_hop_by_hop_headers(headers: &mut HeaderMap, preserve_upgrade: bool) {
+pub(crate) fn strip_hop_by_hop_headers(headers: &mut HeaderMap, preserve_upgrade: bool) {
     let mut nominated = Vec::new();
     for value in headers.get_all(CONNECTION) {
         for raw_token in value.as_bytes().split(|&b| b == b',') {
@@ -641,7 +634,7 @@ async fn canonicalize_inside_base(canonical_base: &Path, target: &Path) -> Resul
     Ok(canonical_target)
 }
 
-fn percent_decode_path(raw: &str) -> Result<String, StatusCode> {
+pub(crate) fn percent_decode_path(raw: &str) -> Result<String, StatusCode> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -698,11 +691,11 @@ fn text_response(status: StatusCode, body: impl Into<Bytes>) -> Response<Gateway
         .expect("valid response")
 }
 
-fn full_body(data: impl Into<Bytes>) -> GatewayBody {
+pub(crate) fn full_body(data: impl Into<Bytes>) -> GatewayBody {
     Full::new(data.into()).map_err(|never| match never {}).boxed()
 }
 
-fn empty_body() -> GatewayBody {
+pub(crate) fn empty_body() -> GatewayBody {
     Empty::new().map_err(|never| match never {}).boxed()
 }
 

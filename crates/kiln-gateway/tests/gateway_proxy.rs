@@ -207,17 +207,17 @@ async fn static_dir_mime_spa_fallback_and_traversal_protection() {
 }
 
 #[tokio::test]
-async fn byok_placeholder_and_open_proxy_rejection() {
+async fn byok_unauthenticated_and_open_proxy_rejection() {
     let gateway = GatewayServer::start().await.unwrap();
     let client = reqwest::Client::new();
 
-    // BYOK reserved endpoint returns 501 JSON
+    // Unauthenticated BYOK endpoint returns 401 JSON
     let byok = client
         .post(format!("http://127.0.0.1:{}/v1/byok/a1b2c3d4/chat/completions", gateway.port()))
         .send()
         .await
         .unwrap();
-    assert_eq!(byok.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(byok.status(), StatusCode::UNAUTHORIZED);
     let json: serde_json::Value = byok.json().await.unwrap();
     assert_eq!(json["app_id"], "a1b2c3d4");
 

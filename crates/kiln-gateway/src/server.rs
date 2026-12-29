@@ -1,3 +1,4 @@
+use crate::byok::{ByokLease, ByokRegistry, ByokUpstreamConfig};
 use crate::proxy;
 use crate::routes::{normalize_app_id, RouteTable, UpstreamTarget};
 use hyper::server::conn::http1;
@@ -13,23 +14,32 @@ use tokio_util::sync::CancellationToken;
 pub enum GatewayError {
     #[error("gateway bind failed: {0}")]
     Bind(#[from] std::io::Error),
+    #[error("invalid app_id: {0}")]
+    InvalidAppId(String),
+    #[error("invalid upstream base_url: {0}")]
+    InvalidUpstreamUrl(String),
+    #[error("failed to initialize BYOK HTTP client: {0}")]
+    HttpClient(String),
 }
 
 pub struct GatewayServer {
     port: u16,
     routes: RouteTable,
+    byok: ByokRegistry,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
 }
 
 impl GatewayServer {
     pub async fn start() -> Result<Self, GatewayError> {
+        let byok = ByokRegistry::new()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let routes = RouteTable::new();
         let shutdown = CancellationToken::new();
 
         let accept_routes = routes.clone();
+        let accept_byok = byok.clone();
         let accept_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
@@ -44,16 +54,19 @@ impl GatewayServer {
                             continue;
                         };
                         let conn_routes = accept_routes.clone();
+                        let conn_byok = accept_byok.clone();
                         let conn_shutdown = accept_shutdown.clone();
                         connections.spawn(async move {
                             let io = TokioIo::new(stream);
                             let service_routes = conn_routes;
+                            let service_byok = conn_byok;
                             let service_shutdown = conn_shutdown.clone();
                             let service = service_fn(move |req| {
                                 let routes = service_routes.clone();
+                                let byok = service_byok.clone();
                                 let shutdown = service_shutdown.clone();
                                 async move {
-                                    proxy::handle_request(req, routes, port, shutdown).await
+                                    proxy::handle_request(req, routes, byok, port, shutdown).await
                                 }
                             });
                             let conn = http1::Builder::new()
@@ -82,6 +95,7 @@ impl GatewayServer {
         Ok(Self {
             port,
             routes,
+            byok,
             shutdown,
             task,
         })
@@ -105,6 +119,22 @@ impl GatewayServer {
 
     pub fn remove_route(&self, app_id: &str) {
         self.routes.remove(app_id);
+    }
+
+    pub fn issue_byok_token(
+        &self,
+        app_id: &str,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<ByokLease, GatewayError> {
+        self.byok.issue(self.port, app_id, upstream)
+    }
+
+    pub fn revoke_byok_token(&self, app_id: &str) {
+        self.byok.revoke(app_id);
+    }
+
+    pub fn has_byok_token(&self, app_id: &str) -> bool {
+        self.byok.has_token(app_id)
     }
 
     pub async fn shutdown(self) {
