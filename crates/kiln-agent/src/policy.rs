@@ -770,10 +770,11 @@ fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -
     }
 
     // Scan wrapped shell command strings with word-boundary checks for Red binaries,
-    // slash-joined invocations (e.g. `schtasks/create`), and `net <admin-subcommand>`.
+    // slash-joined invocations (e.g. `schtasks/create`), and `net <admin-subcommand>`
+    // even when split across separate `args` entries.
     if is_shell_or_script(exe_stem, exe_full) {
+        let mut prev_is_net = false;
         for raw_arg in args {
-            let mut prev_is_net = false;
             for token in raw_arg.split(|c: char| {
                 c.is_whitespace()
                     || matches!(c, '&' | '|' | ';' | '(' | ')' | '"' | '\'' | '`' | '<' | '>' | ',' | '=')
@@ -793,24 +794,29 @@ fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -
                         "wrapped shell invocation of 'net {tok_stem}' is forbidden"
                     ));
                 }
-                let mut slash_prev_net = false;
-                for part in token.split('/') {
-                    if part.is_empty() {
-                        continue;
-                    }
-                    let part_norm = normalize_win_segment(part.rsplit('\\').next().unwrap_or(part));
-                    let part_stem = strip_exe_or_com_suffix(&part_norm);
-                    if is_red_binary(part_stem) {
+                // Check only the leading slash segment (with any backslash directory stripped)
+                // so `schtasks/create`, `runas/user:admin`, `netsh/advfirewall`, `net/user`, and
+                // `C:\dir\schtasks.exe/create` stay Red without flagging `src/format/main.ts`.
+                if let Some((first_slash, rest_slash)) = token.split_once('/') {
+                    let first_norm = normalize_win_segment(
+                        first_slash.rsplit('\\').next().unwrap_or(first_slash),
+                    );
+                    let first_stem = strip_exe_or_com_suffix(&first_norm);
+                    if is_red_binary(first_stem) {
                         return Some(format!(
-                            "wrapped shell invocation of forbidden command '{part_stem}' is forbidden"
+                            "wrapped shell invocation of forbidden command '{first_stem}' is forbidden"
                         ));
                     }
-                    if slash_prev_net && is_net_admin_subcommand(part_stem) {
-                        return Some(format!(
-                            "wrapped shell invocation of 'net {part_stem}' is forbidden"
-                        ));
+                    if first_stem == "net" {
+                        if let Some(sub_part) = rest_slash.split('/').find(|s| !s.is_empty()) {
+                            let sub_norm = normalize_win_segment(sub_part);
+                            if is_net_admin_subcommand(&sub_norm) {
+                                return Some(format!(
+                                    "wrapped shell invocation of 'net {sub_norm}' is forbidden"
+                                ));
+                            }
+                        }
                     }
-                    slash_prev_net = part_stem == "net";
                 }
                 prev_is_net = tok_stem == "net";
             }
@@ -1301,34 +1307,25 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
     }
 }
 
-fn is_git_content_dump_flag(arg: &str) -> bool {
-    arg == "-p"
-        || arg == "--patch"
-        || arg == "-u"
-        || (arg.starts_with("-U") && arg.len() > 2)
-        || arg == "--raw"
-        || arg == "--full-index"
-        || arg == "--text"
-        || arg == "-a"
-        || arg == "--word-diff"
-        || arg.starts_with("--word-diff=")
-        || arg == "--color-words"
-        || arg.starts_with("--color-words=")
-        || arg == "--cc"
-        || arg == "-m"
-}
-
 fn is_metadata_only_git_flags(args: &[String]) -> bool {
     let mut has_meta = false;
+    let mut after_double_dash = false;
     for a in args {
-        if is_git_content_dump_flag(a) {
-            return false;
+        if after_double_dash {
+            continue;
         }
-        if matches!(
-            a.as_str(),
-            "--stat" | "--name-only" | "--name-status" | "--numstat" | "--shortstat"
-        ) {
-            has_meta = true;
+        if a == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            match a.as_str() {
+                "--stat" | "--name-only" | "--name-status" | "--numstat" | "--shortstat" => {
+                    has_meta = true;
+                }
+                "--cached" | "--staged" | "--no-color" | "--no-renames" => {}
+                _ => return false,
+            }
         }
     }
     has_meta
@@ -1336,16 +1333,46 @@ fn is_metadata_only_git_flags(args: &[String]) -> bool {
 
 fn is_metadata_only_git_log_flags(args: &[String]) -> bool {
     let mut has_meta = false;
+    let mut after_double_dash = false;
+    let mut expect_count = false;
     for a in args {
-        if is_git_content_dump_flag(a) {
-            return false;
+        if after_double_dash {
+            continue;
         }
-        if matches!(
-            a.as_str(),
-            "--oneline" | "--stat" | "--name-only" | "--name-status"
-        ) {
-            has_meta = true;
+        if expect_count {
+            if a.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            expect_count = false;
+            continue;
+        }
+        if a == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            match a.as_str() {
+                "--oneline" | "--stat" | "--name-only" | "--name-status" => {
+                    has_meta = true;
+                }
+                "--no-color" | "--decorate" => {}
+                "-n" | "--max-count" => {
+                    expect_count = true;
+                }
+                other => {
+                    if let Some(digits) = other
+                        .strip_prefix("-n")
+                        .or_else(|| other.strip_prefix("--max-count="))
+                    {
+                        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            }
         }
     }
-    has_meta
+    has_meta && !expect_count
 }

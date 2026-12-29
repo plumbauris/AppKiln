@@ -1014,6 +1014,51 @@ fn command_classifier_blocks_git_secret_reads_red_bypasses_escapes_and_unsafe_pk
         }
     }
 
+    // Round 3 regression tests:
+    // 1. Strict allowlist for Green git diff/log flags.
+    for (cmd, a) in [
+        ("git", args(&["diff", "--stat", "--unified=3"])),
+        ("git", args(&["diff", "--stat", "-U"])),
+        ("git", args(&["diff", "--stat", "--patch-with-stat"])),
+        ("git", args(&["diff", "--stat", "-Ssecret"])),
+        ("git", args(&["log", "--oneline", "--unified=3"])),
+        ("git", args(&["log", "--oneline", "-Gsecret"])),
+        ("git", args(&["log", "--oneline", "-L1,2:app.py"])),
+        ("git", args(&["log", "--oneline", "--word-diff-regex=."])),
+    ] {
+        assert_ne!(
+            gate.classify_command(cmd, &a),
+            PolicyDecision::Allow,
+            "expected non-Green for {cmd} {a:?}"
+        );
+    }
+    assert_eq!(
+        gate.classify_command("git", &args(&["log", "--oneline", "-n", "5"])),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        gate.classify_command("git", &args(&["log", "--oneline", "--max-count=10"])),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        gate.classify_command("git", &args(&["diff", "--stat", "--cached", "--no-renames"])),
+        PolicyDecision::Allow
+    );
+
+    // 2. Wrapped `net` across separate args stays Red; `src/format/main.ts` stays Yellow.
+    assert!(matches!(
+        gate.classify_command("cmd", &args(&["/c", "net", "user", "evil", "/add"])),
+        PolicyDecision::Deny { .. }
+    ));
+    assert!(matches!(
+        gate.classify_command("cmd", &args(&["/c", "net/user", "evil", "/add"])),
+        PolicyDecision::Deny { .. }
+    ));
+    assert!(matches!(
+        gate.classify_command("cmd", &args(&["/c", "node", "src/format/main.ts"])),
+        PolicyDecision::RequireApproval(_)
+    ));
+
     let _ = fs::remove_dir(&junction);
 }
 
