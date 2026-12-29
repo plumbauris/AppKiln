@@ -1,20 +1,43 @@
 use kiln_core::{
-    AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot, MirrorPreset,
-    RegistryDb, SecretStore, Settings, UiLanguage,
+    validate_app_id, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
+    MirrorPreset, RegistryDb, SecretStore, Settings, UiLanguage, MAX_APP_ID_LEN,
 };
 use std::path::{Path, PathBuf};
 
 #[test]
 fn rejects_non_ascii_and_whitespace_kiln_root_paths() {
-    assert!(matches!(
-        KilnRoot::validate_path(Path::new(r"D:\软陶\AppKiln")),
-        Err(KilnCoreError::InvalidRootPath(_))
-    ));
-    assert!(matches!(
-        KilnRoot::validate_path(Path::new(r"D:\App Kiln")),
-        Err(KilnCoreError::InvalidRootPath(_))
-    ));
+    for invalid in [
+        r"",
+        r"D:\软陶\AppKiln",
+        r"D:\App Kiln",
+        "D:\\App\tKiln",
+        "D:\\App\nKiln",
+        "D:\\App\x01Kiln",
+        "D:\\App\x7fKiln",
+        r"AppKiln",
+        r"D:foo",
+        r"\AppKiln",
+        r"\\server\share\AppKiln",
+        r"D:\App<Kiln>",
+        r#"D:\App"Kiln"#,
+        r"D:\App|Kiln",
+        r"D:\App?Kiln",
+        r"D:\App*Kiln",
+        r"D:\App:Kiln",
+        r"D:\AppKiln\..\Other",
+    ] {
+        assert!(
+            matches!(
+                KilnRoot::validate_path(Path::new(invalid)),
+                Err(KilnCoreError::InvalidRootPath(_))
+            ),
+            "expected {invalid:?} to be rejected"
+        );
+    }
+
     assert!(KilnRoot::validate_path(Path::new(r"D:\AppKiln")).is_ok());
+    assert!(KilnRoot::validate_path(Path::new(r"D:/AppKiln")).is_ok());
+    assert!(KilnRoot::validate_path(Path::new(r"\\?\D:\AppKiln")).is_ok());
 
     let too_long = format!(r"D:\{}", "a".repeat(120));
     assert!(matches!(
@@ -24,6 +47,41 @@ fn rejects_non_ascii_and_whitespace_kiln_root_paths() {
     let exactly_max = format!(r"D:\{}", "a".repeat(117));
     assert_eq!(exactly_max.len(), 120);
     assert!(KilnRoot::validate_path(Path::new(&exactly_max)).is_ok());
+}
+
+#[test]
+fn validate_app_id_and_sandbox_dir_reject_invalid_ids() {
+    let max_ok = "a".repeat(MAX_APP_ID_LEN);
+    for ok in ["a1b2c3d4", "Demo-App_1", "m0demo", max_ok.as_str()] {
+        assert!(validate_app_id(ok).is_ok(), "expected {ok:?} to be valid");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = KilnRoot::new(tmp.path().join("AppKiln")).unwrap();
+    let too_long = "a".repeat(MAX_APP_ID_LEN + 1);
+    for bad in ["", "..", "a..b", "a b", "-lead", "_lead", "a/b", "a\\b", too_long.as_str()] {
+        assert!(
+            matches!(validate_app_id(bad), Err(KilnCoreError::InvalidAppId(_))),
+            "expected validate_app_id({bad:?}) to fail"
+        );
+        assert!(
+            matches!(root.try_sandbox_dir(bad), Err(KilnCoreError::InvalidAppId(_))),
+            "expected try_sandbox_dir({bad:?}) to fail"
+        );
+        let mut manifest = KilnManifest::sample_web(bad, "Bad");
+        manifest.id = bad.to_string();
+        assert!(
+            matches!(manifest.validate(), Err(KilnCoreError::InvalidManifest(_))),
+            "expected manifest validation for {bad:?} to fail"
+        );
+    }
+
+    let ok_manifest = KilnManifest::sample_web("demo-app_1", "Demo");
+    assert!(ok_manifest.validate().is_ok());
+    assert_eq!(
+        root.try_sandbox_dir("demo-app_1").unwrap(),
+        tmp.path().join("AppKiln").join("sandboxes").join("demo-app_1")
+    );
 }
 
 #[test]
@@ -57,8 +115,9 @@ fn kiln_root_bootstrap_and_layout_creation_roundtrip() {
         root.sandbox_dir("a1b2c3d4"),
         root_dir.join("sandboxes").join("a1b2c3d4")
     );
-    let suggested = KilnRoot::suggest_default();
-    assert!(KilnRoot::validate_path(&suggested).is_ok());
+    if let Some(suggested) = KilnRoot::suggest_default() {
+        assert!(KilnRoot::validate_path(&suggested).is_ok());
+    }
 }
 
 #[test]

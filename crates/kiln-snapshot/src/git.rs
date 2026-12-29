@@ -38,6 +38,8 @@ impl<'a> GitRunner<'a> {
 
     fn base_command(&self) -> Command {
         let mut cmd = Command::new(&self.engine.git_exe);
+        // Disable global GPG signing and git hooks so host config never breaks Shadow Git.
+        cmd.args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath="]);
         // Isolate from any inherited repository environment variables.
         cmd.env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")

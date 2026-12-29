@@ -52,14 +52,40 @@ pub fn extract_app_id(host_or_authority: &str) -> Option<String> {
     let without_root_dot = lower.strip_suffix('.').unwrap_or(&lower);
     let app_id = without_root_dot.strip_suffix(KILN_DOMAIN_SUFFIX)?;
 
-    if app_id.is_empty()
-        || app_id.contains('.')
-        || !app_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if kiln_core::validate_app_id(app_id).is_err() {
         return None;
     }
 
     Some(app_id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_app_id_enforces_canonical_app_id_rules() {
+        assert_eq!(
+            extract_app_id("My-App_1.kiln.local:8080"),
+            Some("my-app_1".to_string())
+        );
+        let max_id = "a".repeat(kiln_core::MAX_APP_ID_LEN);
+        assert_eq!(
+            extract_app_id(&format!("{max_id}.kiln.local")),
+            Some(max_id)
+        );
+
+        let too_long = "a".repeat(kiln_core::MAX_APP_ID_LEN + 1);
+        for bad in [
+            ".kiln.local",
+            "...kiln.local",
+            "a..b.kiln.local",
+            "a b.kiln.local",
+            "-lead.kiln.local",
+            "_lead.kiln.local",
+            &format!("{too_long}.kiln.local"),
+        ] {
+            assert_eq!(extract_app_id(bad), None, "expected {bad:?} to be rejected");
+        }
+    }
 }

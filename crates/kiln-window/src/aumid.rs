@@ -26,15 +26,7 @@ pub fn app_aumid(app_id: &str) -> String {
 }
 
 pub(crate) fn validate_app_id(app_id: &str) -> Result<(), WindowError> {
-    if app_id.trim().is_empty() {
-        return Err(WindowError::InvalidAppId("app_id must not be empty".into()));
-    }
-    if app_id.contains('\0') {
-        return Err(WindowError::InvalidAppId(
-            "app_id must not contain NUL bytes".into(),
-        ));
-    }
-    Ok(())
+    kiln_core::validate_app_id(app_id).map_err(|e| WindowError::InvalidAppId(e.to_string()))
 }
 
 /// Sets the current process explicit `AppUserModelID` before any Win32 window or event loop is created.

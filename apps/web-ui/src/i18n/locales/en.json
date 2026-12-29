@@ -52,13 +52,16 @@
     "root": {
       "label": "KilnRoot directory path",
       "hint": "Use printable ASCII characters only, no spaces or control characters, up to 120 characters. Example: D:\\AppKiln.",
+      "noSuggestionHint": "No writable ASCII default folder was detected automatically. Enter a short absolute drive path such as D:\\AppKiln or C:\\AppKiln.",
       "useSuggested": "Use suggested path",
       "submit": "Confirm root & continue",
       "errors": {
         "empty": "Enter a valid absolute path such as D:\\AppKiln.",
         "non_ascii": "Path contains non-ASCII characters. Use a plain ASCII directory path.",
         "whitespace": "Path must not contain spaces, tabs, or control characters.",
-        "too_long": "Path exceeds 120 characters. Choose a shorter directory to preserve MAX_PATH headroom."
+        "too_long": "Path exceeds 120 characters. Choose a shorter directory to preserve MAX_PATH headroom.",
+        "not_absolute": "Path must be an absolute Windows drive path such as D:\\AppKiln.",
+        "invalid_chars": "Path must not contain '..', '<', '>', ':', '\"', '|', '?', or '*'."
       },
       "validBadge": "Path looks good"
     },

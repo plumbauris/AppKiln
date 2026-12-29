@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+kiln-core = { path = "../kiln-core" }
 serde.workspace = true
 thiserror.workspace = true
 windows = { workspace = true, features = [

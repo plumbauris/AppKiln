@@ -31,13 +31,18 @@ pub(crate) fn rollback(
         None
     };
 
+    // Capture HEAD BEFORE creating the safety recovery commit, because
+    // save_safety_recovery_ref() stages & commits untracked workspace files
+    // not listed in .kiln/preserved-untracked.json into safety_rev.
+    let pre_rollback_head = runner.resolve_commit_optional("HEAD");
+
     // 1. Save a recovery commit/ref of the current workspace state so rollback can be undone.
     let safety_rev = save_safety_recovery_ref(engine, &resolved_target)?;
 
-    // 2. Compute exact delta between target and current HEAD (which equals safety_rev if present).
+    // 2. Compute exact delta between target and pre-rollback HEAD (NOT safety_rev).
     //    Use --no-renames so renames appear cleanly as D old + A new.
     let mut paths_to_remove = BTreeSet::new();
-    if let Some(ref current_head) = safety_rev {
+    if let Some(ref current_head) = pre_rollback_head {
         let diff_entries = runner.diff_name_status_no_renames(&resolved_target, current_head)?;
         for (status, rel) in diff_entries {
             if status == "A"

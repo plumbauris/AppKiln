@@ -7,7 +7,12 @@ export type KilnRootValidationError =
   | "non_ascii"
   | "whitespace"
   | "too_long"
+  | "not_absolute"
+  | "invalid_chars"
   | null;
+
+const WINDOWS_DRIVE_ROOT_RE = /^(?:[A-Za-z]:[\\/]|\\\\\?\\[A-Za-z]:\\)/;
+const WINDOWS_INVALID_SEG_CHARS_RE = /[<>:"|?*]/;
 
 export function getKilnRootValidationError(raw: string): KilnRootValidationError {
   if (raw.length === 0) {
@@ -25,12 +30,24 @@ export function getKilnRootValidationError(raw: string): KilnRootValidationError
   if (raw.length > MAX_KILN_ROOT_LEN) {
     return "too_long";
   }
+  const match = WINDOWS_DRIVE_ROOT_RE.exec(raw);
+  if (!match) {
+    return "not_absolute";
+  }
+  const rest = raw.slice(match[0].length);
+  const segments = rest.split(/[\\/]/);
+  for (const seg of segments) {
+    if (seg === ".." || WINDOWS_INVALID_SEG_CHARS_RE.test(seg)) {
+      return "invalid_chars";
+    }
+  }
   return null;
 }
 
 /**
  * Mirrors `kiln_core::KilnRoot::validate_path`:
- * non-empty, printable pure ASCII without whitespace/control chars, length <= 120.
+ * non-empty absolute Windows drive path, printable pure ASCII without
+ * whitespace/control chars, no invalid Windows chars or `..`, length <= 120.
  */
 export function isValidAsciiRootPath(raw: string): boolean {
   return getKilnRootValidationError(raw) === null;
@@ -127,8 +144,8 @@ export async function getDaemonStatus(): Promise<DaemonStatus> {
   return invoke<DaemonStatus>("get_daemon_status");
 }
 
-export async function suggestKilnRoot(): Promise<string> {
-  return invoke<string>("suggest_kiln_root");
+export async function suggestKilnRoot(): Promise<string | null> {
+  return invoke<string | null>("suggest_kiln_root");
 }
 
 export async function validateKilnRoot(

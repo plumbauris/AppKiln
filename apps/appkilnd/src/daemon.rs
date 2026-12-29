@@ -4,7 +4,7 @@ use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeManager};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -57,8 +57,8 @@ struct DaemonState {
     explicit_root: bool,
     bootstrap_path: Option<PathBuf>,
     idle_secs_override: Option<u64>,
-    active_clients: HashSet<String>,
-    running_apps: HashSet<String>,
+    active_clients: HashMap<String, Option<u32>>,
+    running_apps: HashMap<String, u32>,
     last_activity: Instant,
 }
 
@@ -83,8 +83,31 @@ impl DaemonState {
         self.last_activity = Instant::now();
     }
 
+    fn prune_dead_pids(&mut self) -> bool {
+        let mut pruned = false;
+        self.active_clients.retain(|_, maybe_pid| match maybe_pid {
+            Some(pid) if !kiln_sandbox::is_pid_alive(*pid) => {
+                pruned = true;
+                false
+            }
+            _ => true,
+        });
+        self.running_apps.retain(|_, pid| {
+            if !kiln_sandbox::is_pid_alive(*pid) {
+                pruned = true;
+                false
+            } else {
+                true
+            }
+        });
+        if pruned {
+            self.touch_activity();
+        }
+        pruned
+    }
+
     fn snapshot_status(&self, gateway_port: u16, pac_url: &str) -> DaemonStatus {
-        let mut running_apps: Vec<String> = self.running_apps.iter().cloned().collect();
+        let mut running_apps: Vec<String> = self.running_apps.keys().cloned().collect();
         running_apps.sort();
         DaemonStatus {
             pid: std::process::id(),
@@ -226,10 +249,12 @@ impl DaemonHandler {
             }
             "register_client" => {
                 let client_id = required_non_empty_str(&params, "client_id")?;
-                state.active_clients.insert(client_id.to_string());
+                let pid = optional_pid(&params, "pid")?;
+                state.active_clients.insert(client_id.to_string(), pid);
                 state.touch_activity();
                 Ok(json!({
                     "client_id": client_id,
+                    "pid": pid,
                     "active_clients": state.active_clients.len(),
                 }))
             }
@@ -240,6 +265,20 @@ impl DaemonHandler {
                 Ok(json!({
                     "client_id": client_id,
                     "active_clients": state.active_clients.len(),
+                }))
+            }
+            "register_running_app" => {
+                let raw_app_id = required_non_empty_str(&params, "app_id")?;
+                let app_id = validate_and_normalize_app_id(raw_app_id)?;
+                let pid = required_pid(&params, "pid")?;
+                state.running_apps.insert(app_id.clone(), pid);
+                state.touch_activity();
+                let mut running_apps: Vec<String> = state.running_apps.keys().cloned().collect();
+                running_apps.sort();
+                Ok(json!({
+                    "app_id": app_id,
+                    "pid": pid,
+                    "running_apps": running_apps,
                 }))
             }
             "shutdown" => {
@@ -300,8 +339,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
             explicit_root,
             bootstrap_path: config.bootstrap_path,
             idle_secs_override: config.idle_secs_override,
-            active_clients: HashSet::new(),
-            running_apps: HashSet::new(),
+            active_clients: HashMap::new(),
+            running_apps: HashMap::new(),
             last_activity: Instant::now(),
         }),
     });
@@ -316,6 +355,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                 _ = watchdog_shutdown.cancelled() => break,
                 _ = interval.tick() => {
                     let mut state = watchdog_handler.state.lock().await;
+                    state.prune_dead_pids();
                     if !state.is_idle() {
                         state.touch_activity();
                         continue;
@@ -406,18 +446,29 @@ fn required_non_empty_str<'a>(params: &'a Value, field: &str) -> Result<&'a str,
     Ok(val)
 }
 
+fn optional_pid(params: &Value, field: &str) -> Result<Option<u32>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => required_pid(params, field).map(Some),
+    }
+}
+
+fn required_pid(params: &Value, field: &str) -> Result<u32, RpcError> {
+    let raw = params
+        .get(field)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a positive integer PID")))?;
+    let pid = u32::try_from(raw)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a valid non-zero PID")))?;
+    Ok(pid)
+}
+
 fn validate_and_normalize_app_id(raw: &str) -> Result<String, RpcError> {
     let normalized = raw.trim().to_ascii_lowercase();
-    if normalized.is_empty()
-        || normalized.contains('.')
-        || !normalized
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(RpcError::invalid_params(format!(
-            "invalid app_id '{raw}': use ASCII letters, digits, '-' or '_'"
-        )));
-    }
+    kiln_core::validate_app_id(&normalized)
+        .map_err(|e| RpcError::invalid_params(e.to_string()))?;
     Ok(normalized)
 }
 
@@ -480,6 +531,11 @@ fn copy_sitecustomize_if_present(root: &KilnRoot) -> Result<(), String> {
     fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("failed to create shim dir {}: {e}", dest_dir.display()))?;
     let dest = dest_dir.join("sitecustomize.py");
+    if let (Ok(canon_src), Ok(canon_dst)) = (fs::canonicalize(&source), fs::canonicalize(&dest)) {
+        if canon_src == canon_dst {
+            return Ok(());
+        }
+    }
     fs::copy(&source, &dest).map_err(|e| {
         format!(
             "failed to copy {} to {}: {e}",
@@ -502,4 +558,41 @@ fn find_sitecustomize_source() -> Option<PathBuf> {
         current = dir.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_and_normalize_app_id_matches_canonical_rules() {
+        assert_eq!(
+            validate_and_normalize_app_id("Demo-App_1").unwrap(),
+            "demo-app_1"
+        );
+        let max_valid = "a".repeat(kiln_core::MAX_APP_ID_LEN);
+        assert_eq!(
+            validate_and_normalize_app_id(&max_valid).unwrap(),
+            max_valid
+        );
+
+        let too_long = "a".repeat(kiln_core::MAX_APP_ID_LEN + 1);
+        for bad in ["", "..", "a..b", "a b", "-lead", "_lead", "a/b", "a\\b", too_long.as_str()] {
+            assert!(
+                validate_and_normalize_app_id(bad).is_err(),
+                "expected app_id {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn required_and_optional_pid_validate_positive_u32() {
+        assert_eq!(optional_pid(&json!({}), "pid").unwrap(), None);
+        assert_eq!(optional_pid(&json!({ "pid": null }), "pid").unwrap(), None);
+        assert_eq!(optional_pid(&json!({ "pid": 42 }), "pid").unwrap(), Some(42));
+        assert!(optional_pid(&json!({ "pid": 0 }), "pid").is_err());
+        assert!(required_pid(&json!({}), "pid").is_err());
+        assert!(required_pid(&json!({ "pid": "42" }), "pid").is_err());
+        assert!(required_pid(&json!({ "pid": u64::from(u32::MAX) + 1 }), "pid").is_err());
+    }
 }

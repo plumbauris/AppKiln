@@ -7,8 +7,8 @@ pub mod settings;
 
 pub use error::KilnCoreError;
 pub use manifest::{
-    AppKind, BuildSpec, KilnManifest, ManifestCommand, ReadinessSpec, RuntimeSpec,
-    SecretRequirement, SourceMeta, WindowSpec,
+    validate_app_id, AppKind, BuildSpec, KilnManifest, ManifestCommand, ReadinessSpec, RuntimeSpec,
+    SecretRequirement, SourceMeta, WindowSpec, MAX_APP_ID_LEN,
 };
 pub use registry::{AppRecord, AppState, RegistryDb};
 pub use root::KilnRoot;

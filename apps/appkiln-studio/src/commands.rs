@@ -134,7 +134,7 @@ fn spawn_detached(program: &Path, args: &[String], creation_flags: u32) -> Resul
 fn spawn_daemon_detached(pipe_name: &str) -> Result<u32, String> {
     let daemon_bin = resolve_sibling_exe("appkilnd.exe")?;
     let args = vec!["--pipe".to_string(), pipe_name.to_string()];
-    spawn_detached(&daemon_bin, &args, (CREATE_NO_WINDOW | DETACHED_PROCESS).0)
+    spawn_detached(&daemon_bin, &args, CREATE_NO_WINDOW.0)
 }
 
 fn is_disconnect_error(err: &IpcError) -> bool {
@@ -158,7 +158,13 @@ pub async fn ensure_daemon_running(pipe_name: &str, client_id: &str) -> Result<(
         Ok(mut client) => match client.call("ping", json!({})).await {
             Ok(_) => {
                 client
-                    .call("register_client", json!({ "client_id": client_id }))
+                    .call(
+                        "register_client",
+                        json!({
+                            "client_id": client_id,
+                            "pid": std::process::id(),
+                        }),
+                    )
                     .await
                     .map_err(|e| format!("failed to register studio client: {e}"))?;
                 return Ok(());
@@ -179,7 +185,13 @@ pub async fn ensure_daemon_running(pipe_name: &str, client_id: &str) -> Result<(
         .await
         .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
     client
-        .call("register_client", json!({ "client_id": client_id }))
+        .call(
+            "register_client",
+            json!({
+                "client_id": client_id,
+                "pid": std::process::id(),
+            }),
+        )
         .await
         .map_err(|e| format!("failed to register studio client: {e}"))?;
     Ok(())
@@ -397,8 +409,8 @@ pub async fn get_daemon_status(state: State<'_, StudioState>) -> Result<DaemonSt
 }
 
 #[tauri::command]
-pub fn suggest_kiln_root() -> String {
-    KilnRoot::suggest_default().to_string_lossy().into_owned()
+pub fn suggest_kiln_root() -> Option<String> {
+    KilnRoot::suggest_default().map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -480,9 +492,11 @@ pub async fn launch_m0_demo_window(
         .ok_or_else(|| "kiln_root must be configured before launching demo window".to_string())?;
     let kiln_root = KilnRoot::new(PathBuf::from(root_str)).map_err(|e| e.to_string())?;
 
-    let sandbox_dir = kiln_root.sandbox_dir(M0_DEMO_APP_ID);
+    let sandbox_dir = kiln_root
+        .try_sandbox_dir(M0_DEMO_APP_ID)
+        .map_err(|e| e.to_string())?;
     let workspace_dir = sandbox_dir.join("workspace");
-    let webview_dir = sandbox_dir.join("webview");
+    let webview_dir = sandbox_dir.join("webview2");
     fs::create_dir_all(&workspace_dir)
         .map_err(|e| format!("failed to create {}: {e}", workspace_dir.display()))?;
     fs::create_dir_all(&webview_dir)
@@ -533,6 +547,16 @@ pub async fn launch_m0_demo_window(
         pac_url.clone(),
     ];
     let runner_pid = spawn_detached(&runner_bin, &args, DETACHED_PROCESS.0)?;
+
+    rpc_call(
+        &state,
+        "register_running_app",
+        json!({
+            "app_id": M0_DEMO_APP_ID,
+            "pid": runner_pid,
+        }),
+    )
+    .await?;
 
     Ok(LaunchDemoResult {
         app_id: M0_DEMO_APP_ID.to_string(),

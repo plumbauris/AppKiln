@@ -642,3 +642,68 @@ fn backup_skips_non_source_dirs_and_windows_ntfs_junctions() {
         .join("workspace/ext_link/secret.db")
         .exists());
 }
+
+#[test]
+fn rollback_preserves_unlisted_user_file_created_after_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/app.js"), "v1").unwrap();
+
+    let manifest = KilnManifest::sample_web("postbak1", "PostBackup");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("v1").unwrap();
+
+    let backup = engine
+        .backup_runtime_data(&snap1.rev, &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(backup.created);
+
+    // AI commits v2 adding src/broken.js
+    std::fs::write(ws.join("src/app.js"), "v2-broken").unwrap();
+    std::fs::write(ws.join("src/broken.js"), "boom").unwrap();
+    let _snap2 = engine.commit_snapshot("v2").unwrap();
+
+    // User creates an unlisted runtime file AFTER backup_runtime_data() (not in preserved-untracked.json)
+    std::fs::write(ws.join("user_after_backup.txt"), "must-survive-100%").unwrap();
+
+    engine.rollback(&snap1.rev, &manifest, false, &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(ws.join("src/app.js")).unwrap(), "v1");
+    assert!(!ws.join("src/broken.js").exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("user_after_backup.txt")).unwrap(),
+        "must-survive-100%"
+    );
+}
+
+#[test]
+fn rollback_preserves_unlisted_user_file_with_no_prior_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/app.js"), "v1").unwrap();
+
+    let manifest = KilnManifest::sample_web("nobakusr", "NoPriorBackup");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("v1").unwrap();
+
+    // AI commits v2 without ever calling backup_runtime_data()
+    std::fs::write(ws.join("src/app.js"), "v2-broken").unwrap();
+    std::fs::write(ws.join("src/ai_added.js"), "remove-me").unwrap();
+    let _snap2 = engine.commit_snapshot("v2").unwrap();
+
+    // User creates an unlisted runtime file (no preserved-untracked.json exists at all)
+    std::fs::write(ws.join("user_no_backup.txt"), "keep-me-forever").unwrap();
+
+    engine.rollback(&snap1.rev, &manifest, false, &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(ws.join("src/app.js")).unwrap(), "v1");
+    assert!(!ws.join("src/ai_added.js").exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("user_no_backup.txt")).unwrap(),
+        "keep-me-forever"
+    );
+}

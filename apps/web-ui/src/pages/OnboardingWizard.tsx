@@ -41,8 +41,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   const [highestStep, setHighestStep] = useState<StepIndex>(0);
 
   // Step 1: KilnRoot
-  const [suggestedPath, setSuggestedPath] = useState("D:\\AppKiln");
-  const [rootPath, setRootPath] = useState("D:\\AppKiln");
+  const [suggestedPath, setSuggestedPath] = useState<string | null>(null);
+  const [rootPath, setRootPath] = useState("");
   const [rootTouched, setRootTouched] = useState(false);
   const [rootError, setRootError] = useState<string | null>(null);
   const [configuredStatus, setConfiguredStatus] = useState<DaemonStatus | null>(null);
@@ -75,12 +75,19 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
     let active = true;
     void suggestKilnRoot()
       .then((suggested) => {
-        if (!active || !suggested) return;
-        setSuggestedPath(suggested);
-        setRootPath(suggested);
+        if (!active) return;
+        if (suggested) {
+          setSuggestedPath(suggested);
+          setRootPath(suggested);
+        } else {
+          setSuggestedPath(null);
+          setRootPath("");
+        }
       })
       .catch(() => {
-        // Keep safe ASCII fallback when suggestion is unavailable.
+        if (!active) return;
+        setSuggestedPath(null);
+        setRootPath("");
       });
     return () => {
       active = false;
@@ -335,21 +342,23 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 <label htmlFor={rootInputId} className="text-sm font-medium">
                   {t("wizard.root.label")}
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRootPath(suggestedPath);
-                    setRootError(null);
-                    setRootTouched(true);
-                  }}
-                  className="rounded-lg px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
-                  style={{
-                    color: "var(--kiln-accent)",
-                    backgroundColor: "var(--kiln-accent-soft)",
-                  }}
-                >
-                  {t("wizard.root.useSuggested")}: <span className="font-mono-tech">{suggestedPath}</span>
-                </button>
+                {suggestedPath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRootPath(suggestedPath);
+                      setRootError(null);
+                      setRootTouched(true);
+                    }}
+                    className="rounded-lg px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
+                    style={{
+                      color: "var(--kiln-accent)",
+                      backgroundColor: "var(--kiln-accent-soft)",
+                    }}
+                  >
+                    {t("wizard.root.useSuggested")}: <span className="font-mono-tech">{suggestedPath}</span>
+                  </button>
+                )}
               </div>
               <input
                 ref={rootInputRef}
@@ -357,6 +366,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 name="kilnRoot"
                 type="text"
                 value={rootPath}
+                placeholder="D:\AppKiln"
                 required
                 spellCheck={false}
                 autoComplete="off"
@@ -381,6 +391,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               <p id={rootHintId} className="mt-1.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
                 {t("wizard.root.hint")}
               </p>
+              {!suggestedPath && (
+                <p className="mt-1 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  {t("wizard.root.noSuggestionHint")}
+                </p>
+              )}
 
               {rootError ? (
                 <p

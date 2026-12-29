@@ -368,3 +368,130 @@ async fn launcher_reuses_warm_daemon_without_respawn_and_refreshes_idle_timer() 
     assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
     let _ = daemon.wait();
 }
+
+#[tokio::test]
+async fn registered_running_app_pid_keeps_daemon_alive_and_triggers_idle_exit_on_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-app-pid-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+
+    let mut daemon = Command::new(daemon_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root.to_string_lossy(),
+            "--idle-secs",
+            "1",
+        ])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // Spawn a short-lived dummy runner process (~2s lifetime).
+    let mut dummy_runner = Command::new("cmd")
+        .args(["/C", "ping -n 3 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let runner_pid = dummy_runner.id();
+
+    let reg = client
+        .call(
+            "register_running_app",
+            json!({ "app_id": "m0demo", "pid": runner_pid }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg["app_id"], "m0demo");
+    assert_eq!(reg["running_apps"], json!(["m0demo"]));
+    drop(client);
+
+    // Past idle_secs=1 while runner child is still alive -> daemon must stay up.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert!(
+        kiln_sandbox::is_pid_alive(daemon_pid),
+        "daemon exited while registered running_app pid {runner_pid} was still alive"
+    );
+
+    let mut status_client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(2))
+        .await
+        .unwrap();
+    let status = status_client.call("get_status", json!({})).await.unwrap();
+    assert_eq!(status["running_apps"], json!(["m0demo"]));
+    drop(status_client);
+
+    // Wait for dummy runner to exit naturally, then confirm daemon releases running_apps and exits.
+    let _ = dummy_runner.wait();
+    assert!(
+        wait_for_pid_exit(daemon_pid, Duration::from_secs(6)).await,
+        "daemon pid {daemon_pid} did not auto-exit after running_app pid {runner_pid} exited"
+    );
+    let _ = daemon.wait();
+}
+
+#[tokio::test]
+async fn dead_client_pid_is_pruned_and_triggers_idle_exit_without_unregister() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-client-pid-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+
+    let mut daemon = Command::new(daemon_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root.to_string_lossy(),
+            "--idle-secs",
+            "1",
+        ])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // Spawn a short-lived dummy Studio process (~2s lifetime) that exits without unregistering.
+    let mut dummy_client = Command::new("cmd")
+        .args(["/C", "ping -n 3 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let client_pid = dummy_client.id();
+
+    let reg = client
+        .call(
+            "register_client",
+            json!({ "client_id": "studio-crash-test", "pid": client_pid }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg["active_clients"], 1);
+    assert_eq!(reg["pid"], client_pid);
+    drop(client);
+
+    // Past idle_secs=1 while dummy client is alive -> daemon stays alive.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert!(
+        kiln_sandbox::is_pid_alive(daemon_pid),
+        "daemon exited while registered client pid {client_pid} was still alive"
+    );
+
+    // Once dummy client exits (simulating crash / Task Manager kill), daemon must prune & auto-exit.
+    let _ = dummy_client.wait();
+    assert!(
+        wait_for_pid_exit(daemon_pid, Duration::from_secs(6)).await,
+        "daemon pid {daemon_pid} did not auto-exit after dead client pid {client_pid} exited"
+    );
+    let _ = daemon.wait();
+}

@@ -52,13 +52,16 @@
     "root": {
       "label": "KilnRoot 根目录路径",
       "hint": "仅限纯 ASCII 字符，不可包含空格或控制字符，长度不超过 120 个字符。推荐例如 D:\\AppKiln。",
+      "noSuggestionHint": "未自动检测到可写的纯 ASCII 默认目录，请手动输入简短的绝对盘符路径，例如 D:\\AppKiln 或 C:\\AppKiln。",
       "useSuggested": "使用推荐路径",
       "submit": "确认目录并继续",
       "errors": {
         "empty": "请输入一个有效的绝对路径，例如 D:\\AppKiln。",
         "non_ascii": "路径包含非 ASCII 字符（如中文），请改为纯英文数字路径。",
         "whitespace": "路径不能包含空格、制表符或控制字符。",
-        "too_long": "路径长度超过 120 个字符，请缩短目录层级以预留 MAX_PATH 空间。"
+        "too_long": "路径长度超过 120 个字符，请缩短目录层级以预留 MAX_PATH 空间。",
+        "not_absolute": "路径必须是完整的 Windows 盘符绝对路径，例如 D:\\AppKiln。",
+        "invalid_chars": "路径不能包含 '..' 或 '<'、'>'、':'、'\"'、'|'、'?'、'*' 等非法字符。"
       },
       "validBadge": "路径校验通过"
     },

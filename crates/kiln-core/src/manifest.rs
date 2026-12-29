@@ -7,6 +7,38 @@ use std::path::Path;
 
 pub const MANIFEST_SCHEMA_URL: &str = "https://appkiln.dev/schemas/manifest-v1.json";
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+pub const MAX_APP_ID_LEN: usize = 64;
+
+/// Validates a canonical AppKiln `app_id`: non-empty, length <= 64 (keeping
+/// `AppKiln.App.<id>` well under the 128-char Windows AUMID limit), starts with
+/// an ASCII letter or digit, and contains only ASCII alphanumeric characters,
+/// `-`, or `_`.
+pub fn validate_app_id(id: &str) -> Result<(), KilnCoreError> {
+    if id.is_empty() {
+        return Err(KilnCoreError::InvalidAppId("app_id must not be empty".into()));
+    }
+    if id.len() > MAX_APP_ID_LEN {
+        return Err(KilnCoreError::InvalidAppId(format!(
+            "app_id exceeds {MAX_APP_ID_LEN} characters (got {})",
+            id.len()
+        )));
+    }
+    let bytes = id.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(KilnCoreError::InvalidAppId(format!(
+            "app_id must start with an ASCII letter or digit, got {id:?}"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+    {
+        return Err(KilnCoreError::InvalidAppId(format!(
+            "app_id must contain only ASCII letters, digits, '-' or '_', got {id:?}"
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -129,12 +161,8 @@ impl KilnManifest {
                 self.schema_version
             )));
         }
-        if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(KilnCoreError::InvalidManifest(format!(
-                "id must be non-empty ASCII alphanumeric, got {:?}",
-                self.id
-            )));
-        }
+        validate_app_id(&self.id)
+            .map_err(|e| KilnCoreError::InvalidManifest(e.to_string()))?;
         if self.name.trim().is_empty() {
             return Err(KilnCoreError::InvalidManifest(
                 "name must not be empty".into(),

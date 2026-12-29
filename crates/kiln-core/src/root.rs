@@ -1,8 +1,9 @@
 use crate::error::KilnCoreError;
+use crate::manifest::validate_app_id;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
@@ -21,8 +22,10 @@ pub struct KilnRoot {
 }
 
 impl KilnRoot {
-    /// Validates that a `KilnRoot` path is non-empty, pure ASCII, contains no
-    /// whitespace, and stays within the 120-character cap to preserve MAX_PATH headroom.
+    /// Validates that a `KilnRoot` path is a non-empty, absolute Windows drive path
+    /// using printable ASCII characters only (no whitespace or control chars),
+    /// contains no Windows-invalid filename characters or `..` segments, and stays
+    /// within the 120-character cap to preserve MAX_PATH headroom.
     pub fn validate_path(path: &Path) -> Result<(), KilnCoreError> {
         let raw = path
             .to_str()
@@ -37,7 +40,12 @@ impl KilnRoot {
                 "path must contain only ASCII characters: {raw}"
             )));
         }
-        if raw.chars().any(char::is_whitespace) {
+        if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(KilnCoreError::InvalidRootPath(format!(
+                "path must not contain control characters: {raw:?}"
+            )));
+        }
+        if raw.bytes().any(|b| b.is_ascii_whitespace()) {
             return Err(KilnCoreError::InvalidRootPath(format!(
                 "path must not contain whitespace: {raw}"
             )));
@@ -48,25 +56,71 @@ impl KilnRoot {
                 raw.len()
             )));
         }
+        if !path.is_absolute() {
+            return Err(KilnCoreError::InvalidRootPath(format!(
+                "path must be an absolute Windows drive path: {raw}"
+            )));
+        }
+
+        let mut comps = path.components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Prefix(prefix)), Some(Component::RootDir))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+            _ => {
+                return Err(KilnCoreError::InvalidRootPath(format!(
+                    "path must start with a Windows drive prefix and root separator: {raw}"
+                )));
+            }
+        }
+        for comp in comps {
+            match comp {
+                Component::Normal(seg) => {
+                    let s = seg.to_string_lossy();
+                    if s.contains(['<', '>', ':', '"', '|', '?', '*']) {
+                        return Err(KilnCoreError::InvalidRootPath(format!(
+                            "path contains invalid Windows characters: {raw}"
+                        )));
+                    }
+                }
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(KilnCoreError::InvalidRootPath(format!(
+                        "path must not contain '..' or nested root/prefix segments: {raw}"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
     /// Probes fixed local drives `D:`..`Z:` then `C:` for a writable `<Drive>:\AppKiln`
-    /// directory, falling back to `%LOCALAPPDATA%\AppKiln`.
-    pub fn suggest_default() -> PathBuf {
+    /// directory, falling back to validated writable `%LOCALAPPDATA%\AppKiln`,
+    /// `C:\ProgramData\AppKiln`, or `C:\Users\Public\AppKiln`. Returns `None` if no
+    /// valid writable ASCII candidate is found.
+    pub fn suggest_default() -> Option<PathBuf> {
+        let mut candidates = Vec::new();
         for letter in ('D'..='Z').chain(std::iter::once('C')) {
             let drive_root = format!("{letter}:\\");
             if is_fixed_drive(&drive_root) {
-                let candidate = PathBuf::from(format!("{letter}:\\AppKiln"));
-                if Self::validate_path(&candidate).is_ok() && is_writable_candidate(&candidate) {
-                    return candidate;
-                }
+                candidates.push(PathBuf::from(format!("{letter}:\\AppKiln")));
             }
         }
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local_app_data).join("AppKiln");
+            candidates.push(PathBuf::from(local_app_data).join("AppKiln"));
         }
-        PathBuf::from(r"C:\AppKiln")
+        candidates.push(PathBuf::from(r"C:\ProgramData\AppKiln"));
+        candidates.push(PathBuf::from(r"C:\Users\Public\AppKiln"));
+        Self::suggest_default_from_candidates(&candidates)
+    }
+
+    /// Returns the first candidate passing both `validate_path` and writability probing.
+    pub fn suggest_default_from_candidates(candidates: &[PathBuf]) -> Option<PathBuf> {
+        candidates
+            .iter()
+            .find(|candidate| {
+                Self::validate_path(candidate).is_ok() && is_writable_candidate(candidate)
+            })
+            .cloned()
     }
 
     pub fn new(root: PathBuf) -> Result<Self, KilnCoreError> {
@@ -110,8 +164,14 @@ impl KilnRoot {
         self.root.join("temp")
     }
 
+    pub fn try_sandbox_dir(&self, app_id: &str) -> Result<PathBuf, KilnCoreError> {
+        validate_app_id(app_id)?;
+        Ok(self.sandboxes_dir().join(app_id))
+    }
+
     pub fn sandbox_dir(&self, app_id: &str) -> PathBuf {
-        self.sandboxes_dir().join(app_id)
+        self.try_sandbox_dir(app_id)
+            .unwrap_or_else(|err| panic!("invalid app_id passed to KilnRoot::sandbox_dir: {err}"))
     }
 
     pub fn ensure_layout(&self) -> Result<(), KilnCoreError> {
@@ -257,5 +317,31 @@ mod tests {
         fs::create_dir(&dir_path).unwrap();
         assert!(is_writable_candidate(&dir_path));
         assert_eq!(fs::read_dir(&dir_path).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn suggest_default_from_candidates_skips_non_ascii_spaced_and_unwritable_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_blocker = tmp.path().join("blocked");
+        fs::write(&file_blocker, b"x").unwrap();
+        let good = tmp.path().join("AppKiln");
+
+        let candidates = vec![
+            PathBuf::from(r"C:\Users\软陶\AppData\Local\AppKiln"),
+            PathBuf::from(r"C:\Users\Jane Doe\AppData\Local\AppKiln"),
+            file_blocker.clone(),
+            good.clone(),
+        ];
+        assert_eq!(
+            KilnRoot::suggest_default_from_candidates(&candidates),
+            Some(good)
+        );
+
+        let only_bad = vec![
+            PathBuf::from(r"C:\Users\软陶\AppData\Local\AppKiln"),
+            PathBuf::from(r"C:\Users\Jane Doe\AppData\Local\AppKiln"),
+            file_blocker,
+        ];
+        assert_eq!(KilnRoot::suggest_default_from_candidates(&only_bad), None);
     }
 }

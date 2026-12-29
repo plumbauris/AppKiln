@@ -5,6 +5,9 @@ pub enum KilnCoreError {
     #[error("invalid KilnRoot path: {0}")]
     InvalidRootPath(String),
 
+    #[error("invalid app id: {0}")]
+    InvalidAppId(String),
+
     #[error("invalid manifest: {0}")]
     InvalidManifest(String),
 
