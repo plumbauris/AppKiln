@@ -1,0 +1,11 @@
+.worktrees/
+.superpowers/
+target/
+node_modules/
+dist/
+.env*
+*.dpapi
+*.db
+*.db-wal
+*.db-shm
+
