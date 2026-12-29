@@ -1,0 +1,32 @@
+{
+  "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "blank-python-gui",
+  "name": "Blank Python GUI",
+  "kind": "native_gui",
+  "runtimes": {
+    "node": null,
+    "python": "3.12"
+  },
+  "requiredSecrets": [],
+  "setup": [],
+  "start": {
+    "cmd": "python",
+    "args": ["main.py"],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "window",
+    "timeoutSec": 20
+  },
+  "window": {
+    "width": 720,
+    "height": 520,
+    "title": "Blank Python GUI"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "template",
+    "importedAt": "2026-12-30T00:00:00Z"
+  }
+}
