@@ -320,7 +320,14 @@ pub(crate) async fn stream_sse_events(
                     .push(&chunk)
                     .map_err(|err| redact_decode_error(redactor, err))?;
                 for ev in events {
-                    if !on_event(ev)? {
+                    if cancel.is_cancelled() {
+                        return Err(AgentError::Cancelled);
+                    }
+                    let keep_going = on_event(ev)?;
+                    if cancel.is_cancelled() {
+                        return Err(AgentError::Cancelled);
+                    }
+                    if !keep_going {
                         return Ok(());
                     }
                 }
@@ -332,11 +339,17 @@ pub(crate) async fn stream_sse_events(
                 )));
             }
             None => {
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
                 if let Some(ev) = parser
                     .finish()
                     .map_err(|err| redact_decode_error(redactor, err))?
                 {
                     let _ = on_event(ev)?;
+                }
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
                 }
                 return Ok(());
             }

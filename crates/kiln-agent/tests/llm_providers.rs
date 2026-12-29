@@ -725,6 +725,100 @@ async fn cancelling_token_mid_stream_aborts_within_500ms() {
     );
 }
 
+#[tokio::test]
+async fn cancelling_in_single_chunk_stops_remaining_events_and_done() {
+    let single_chunk = Bytes::from_static(
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"second\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    );
+    let state = MockState::sse(vec![single_chunk]);
+
+    let app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(|State(st): State<MockState>| async move { build_sse_response(st) }),
+        )
+        .with_state(state);
+
+    let base = spawn_server(app).await;
+    let provider = build_provider(
+        &AiConfig {
+            provider: AiProviderKind::OpenAiCompatible,
+            model: "gpt-4o-mini".into(),
+            base_url: Some(format!("{base}/v1")),
+        },
+        "sk-cancel-single-chunk-0001".into(),
+    )
+    .unwrap();
+
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_clone = Arc::clone(&events);
+    let sink: StreamSink = Arc::new(move |ev| {
+        events_clone.lock().unwrap().push(ev.clone());
+        if matches!(ev, LlmStreamEvent::TextDelta(_)) {
+            cancel_trigger.cancel();
+        }
+    });
+
+    let err = provider
+        .stream_chat(sample_request(), sink, cancel)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, AgentError::Cancelled), "got {err:?}");
+    let evs = events.lock().unwrap();
+    assert_eq!(evs.len(), 1, "unexpected events after cancel: {evs:?}");
+    assert!(matches!(&evs[0], LlmStreamEvent::TextDelta(t) if t == "first"));
+}
+
+#[tokio::test]
+async fn cancelling_on_eof_flush_returns_cancelled_without_done() {
+    let eof_chunk = Bytes::from_static(
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"final\"},\"finish_reason\":\"stop\"}]}",
+    );
+    let state = MockState::sse(vec![eof_chunk]);
+
+    let app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(|State(st): State<MockState>| async move { build_sse_response(st) }),
+        )
+        .with_state(state);
+
+    let base = spawn_server(app).await;
+    let provider = build_provider(
+        &AiConfig {
+            provider: AiProviderKind::OpenAiCompatible,
+            model: "gpt-4o-mini".into(),
+            base_url: Some(format!("{base}/v1")),
+        },
+        "sk-cancel-eof-0001".into(),
+    )
+    .unwrap();
+
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_clone = Arc::clone(&events);
+    let sink: StreamSink = Arc::new(move |ev| {
+        events_clone.lock().unwrap().push(ev.clone());
+        if matches!(ev, LlmStreamEvent::TextDelta(_)) {
+            cancel_trigger.cancel();
+        }
+    });
+
+    let err = provider
+        .stream_chat(sample_request(), sink, cancel)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, AgentError::Cancelled), "got {err:?}");
+    let evs = events.lock().unwrap();
+    assert_eq!(evs.len(), 1, "unexpected events after EOF cancel: {evs:?}");
+    assert!(matches!(&evs[0], LlmStreamEvent::TextDelta(t) if t == "final"));
+}
+
 #[test]
 fn sse_parser_flushes_eof_frame_without_trailing_blank_line() {
     let mut parser = SseParser::new();
