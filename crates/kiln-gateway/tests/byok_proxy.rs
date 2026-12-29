@@ -397,6 +397,13 @@ async fn byok_scrubs_upstream_api_key_from_error_responses() {
                 Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
                     .header("content-type", "text/plain")
+                    .header(
+                        "x-upstream-error",
+                        axum::http::HeaderValue::from_bytes(
+                            format!("无效密钥 {REAL_API_KEY}").as_bytes(),
+                        )
+                        .unwrap(),
+                    )
                     .body(Body::from(format!("upstream crashed with {REAL_API_KEY}")))
                     .unwrap()
             }),
@@ -441,6 +448,18 @@ async fn byok_scrubs_upstream_api_key_from_error_responses() {
         .await
         .unwrap();
     assert_eq!(boom.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let boom_hdr = String::from_utf8_lossy(
+        boom.headers()
+            .get("x-upstream-error")
+            .expect("x-upstream-error header should be present")
+            .as_bytes(),
+    )
+    .into_owned();
+    assert!(!boom_hdr.contains(REAL_API_KEY), "UTF-8 error header leaked key: {boom_hdr}");
+    assert!(
+        boom_hdr.contains(REDACTED_PLACEHOLDER),
+        "UTF-8 error header missing placeholder: {boom_hdr}"
+    );
     let boom_body = boom.text().await.unwrap();
     assert!(!boom_body.contains(REAL_API_KEY), "500 body leaked raw key: {boom_body}");
     assert!(boom_body.contains(REDACTED_PLACEHOLDER), "expected redaction placeholder: {boom_body}");

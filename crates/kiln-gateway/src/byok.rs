@@ -10,7 +10,7 @@ use http::header::{
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 use hyper::body::{Body, Frame, Incoming};
-use kiln_core::{validate_app_id, AiProviderKind, SecretRedactor};
+use kiln_core::{validate_app_id, AiProviderKind, SecretRedactor, REDACTED_PLACEHOLDER};
 use reqwest::redirect::Policy;
 use reqwest::Url;
 use std::collections::HashMap;
@@ -413,10 +413,9 @@ async fn build_redacted_error_response(
 fn scrub_header_values(headers: &mut http::HeaderMap, redactor: &SecretRedactor) {
     let mut dirty_names: Vec<HeaderName> = Vec::new();
     for (name, value) in headers.iter() {
-        if let Ok(text) = value.to_str() {
-            if redactor.redact(text) != text && !dirty_names.contains(name) {
-                dirty_names.push(name.clone());
-            }
+        let lossy = String::from_utf8_lossy(value.as_bytes());
+        if redactor.redact(&lossy) != lossy && !dirty_names.contains(name) {
+            dirty_names.push(name.clone());
         }
     }
 
@@ -424,12 +423,15 @@ fn scrub_header_values(headers: &mut http::HeaderMap, redactor: &SecretRedactor)
         let updated: Vec<HeaderValue> = headers
             .get_all(&name)
             .iter()
-            .filter_map(|value| match value.to_str() {
-                Ok(text) => {
-                    let scrubbed = redactor.redact(text);
-                    HeaderValue::from_str(&scrubbed).ok()
+            .map(|value| {
+                let lossy = String::from_utf8_lossy(value.as_bytes());
+                let scrubbed = redactor.redact(&lossy);
+                if scrubbed != lossy {
+                    HeaderValue::from_bytes(scrubbed.as_bytes())
+                        .unwrap_or_else(|_| HeaderValue::from_static(REDACTED_PLACEHOLDER))
+                } else {
+                    value.clone()
                 }
-                Err(_) => Some(value.clone()),
             })
             .collect();
         headers.remove(&name);
@@ -667,5 +669,36 @@ mod tests {
             .map(|v| v.to_str().unwrap())
             .collect();
         assert_eq!(vals, vec!["first [REDACTED_SECRET]", "clean value"]);
+    }
+
+    #[test]
+    fn scrub_header_values_redacts_non_ascii_utf8_and_obs_text_headers() {
+        let secret = "sk-super-secret-value";
+        let redactor = SecretRedactor::new([secret.to_string()]);
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            HeaderName::from_static("x-utf8-err"),
+            HeaderValue::from_bytes(format!("无效密钥 {secret} — rejected").as_bytes()).unwrap(),
+        );
+        headers.append(
+            HeaderName::from_static("x-obs-err"),
+            HeaderValue::from_bytes(format!("\u{00ff}key={secret}").as_bytes()).unwrap(),
+        );
+        let raw_invalid = [0xffu8, 0xfe, b' '];
+        let mut obs_bytes = raw_invalid.to_vec();
+        obs_bytes.extend_from_slice(secret.as_bytes());
+        headers.append(
+            HeaderName::from_static("x-raw-obs"),
+            HeaderValue::from_bytes(&obs_bytes).unwrap(),
+        );
+
+        scrub_header_values(&mut headers, &redactor);
+
+        for name in ["x-utf8-err", "x-obs-err", "x-raw-obs"] {
+            let val = headers.get(name).expect("header must remain present");
+            let text = String::from_utf8_lossy(val.as_bytes());
+            assert!(!text.contains(secret), "{name} leaked secret: {text}");
+            assert!(text.contains(REDACTED_PLACEHOLDER), "{name} missing placeholder: {text}");
+        }
     }
 }
