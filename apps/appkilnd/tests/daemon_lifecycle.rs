@@ -248,3 +248,123 @@ async fn explicit_kiln_root_skips_bootstrap_and_shutdown_rpc_exits_cleanly() {
     );
     let _ = child.wait();
 }
+
+#[tokio::test]
+async fn duplicate_daemon_on_same_pipe_fails_immediately_without_side_effects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root1 = tmp.path().join("KilnPrimary");
+    let root2 = tmp.path().join("KilnDuplicate");
+    let pipe = format!(r"\\.\pipe\appkilnd-dup-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+
+    let mut primary = Command::new(daemon_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root1.to_string_lossy(),
+            "--idle-secs",
+            "15",
+        ])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let primary_pid = status["pid"].as_u64().unwrap() as u32;
+
+    // A second daemon targeting the same pipe must fail on bind before touching root2.
+    let dup_out = Command::new(daemon_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root2.to_string_lossy(),
+            "--idle-secs",
+            "15",
+        ])
+        .output()
+        .unwrap();
+    assert!(!dup_out.status.success(), "duplicate daemon unexpectedly exited 0");
+    assert!(
+        !root2.exists(),
+        "losing duplicate daemon created filesystem state at {}",
+        root2.display()
+    );
+
+    // Primary daemon must remain healthy and unaffected.
+    let status_after = client.call("get_status", json!({})).await.unwrap();
+    assert_eq!(status_after["pid"].as_u64().unwrap() as u32, primary_pid);
+    assert_eq!(
+        status_after["kiln_root"].as_str(),
+        Some(root1.to_string_lossy().as_ref())
+    );
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(primary_pid, Duration::from_secs(4)).await);
+    let _ = primary.wait();
+}
+
+#[tokio::test]
+async fn launcher_reuses_warm_daemon_without_respawn_and_refreshes_idle_timer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-warm-{}", uuid::Uuid::new_v4());
+    let daemon_bin = env!("CARGO_BIN_EXE_appkilnd");
+    let launcher_bin = launcher_bin_path();
+
+    let mut daemon = Command::new(daemon_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &root.to_string_lossy(),
+            "--idle-secs",
+            "3",
+        ])
+        .spawn()
+        .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+    drop(client);
+
+    // Wait halfway through idle window, then invoke launcher in both --ping-only and --app modes.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    for extra_args in [vec!["--ping-only"], vec!["--app", "demo-app"]] {
+        let out = Command::new(&launcher_bin)
+            .args(["--pipe", &pipe, "--daemon-bin", daemon_bin])
+            .args(&extra_args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "launcher {:?} stderr: {}",
+            extra_args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Total elapsed since start is now >3s after sleeping 1.7s more, yet warm RPC
+    // must have kept the exact same daemon PID alive without respawning.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert!(kiln_sandbox::is_pid_alive(daemon_pid));
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(2))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    assert_eq!(status["pid"].as_u64().unwrap() as u32, daemon_pid);
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}

@@ -1,14 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use kiln_ipc::{default_pipe_name, IpcClient};
+use kiln_ipc::{default_pipe_name, IpcClient, IpcError};
 use serde_json::json;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::net::windows::named_pipe::ClientOptions;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY};
 use windows::Win32::System::Threading::{
     CreateProcessW, CREATE_NO_WINDOW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -193,6 +193,22 @@ fn spawn_daemon_detached(cli: &CliArgs, pipe_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_disconnect_error(err: &IpcError) -> bool {
+    match err {
+        IpcError::ConnectionClosed => true,
+        IpcError::Io(io_err) => {
+            matches!(
+                io_err.kind(),
+                ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+            ) || io_err.raw_os_error() == Some(ERROR_NO_DATA.0 as i32)
+        }
+        _ => false,
+    }
+}
+
 async fn run(cli: CliArgs) -> Result<(), String> {
     if let LaunchMode::App(ref app_id) = cli.mode {
         if app_id.trim().is_empty() {
@@ -206,30 +222,30 @@ async fn run(cli: CliArgs) -> Result<(), String> {
             .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
     };
 
-    match ClientOptions::new().open(&pipe_name) {
-        Ok(probe) => {
-            drop(probe);
-        }
-        Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
-            spawn_daemon_detached(&cli, &pipe_name)?;
-        }
-        Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
-            // Daemon is running and temporarily busy; wait for a pipe instance below.
-        }
-        Err(err) => {
-            return Err(format!("failed to connect to pipe {pipe_name}: {err}"));
-        }
-    }
-
-    let mut client = IpcClient::connect_with_retry(&pipe_name, CONNECT_TIMEOUT)
-        .await
-        .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
-
     // M0 implements liveness verification (`ping`); M1/M3 will dispatch `--app`
     // and `--studio` to launch/focus RPCs once those handlers land in appkilnd.
     let (method, params) = match &cli.mode {
         LaunchMode::PingOnly | LaunchMode::App(_) | LaunchMode::Studio => ("ping", json!({})),
     };
+
+    let should_spawn = match IpcClient::connect_once(&pipe_name).await {
+        Ok(mut client) => match client.call(method, params.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(err) if is_disconnect_error(&err) => true,
+            Err(err) => return Err(format!("daemon RPC '{method}' failed: {err}")),
+        },
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => true,
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => false,
+        Err(err) => return Err(format!("failed to connect to pipe {pipe_name}: {err}")),
+    };
+
+    if should_spawn {
+        spawn_daemon_detached(&cli, &pipe_name)?;
+    }
+
+    let mut client = IpcClient::connect_with_retry(&pipe_name, CONNECT_TIMEOUT)
+        .await
+        .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
     client
         .call(method, params)
         .await

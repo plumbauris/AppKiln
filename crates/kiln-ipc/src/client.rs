@@ -14,6 +14,20 @@ pub struct IpcClient {
 }
 
 impl IpcClient {
+    /// Opens a single non-retrying connection to the Named Pipe server.
+    pub async fn connect_once(pipe_name: &str) -> Result<Self, IpcError> {
+        if pipe_name.trim().is_empty() {
+            return Err(IpcError::InvalidPipeName(
+                "pipe name must not be empty".into(),
+            ));
+        }
+        let client = ClientOptions::new().open(pipe_name)?;
+        Ok(Self {
+            pipe: BufReader::new(client),
+            next_id: 1,
+        })
+    }
+
     pub async fn connect_with_retry(pipe_name: &str, timeout: Duration) -> Result<Self, IpcError> {
         if pipe_name.trim().is_empty() {
             return Err(IpcError::InvalidPipeName(
@@ -23,14 +37,9 @@ impl IpcClient {
 
         let start = Instant::now();
         loop {
-            match ClientOptions::new().open(pipe_name) {
-                Ok(client) => {
-                    return Ok(Self {
-                        pipe: BufReader::new(client),
-                        next_id: 1,
-                    });
-                }
-                Err(err) if is_retryable_pipe_error(&err) => {
+            match Self::connect_once(pipe_name).await {
+                Ok(client) => return Ok(client),
+                Err(IpcError::Io(err)) if is_retryable_pipe_error(&err) => {
                     let elapsed = start.elapsed();
                     if elapsed >= timeout {
                         return Err(IpcError::ConnectTimeout {
@@ -41,7 +50,7 @@ impl IpcClient {
                     let wait = RETRY_INTERVAL.min(timeout - elapsed);
                     tokio::time::sleep(wait).await;
                 }
-                Err(err) => return Err(IpcError::Io(err)),
+                Err(err) => return Err(err),
             }
         }
     }

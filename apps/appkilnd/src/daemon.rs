@@ -269,18 +269,19 @@ impl RpcHandler for DaemonHandler {
 }
 
 pub async fn run(config: DaemonConfig) -> Result<(), String> {
+    // Bind the single-instance Named Pipe FIRST—before touching KilnRoot,
+    // registry.db, shims, or the HTTP gateway—so a losing concurrent daemon
+    // spawn exits immediately with zero filesystem, SQLite, or port side effects.
+    let ipc_server = IpcServer::bind(&config.pipe_name).map_err(|e| match e {
+        IpcError::Io(io_err) => format!("failed to bind IPC pipe {}: {io_err}", config.pipe_name),
+        other => format!("failed to bind IPC pipe {}: {other}", config.pipe_name),
+    })?;
+
     let explicit_root = config.explicit_kiln_root.is_some();
     let initial_context = resolve_initial_context(
         config.explicit_kiln_root.as_deref(),
         config.bootstrap_path.as_deref(),
     )?;
-
-    // Bind the single-instance Named Pipe before starting the HTTP gateway so
-    // any losing concurrent daemon spawn exits immediately without side effects.
-    let ipc_server = IpcServer::bind(&config.pipe_name).map_err(|e| match e {
-        IpcError::Io(io_err) => format!("failed to bind IPC pipe {}: {io_err}", config.pipe_name),
-        other => format!("failed to bind IPC pipe {}: {other}", config.pipe_name),
-    })?;
 
     let gateway = GatewayServer::start()
         .await
