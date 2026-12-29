@@ -396,9 +396,23 @@ fn validate_git_url(raw: &str) -> Result<String, AgentError> {
         return Ok(raw.to_string());
     }
     if let Some(rest) = raw.strip_prefix("file://") {
-        if rest.is_empty() || rest.starts_with('-') {
+        if rest.contains('\\') {
             return Err(AgentError::PolicyDenied(
-                "file:// git URL has invalid path".into(),
+                "file:// git URL must not contain backslashes".into(),
+            ));
+        }
+        let local_path = if let Some(p) = rest.strip_prefix('/') {
+            p
+        } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+            &rest[10..]
+        } else {
+            return Err(AgentError::PolicyDenied(
+                "file:// git URL must target the local machine (file:///... or file://localhost/...)".into(),
+            ));
+        };
+        if local_path.is_empty() || local_path.starts_with('/') || local_path.starts_with('-') {
+            return Err(AgentError::PolicyDenied(
+                "file:// git URL must not be empty, UNC/network-rooted, or start with '-'".into(),
             ));
         }
         return Ok(raw.to_string());
@@ -846,18 +860,18 @@ fn extract_zip_import(zip_path: &Path, dst_root: &Path) -> Result<(), AgentError
         if segments.is_empty() {
             continue;
         }
-        if normalize_win_segment(&segments[0]) == "__macosx" {
+        let first_norm = normalize_win_segment(&segments[0]);
+        if matches!(first_norm.as_str(), "__macosx" | ".git" | ".kiln") {
             continue;
         }
 
         let is_dir = entry.is_dir();
-        let top_norm = normalize_win_segment(&segments[0]);
         if segments.len() == 1 && !is_dir {
             can_flatten = false;
         } else {
             match &wrapper_candidate {
-                None => wrapper_candidate = Some(top_norm),
-                Some(existing) if existing != &top_norm => can_flatten = false,
+                None => wrapper_candidate = Some(first_norm),
+                Some(existing) if existing != &first_norm => can_flatten = false,
                 Some(_) => {}
             }
         }
@@ -880,6 +894,12 @@ fn extract_zip_import(zip_path: &Path, dst_root: &Path) -> Result<(), AgentError
             &item.segments[..]
         };
         if slice.is_empty() {
+            continue;
+        }
+        if slice
+            .iter()
+            .any(|seg| matches!(normalize_win_segment(seg).as_str(), ".git" | ".kiln"))
+        {
             continue;
         }
         let mut dest = dst_root.to_path_buf();

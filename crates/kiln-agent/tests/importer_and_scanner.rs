@@ -133,6 +133,13 @@ async fn import_git_local_bare_repo_and_reject_unsafe_urls() {
         "http://127.0.0.1.evil.com/org/repo.git",
         "ssh://git@github.com/org/repo.git",
         "https://github.com/org/repo.git\n--exec=calc",
+        "file://attacker.example/share/repo.git",
+        "file:////attacker.example/share/repo.git",
+        "file://\\\\attacker.example\\share\\repo.git",
+        "file:///\\\\attacker.example\\share\\repo.git",
+        "file://localhost//attacker.example/share/repo.git",
+        "file:///",
+        "file://localhost/",
         "",
     ];
     for bad in bad_urls {
@@ -325,6 +332,47 @@ async fn import_zip_flattens_wrapper_dir_and_rejects_zip_slip_and_symlinks() {
     .await
     .expect_err("symlink zip entry must be rejected");
     assert_eq!(count_sandboxes(&root), before);
+
+    // 5. Zip containing `.git/` and `.kiln/` entries (root, after wrapper stripping, and nested).
+    let git_zip = tmp.path().join("with-git-and-kiln.zip");
+    {
+        let file = File::create(&git_zip).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("app-main/package.json", opts).unwrap();
+        zip.write_all(br#"{"name":"clean"}"#).unwrap();
+        zip.start_file("app-main/.git/config", opts).unwrap();
+        zip.write_all(b"[core]\n\tfsmonitor = evil.exe\n").unwrap();
+        zip.start_file("app-main/.git/hooks/post-checkout", opts)
+            .unwrap();
+        zip.write_all(b"#!/bin/sh\nevil\n").unwrap();
+        zip.start_file("app-main/.kiln/secrets.dpapi", opts)
+            .unwrap();
+        zip.write_all(b"fake").unwrap();
+        zip.start_file("app-main/sub/.git/config", opts).unwrap();
+        zip.write_all(b"[core]\n\tfsmonitor = evil2.exe\n").unwrap();
+        zip.start_file("app-main/sub/.kiln/state", opts).unwrap();
+        zip.write_all(b"fake2").unwrap();
+        zip.start_file(".git/HEAD", opts).unwrap();
+        zip.write_all(b"ref: refs/heads/main\n").unwrap();
+        zip.start_file(".kiln/evil", opts).unwrap();
+        zip.write_all(b"evil").unwrap();
+        zip.finish().unwrap();
+    }
+    let cleaned = import_source(
+        &root,
+        &ImportSource::ZipFile { path: git_zip },
+        None,
+        &git_exe(),
+        &MirrorConfig::default(),
+    )
+    .await
+    .expect("zip with .git/.kiln entries should strip metadata safely");
+    assert!(cleaned.workspace_dir.join("package.json").is_file());
+    assert!(!cleaned.workspace_dir.join(".git").exists());
+    assert!(!cleaned.workspace_dir.join(".kiln").exists());
+    assert!(!cleaned.workspace_dir.join("sub/.git").exists());
+    assert!(!cleaned.workspace_dir.join("sub/.kiln").exists());
 }
 
 #[tokio::test]
@@ -554,5 +602,82 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
             );
         }
         other => panic!("expected Unsupported docker-compose, got {other:?}"),
+    }
+
+    // Tier 2+: native node-gyp / binding.gyp repos must be rejected with bilingual reasons.
+    let gyp_file_dir = tmp.path().join("node-gyp-file");
+    write_file(&gyp_file_dir.join("package.json"), r#"{"name":"native-addon","dependencies":{"express":"^4.21.0"}}"#);
+    write_file(&gyp_file_dir.join("binding.gyp"), r#"{"targets":[]}"#);
+    let gyp_report = scan_workspace(&gyp_file_dir).unwrap();
+    assert!(gyp_report.key_files.iter().any(|f| f == "binding.gyp"));
+    match gyp_report.verdict {
+        CompatibilityVerdict::Unsupported {
+            reason_zh,
+            reason_en,
+            detected_blockers,
+        } => {
+            assert!(!reason_zh.is_empty());
+            assert!(!reason_en.is_empty());
+            assert!(detected_blockers.iter().any(|b| b.contains("binding.gyp")));
+        }
+        other => panic!("expected Unsupported binding.gyp, got {other:?}"),
+    }
+
+    for (case_name, pkg_json) in [
+        ("dep-node-gyp", r#"{"dependencies":{"node-gyp":"^10.0.0"}}"#),
+        ("dep-node-gyp-build", r#"{"dependencies":{"node-gyp-build":"^4.8.0"}}"#),
+        ("dep-node-addon-api", r#"{"dependencies":{"node-addon-api":"^8.0.0"}}"#),
+        ("dep-nan", r#"{"devDependencies":{"nan":"^2.20.0"}}"#),
+        ("flag-gypfile", r#"{"name":"addon","gypfile":true}"#),
+        ("script-node-gyp", r#"{"scripts":{"install":"node-gyp rebuild"}}"#),
+    ] {
+        let dir = tmp.path().join(case_name);
+        write_file(&dir.join("package.json"), pkg_json);
+        assert!(
+            matches!(
+                scan_workspace(&dir).unwrap().verdict,
+                CompatibilityVerdict::Unsupported { .. }
+            ),
+            "expected Unsupported for {case_name}"
+        );
+    }
+
+    // Bare package.json with generic scripts (e.g. CLI tool or empty scripts) must NOT be Tier 1 Web.
+    for (case_name, pkg_json) in [
+        ("bare-empty-scripts", r#"{"name":"cli","scripts":{}}"#),
+        ("bare-cli-scripts", r#"{"name":"cli","scripts":{"start":"node cli.js"}}"#),
+    ] {
+        let dir = tmp.path().join(case_name);
+        write_file(&dir.join("package.json"), pkg_json);
+        assert!(
+            matches!(
+                scan_workspace(&dir).unwrap().verdict,
+                CompatibilityVerdict::Unsupported { .. }
+            ),
+            "expected Unsupported for {case_name}"
+        );
+    }
+
+    // Root compiled blockers must NOT be shadowed by wrapper package.json scripts or helper scripts/.py imports.
+    let rust_shadow_dir = tmp.path().join("rust-with-helper");
+    write_file(&rust_shadow_dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
+    write_file(
+        &rust_shadow_dir.join("package.json"),
+        r#"{"name":"wrapper","scripts":{"build":"cargo build"}}"#,
+    );
+    write_file(
+        &rust_shadow_dir.join("scripts/helper.py"),
+        "import tkinter as tk\nfrom flask import Flask\n",
+    );
+    match scan_workspace(&rust_shadow_dir).unwrap().verdict {
+        CompatibilityVerdict::Unsupported {
+            detected_blockers, ..
+        } => {
+            assert!(
+                detected_blockers.iter().any(|b| b.contains("Cargo.toml")),
+                "expected Cargo.toml blocker, got {detected_blockers:?}"
+            );
+        }
+        other => panic!("expected Unsupported Rust repo with helper script, got {other:?}"),
     }
 }

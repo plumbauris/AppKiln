@@ -101,7 +101,14 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         let mut stack = BTreeSet::new();
         stack.insert(stack_hint.to_string());
         detect_node_stack(workspace_dir, &mut stack);
-        detect_python_stack(workspace_dir, &py_files, &mut stack, &mut BTreeSet::new());
+        detect_python_stack(
+            workspace_dir,
+            &py_files,
+            &mut stack,
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+        );
         return Ok(ScanReport {
             verdict: CompatibilityVerdict::Supported {
                 tier,
@@ -134,12 +141,62 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
 
+    // Native Node C/C++ addon builds (`binding.gyp` / `node-gyp`) are hard Tier 2+ blockers
+    // even when `package.json` also lists web dependencies.
+    let node_gyp_blockers = detect_node_gyp_blockers(workspace_dir);
+    if !node_gyp_blockers.is_empty() {
+        let markers = node_gyp_blockers.join(", ");
+        return Ok(ScanReport {
+            verdict: CompatibilityVerdict::Unsupported {
+                reason_zh: format!(
+                    "检测到原生 Node 扩展编译依赖（{markers}），需要本地 C/C++ 构建工具链（node-gyp），暂不支持在 v0.1 轻量沙盒中直接运行。"
+                ),
+                reason_en: format!(
+                    "Detected native Node addon build requirements ({markers}), which require a local C/C++ toolchain (node-gyp) and are not supported in the v0.1 lightweight sandbox."
+                ),
+                detected_blockers: node_gyp_blockers,
+            },
+            detected_secrets,
+            key_files,
+        });
+    }
+
     let mut web_stack = BTreeSet::new();
     let mut gui_stack = BTreeSet::new();
+    let mut explicit_web_stack = BTreeSet::new();
+    let mut explicit_gui_stack = BTreeSet::new();
 
-    detect_node_stack(workspace_dir, &mut web_stack);
-    detect_python_stack(workspace_dir, &py_files, &mut web_stack, &mut gui_stack);
-    if web_stack.is_empty() && gui_stack.is_empty() && is_safe_regular_file(&workspace_dir.join("index.html")) {
+    detect_node_stack(workspace_dir, &mut explicit_web_stack);
+    detect_python_stack(
+        workspace_dir,
+        &py_files,
+        &mut explicit_web_stack,
+        &mut explicit_gui_stack,
+        &mut web_stack,
+        &mut gui_stack,
+    );
+    web_stack.extend(explicit_web_stack.iter().cloned());
+    gui_stack.extend(explicit_gui_stack.iter().cloned());
+
+    let has_explicit_app_stack = !explicit_web_stack.is_empty() || !explicit_gui_stack.is_empty();
+
+    // Check root compiled / native toolchain blockers before falling back to nested script imports
+    // or bare `index.html`, so helper scripts under `scripts/` cannot shadow a Tier 2+ repo.
+    if !has_explicit_app_stack {
+        if let Some(report) = check_compiled_blockers(
+            workspace_dir,
+            &root_dotnet_files,
+            detected_secrets.clone(),
+            key_files.clone(),
+        ) {
+            return Ok(report);
+        }
+    }
+
+    if web_stack.is_empty()
+        && gui_stack.is_empty()
+        && is_safe_regular_file(&workspace_dir.join("index.html"))
+    {
         web_stack.insert("html".into());
     }
 
@@ -170,9 +227,25 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
 
-    // Check pure compiled / native toolchain blockers (Tier 2+).
+    Ok(ScanReport {
+        verdict: CompatibilityVerdict::Unsupported {
+            reason_zh: "未检测到受支持的 Tier 1 Web 或 Tier 1.5 Python 桌面 GUI 技术栈（如 Vite/React/Express/Streamlit/Gradio/Tkinter/PySide6）。".into(),
+            reason_en: "No supported Tier 1 Web or Tier 1.5 Python desktop GUI stack was detected (e.g., Vite, React, Express, Streamlit, Gradio, Tkinter, PySide6).".into(),
+            detected_blockers: vec!["no-supported-stack".into()],
+        },
+        detected_secrets,
+        key_files,
+    })
+}
+
+fn check_compiled_blockers(
+    workspace_dir: &Path,
+    root_dotnet_files: &[String],
+    detected_secrets: Vec<SecretRequirement>,
+    key_files: Vec<String>,
+) -> Option<ScanReport> {
     if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
-        return Ok(ScanReport {
+        return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: "检测到纯 Rust 项目（Cargo.toml）。v0.1 暂不内置 Rust 编译工具链，仅支持 Web 与轻量 Python GUI 应用。".into(),
                 reason_en: "Detected a pure Rust project (Cargo.toml). The v0.1 sandbox does not bundle a Rust compilation toolchain.".into(),
@@ -183,7 +256,7 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
     if is_safe_regular_file(&workspace_dir.join("CMakeLists.txt")) {
-        return Ok(ScanReport {
+        return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: "检测到 C/C++ 原生构建项目（CMakeLists.txt）。v0.1 暂不支持本地 C/C++ 编译工具链。".into(),
                 reason_en: "Detected a C/C++ CMake project (CMakeLists.txt). Native C/C++ build toolchains are not supported in v0.1.".into(),
@@ -194,7 +267,7 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
     if !root_dotnet_files.is_empty() {
-        return Ok(ScanReport {
+        return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
                     "检测到 C# / .NET 编译项目（{}）。v0.1 暂不支持 .NET 构建工具链。",
@@ -204,7 +277,7 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
                     "Detected a C# / .NET project ({}). The .NET build toolchain is not supported in v0.1.",
                     root_dotnet_files.join(", ")
                 ),
-                detected_blockers: root_dotnet_files,
+                detected_blockers: root_dotnet_files.to_vec(),
             },
             detected_secrets,
             key_files,
@@ -213,11 +286,19 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
     for (file_name, lang_zh, lang_en) in [
         ("go.mod", "Go 编译型项目", "Go compiled project"),
         ("pom.xml", "Java Maven 项目", "Java Maven project"),
-        ("build.gradle", "Java/Kotlin Gradle 项目", "Java/Kotlin Gradle project"),
-        ("build.gradle.kts", "Java/Kotlin Gradle 项目", "Java/Kotlin Gradle project"),
+        (
+            "build.gradle",
+            "Java/Kotlin Gradle 项目",
+            "Java/Kotlin Gradle project",
+        ),
+        (
+            "build.gradle.kts",
+            "Java/Kotlin Gradle 项目",
+            "Java/Kotlin Gradle project",
+        ),
     ] {
         if is_safe_regular_file(&workspace_dir.join(file_name)) {
-            return Ok(ScanReport {
+            return Some(ScanReport {
                 verdict: CompatibilityVerdict::Unsupported {
                     reason_zh: format!(
                         "检测到 {lang_zh}（{file_name}）。v0.1 暂不内置该编译工具链。"
@@ -232,16 +313,7 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
             });
         }
     }
-
-    Ok(ScanReport {
-        verdict: CompatibilityVerdict::Unsupported {
-            reason_zh: "未检测到受支持的 Tier 1 Web 或 Tier 1.5 Python 桌面 GUI 技术栈（如 Vite/React/Express/Streamlit/Gradio/Tkinter/PySide6）。".into(),
-            reason_en: "No supported Tier 1 Web or Tier 1.5 Python desktop GUI stack was detected (e.g., Vite, React, Express, Streamlit, Gradio, Tkinter, PySide6).".into(),
-            detected_blockers: vec!["no-supported-stack".into()],
-        },
-        detected_secrets,
-        key_files,
-    })
+    None
 }
 
 fn collect_files(
@@ -343,6 +415,7 @@ fn is_key_file(lower_name: &str) -> bool {
             | ".env.sample"
             | "cargo.toml"
             | "cmakelists.txt"
+            | "binding.gyp"
             | "go.mod"
             | "pom.xml"
             | "build.gradle"
@@ -370,6 +443,37 @@ fn read_text_capped(path: &Path, max_bytes: u64) -> Option<String> {
     let mut buf = Vec::new();
     file.take(max_bytes).read_to_end(&mut buf).ok()?;
     String::from_utf8(buf).ok()
+}
+
+fn detect_node_gyp_blockers(workspace_dir: &Path) -> Vec<String> {
+    let mut blockers = BTreeSet::new();
+    if is_safe_regular_file(&workspace_dir.join("binding.gyp")) {
+        blockers.insert("binding.gyp".into());
+    }
+    if let Some(raw) = read_text_capped(&workspace_dir.join("package.json"), MAX_JSON_READ_BYTES) {
+        if let Ok(pkg) = serde_json::from_str::<Value>(&raw) {
+            if pkg.get("gypfile").and_then(Value::as_bool) == Some(true) {
+                blockers.insert("package.json:gypfile".into());
+            }
+            for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+                if let Some(obj) = pkg.get(section).and_then(Value::as_object) {
+                    for dep in ["node-gyp", "node-gyp-build", "node-addon-api", "nan"] {
+                        if obj.keys().any(|k| k.eq_ignore_ascii_case(dep)) {
+                            blockers.insert(format!("package.json:{dep}"));
+                        }
+                    }
+                }
+            }
+            if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
+                for script in scripts.values().filter_map(Value::as_str) {
+                    if script.to_ascii_lowercase().contains("node-gyp") {
+                        blockers.insert("package.json:node-gyp-script".into());
+                    }
+                }
+            }
+        }
+    }
+    blockers.into_iter().collect()
 }
 
 fn detect_node_stack(workspace_dir: &Path, web_stack: &mut BTreeSet<String>) {
@@ -421,21 +525,35 @@ fn detect_node_stack(workspace_dir: &Path, web_stack: &mut BTreeSet<String>) {
             if lower.contains("next ") || lower == "next" {
                 web_stack.insert("next.js".into());
             }
+            if lower.contains("astro ") || lower == "astro" {
+                web_stack.insert("astro".into());
+            }
+            if lower.contains("nuxt ") || lower == "nuxt" {
+                web_stack.insert("nuxt".into());
+            }
+            if lower.contains("svelte-kit") {
+                web_stack.insert("svelte".into());
+            }
+            if lower.contains("webpack serve")
+                || lower.contains("http-server")
+                || lower.contains("serve ")
+            {
+                web_stack.insert("web-server".into());
+            }
         }
-    }
-
-    if web_stack.is_empty() && pkg.get("scripts").and_then(Value::as_object).is_some() {
-        web_stack.insert("node".into());
     }
 }
 
 fn detect_python_stack(
     workspace_dir: &Path,
     py_files: &[std::path::PathBuf],
-    web_stack: &mut BTreeSet<String>,
-    gui_stack: &mut BTreeSet<String>,
+    explicit_web_stack: &mut BTreeSet<String>,
+    explicit_gui_stack: &mut BTreeSet<String>,
+    nested_web_stack: &mut BTreeSet<String>,
+    nested_gui_stack: &mut BTreeSet<String>,
 ) {
-    let mut packages = HashSet::new();
+    let mut explicit_packages = HashSet::new();
+    let mut nested_packages = HashSet::new();
 
     if let Some(req) = read_text_capped(&workspace_dir.join("requirements.txt"), MAX_TEXT_READ_BYTES)
     {
@@ -445,7 +563,7 @@ fn detect_python_stack(
                 continue;
             }
             if let Some(pkg) = extract_python_pkg_token(stripped) {
-                packages.insert(pkg);
+                explicit_packages.insert(pkg);
             }
         }
     }
@@ -464,7 +582,7 @@ fn detect_python_stack(
             if in_dep_section || trimmed.to_ascii_lowercase().starts_with("dependencies") {
                 for token in trimmed.split(['"', '\'', ',', '[', ']']) {
                     if let Some(pkg) = extract_python_pkg_token(token.trim()) {
-                        packages.insert(pkg);
+                        explicit_packages.insert(pkg);
                     }
                 }
             } else if trimmed.contains('"') || trimmed.contains('\'') {
@@ -472,7 +590,7 @@ fn detect_python_stack(
                 let lower = trimmed.to_ascii_lowercase();
                 for pkg in KNOWN_PYTHON_PKGS {
                     if lower.contains(&format!("\"{pkg}")) || lower.contains(&format!("'{pkg}")) {
-                        packages.insert((*pkg).to_string());
+                        explicit_packages.insert((*pkg).to_string());
                     }
                 }
             }
@@ -480,6 +598,12 @@ fn detect_python_stack(
     }
 
     for py_path in py_files {
+        let is_root_py = py_path.parent() == Some(workspace_dir);
+        let target_packages = if is_root_py {
+            &mut explicit_packages
+        } else {
+            &mut nested_packages
+        };
         if let Some(src) = read_text_capped(py_path, MAX_PY_FILE_BYTES) {
             for line in src.lines() {
                 let trimmed = line.trim();
@@ -497,7 +621,7 @@ fn detect_python_stack(
                             .unwrap_or_default()
                             .to_ascii_lowercase();
                         if !mod_name.is_empty() {
-                            packages.insert(mod_name);
+                            target_packages.insert(mod_name);
                         }
                     }
                 } else if let Some(rest) = trimmed.strip_prefix("from ") {
@@ -510,13 +634,22 @@ fn detect_python_stack(
                         .unwrap_or_default()
                         .to_ascii_lowercase();
                     if !mod_name.is_empty() {
-                        packages.insert(mod_name);
+                        target_packages.insert(mod_name);
                     }
                 }
             }
         }
     }
 
+    classify_python_packages(&explicit_packages, explicit_web_stack, explicit_gui_stack);
+    classify_python_packages(&nested_packages, nested_web_stack, nested_gui_stack);
+}
+
+fn classify_python_packages(
+    packages: &HashSet<String>,
+    web_stack: &mut BTreeSet<String>,
+    gui_stack: &mut BTreeSet<String>,
+) {
     for (pkg, label) in [
         ("streamlit", "streamlit"),
         ("gradio", "gradio"),
