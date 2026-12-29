@@ -64,9 +64,9 @@ impl RegistryDb {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS apps (
                  id TEXT PRIMARY KEY,
                  name TEXT NOT NULL,
@@ -175,4 +175,32 @@ fn row_to_app_record(row: &Row<'_>) -> rusqlite::Result<AppRecord> {
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_configures_busy_timeout_foreign_keys_and_wal_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = RegistryDb::open(&tmp.path().join("registry.db")).unwrap();
+
+        let busy_timeout: i64 = db
+            .conn
+            .query_row("PRAGMA busy_timeout;", [], |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = db
+            .conn
+            .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+            .unwrap();
+        let journal_mode: String = db
+            .conn
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(busy_timeout, 5000);
+        assert_eq!(foreign_keys, 1);
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    }
 }

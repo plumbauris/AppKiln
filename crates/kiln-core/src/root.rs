@@ -196,28 +196,66 @@ fn is_fixed_drive(drive_root: &str) -> bool {
 }
 
 fn is_writable_candidate(candidate: &Path) -> bool {
-    let probe_dir = if candidate.exists() {
-        candidate
-    } else if let Some(parent) = candidate.parent() {
-        parent
-    } else {
-        return false;
-    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let probe_path = probe_dir.join(format!(".appkiln-probe-{}-{stamp}", std::process::id()));
-    match OpenOptions::new()
+    let probe_name = format!(".appkiln-probe-{}-{stamp}", std::process::id());
+
+    if candidate.exists() {
+        if !candidate.is_dir() {
+            return false;
+        }
+        return probe_file_in_dir(candidate, &probe_name);
+    }
+
+    let Some(parent) = candidate.parent() else {
+        return false;
+    };
+    let probe_dir = parent.join(&probe_name);
+    if fs::create_dir(&probe_dir).is_err() {
+        return false;
+    }
+    let writable = probe_file_in_dir(&probe_dir, "probe");
+    let _ = fs::remove_dir(&probe_dir);
+    writable
+}
+
+fn probe_file_in_dir(dir: &Path, file_name: &str) -> bool {
+    let probe_file = dir.join(file_name);
+    let ok = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&probe_path)
-    {
-        Ok(file) => {
-            drop(file);
-            let _ = fs::remove_file(&probe_path);
-            true
-        }
-        Err(_) => false,
+        .open(&probe_file)
+        .is_ok();
+    let _ = fs::remove_file(&probe_file);
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writable_candidate_probes_subdir_for_nonexistent_path_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let candidate = tmp.path().join("AppKiln");
+        assert!(!candidate.exists());
+        assert!(is_writable_candidate(&candidate));
+        assert!(!candidate.exists());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn writable_candidate_rejects_existing_file_and_cleans_existing_dir_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("not-a-dir");
+        fs::write(&file_path, b"x").unwrap();
+        assert!(!is_writable_candidate(&file_path));
+
+        let dir_path = tmp.path().join("AppKiln");
+        fs::create_dir(&dir_path).unwrap();
+        assert!(is_writable_candidate(&dir_path));
+        assert_eq!(fs::read_dir(&dir_path).unwrap().count(), 0);
     }
 }

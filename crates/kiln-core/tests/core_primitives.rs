@@ -155,7 +155,15 @@ fn settings_and_registry_sqlite_wal_crud() {
     assert_eq!(reloaded.mirror_preset, MirrorPreset::China);
     assert_eq!(reloaded.language, UiLanguage::ZhCn);
 
-    let db = RegistryDb::open(&tmp.path().join("registry.db")).unwrap();
+    let db_path = tmp.path().join("registry.db");
+    let db = RegistryDb::open(&db_path).unwrap();
+    let check_conn = rusqlite::Connection::open(&db_path).unwrap();
+    let journal_mode: String = check_conn
+        .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    drop(check_conn);
+
     let mut rec = AppRecord {
         id: "a1b2c3d4".into(),
         name: "Demo".into(),
@@ -171,14 +179,20 @@ fn settings_and_registry_sqlite_wal_crud() {
     assert_eq!(db.get_app("a1b2c3d4").unwrap().unwrap().name, "Demo");
     assert_eq!(db.list_apps().unwrap().len(), 1);
 
+    rec.name = "Demo v2".into();
     rec.state = AppState::Installed;
     rec.installed_tag = Some("v1".into());
     rec.shortcut_paths = vec![r"C:\Users\demo\Desktop\Demo.lnk".into()];
+    rec.created_at = "2099-01-01T00:00:00Z".into();
+    rec.updated_at = "2026-12-30T01:00:00Z".into();
     db.upsert_app(&rec).unwrap();
     let updated = db.get_app("a1b2c3d4").unwrap().unwrap();
+    assert_eq!(updated.name, "Demo v2");
     assert_eq!(updated.state, AppState::Installed);
     assert_eq!(updated.installed_tag.as_deref(), Some("v1"));
     assert_eq!(updated.shortcut_paths.len(), 1);
+    assert_eq!(updated.created_at, "2026-12-30T00:00:00Z");
+    assert_eq!(updated.updated_at, "2026-12-30T01:00:00Z");
 
     db.delete_app("a1b2c3d4").unwrap();
     assert!(db.get_app("a1b2c3d4").unwrap().is_none());
