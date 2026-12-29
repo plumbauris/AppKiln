@@ -1,4 +1,6 @@
-use crate::app_runner::{GatewayHolder, ManagedAppSupervisor};
+use crate::app_runner::{
+    is_reparse_or_symlink, is_safe_file_within, GatewayHolder, ManagedAppSupervisor,
+};
 use crate::jobs::{OnboardingJobManager, OnReadyCallback, SettingsProvider, StartJobParams};
 use async_trait::async_trait;
 use kiln_agent::{
@@ -16,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -24,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 const DEFAULT_IDLE_EXIT_SECS: u64 = 10;
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SHUTDOWN_FLUSH_DELAY: Duration = Duration::from_millis(25);
+const SHUTDOWN_IMPORT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_DIR_MAX_RETRIES: usize = 10;
@@ -89,11 +93,12 @@ impl DaemonState {
             .is_some_and(|ctx| ctx.settings.tray_keep_alive)
     }
 
-    fn is_idle(&self, has_active_jobs: bool, has_managed_apps: bool) -> bool {
+    fn is_idle(&self, has_active_jobs: bool, has_managed_apps: bool, has_active_imports: bool) -> bool {
         self.active_clients.is_empty()
             && self.running_apps.is_empty()
             && !has_active_jobs
             && !has_managed_apps
+            && !has_active_imports
             && !self.tray_keep_alive()
     }
 
@@ -148,16 +153,30 @@ impl DaemonState {
     }
 }
 
+struct InFlightImportGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for InFlightImportGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct DaemonHandler {
     gateway: Arc<GatewayHolder>,
     supervisor: Arc<ManagedAppSupervisor>,
     jobs: OnboardingJobManager,
+    in_flight_imports: Arc<AtomicUsize>,
     settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
 }
 
 impl DaemonHandler {
+    fn has_active_imports(&self) -> bool {
+        self.in_flight_imports.load(Ordering::SeqCst) > 0
+    }
     fn status_value(&self, state: &DaemonState) -> Result<Value, RpcError> {
         let managed = self.supervisor.running_app_ids();
         serde_json::to_value(state.snapshot_status(
@@ -198,13 +217,30 @@ impl DaemonHandler {
     }
 
     async fn handle_import_source(&self, params: Value) -> Result<Value, RpcError> {
-        if self.supervisor.is_shutting_down() {
-            return Err(RpcError::invalid_request("daemon is shutting down"));
-        }
         let source = parse_import_source(&params)?;
         let preferred_name = optional_trimmed_str(&params, "name")?;
 
-        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        // Increment `in_flight_imports` under `self.state` lock so `set_kiln_root`
+        // and the idle-exit watchdog cannot race between snapshot and tracking.
+        let (root, settings, runtime_manager, registry, _import_guard) = {
+            let mut state = self.state.lock().await;
+            if self.supervisor.is_shutting_down() {
+                return Err(RpcError::invalid_request("daemon is shutting down"));
+            }
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            self.in_flight_imports.fetch_add(1, Ordering::SeqCst);
+            let guard = InFlightImportGuard {
+                counter: Arc::clone(&self.in_flight_imports),
+            };
+            (
+                ctx.root.clone(),
+                ctx.settings.clone(),
+                ctx.runtime_manager.clone(),
+                Arc::clone(&ctx.registry),
+                guard,
+            )
+        };
         let driver = self
             .supervisor
             .driver()
@@ -225,9 +261,20 @@ impl DaemonHandler {
         .await
         .map_err(|e| RpcError::invalid_request(e.to_string()))?;
 
-        let initial_kind = KilnManifest::load(&imported.workspace_dir.join("kiln.manifest.json"))
-            .map(|m| m.kind)
-            .unwrap_or(AppKind::Web);
+        if self.supervisor.is_shutting_down() {
+            let dir = imported.sandbox_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || remove_dir_all_with_retry(&dir)).await;
+            return Err(RpcError::invalid_request("daemon is shutting down"));
+        }
+
+        let workspace_manifest = imported.workspace_dir.join("kiln.manifest.json");
+        let initial_kind = if is_safe_file_within(&imported.sandbox_dir, &workspace_manifest) {
+            KilnManifest::load(&workspace_manifest)
+                .map(|m| m.kind)
+                .unwrap_or(AppKind::Web)
+        } else {
+            AppKind::Web
+        };
         let now = current_utc_rfc3339();
         let record = AppRecord {
             id: imported.app_id.clone(),
@@ -314,15 +361,8 @@ impl DaemonHandler {
             )));
         }
 
-        // Validate any target onboarding job before mutating DPAPI secrets or BYOK state.
-        let has_waiting_job = self
-            .jobs
-            .can_submit_secrets(&app_id, job_id.as_deref())
-            .map_err(RpcError::invalid_request)?;
-
-        let secrets_path = root
-            .try_app_secrets_path(&app_id)
-            .map_err(|e| RpcError::internal(e.to_string()))?;
+        // Validate all secret keys up front before mutating DPAPI secrets or BYOK state.
+        let mut validated_secrets: Vec<(String, String)> = Vec::with_capacity(secrets.len());
         let mut non_empty_secrets = HashMap::new();
         for (key, value) in secrets {
             let trimmed_key = key.trim();
@@ -334,10 +374,23 @@ impl DaemonHandler {
             if value.is_empty() {
                 continue;
             }
-            SecretStore::set_secret(&secrets_path, trimmed_key, &value).map_err(|e| {
-                RpcError::internal(format!("failed to persist app secret '{trimmed_key}': {e}"))
-            })?;
+            validated_secrets.push((trimmed_key.to_string(), value.clone()));
             non_empty_secrets.insert(trimmed_key.to_string(), value);
+        }
+
+        // Validate any target onboarding job before mutating DPAPI secrets or BYOK state.
+        let has_waiting_job = self
+            .jobs
+            .can_submit_secrets(&app_id, job_id.as_deref())
+            .map_err(RpcError::invalid_request)?;
+
+        let secrets_path = root
+            .try_app_secrets_path(&app_id)
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        for (key, value) in validated_secrets {
+            SecretStore::set_secret(&secrets_path, &key, &value).map_err(|e| {
+                RpcError::internal(format!("failed to persist app secret '{key}': {e}"))
+            })?;
         }
 
         if enable_byok_proxy {
@@ -463,12 +516,18 @@ impl DaemonHandler {
             .cancel_for_app_and_wait(&app_id, DELETE_JOB_WAIT_TIMEOUT)
             .await;
 
+        // Mark deleting and cancel any in-flight launch before holding the per-app launch lock
+        // across stop -> revoke -> sandbox deletion -> registry deletion.
+        let _delete_guard = self.supervisor.begin_delete(&app_id);
+        let launch_lock = self.supervisor.app_launch_lock(&app_id);
+        let _launch_guard = launch_lock.lock().await;
+
         self.supervisor
-            .stop_app(&app_id)
+            .stop_app_locked(&app_id)
             .await
             .map_err(RpcError::internal)?;
         self.supervisor.revoke_byok_proxy(&root, &app_id);
-        self.supervisor.clear_log_buffer(&app_id);
+        self.supervisor.clear_app_data(&app_id);
 
         if sandbox_dir.exists() {
             let dir_to_remove = sandbox_dir.clone();
@@ -570,9 +629,12 @@ impl DaemonHandler {
                     .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
             }
             "set_kiln_root" => {
-                if self.jobs.has_active_jobs() || self.supervisor.has_running_apps() {
+                if self.jobs.has_active_jobs()
+                    || self.supervisor.has_running_apps()
+                    || self.has_active_imports()
+                {
                     return Err(RpcError::invalid_request(
-                        "cannot switch kiln_root while onboarding jobs or managed apps are running",
+                        "cannot switch kiln_root while imports, onboarding jobs, or managed apps are active",
                     ));
                 }
                 let root_str = required_non_empty_str(&params, "root")?;
@@ -785,11 +847,13 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         shutdown.clone(),
     ));
     let jobs = OnboardingJobManager::new();
+    let in_flight_imports = Arc::new(AtomicUsize::new(0));
 
     let handler = Arc::new(DaemonHandler {
         gateway: Arc::clone(&gateway),
         supervisor: Arc::clone(&supervisor),
         jobs: jobs.clone(),
+        in_flight_imports: Arc::clone(&in_flight_imports),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
@@ -812,11 +876,12 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                 biased;
                 _ = watchdog_shutdown.cancelled() => break,
                 _ = interval.tick() => {
+                    let mut state = watchdog_handler.state.lock().await;
                     let has_jobs = watchdog_handler.jobs.has_active_jobs();
                     let has_managed = watchdog_handler.supervisor.has_running_apps();
-                    let mut state = watchdog_handler.state.lock().await;
+                    let has_imports = watchdog_handler.has_active_imports();
                     state.prune_dead_pids();
-                    if !state.is_idle(has_jobs, has_managed) {
+                    if !state.is_idle(has_jobs, has_managed, has_imports) {
                         state.touch_activity();
                         continue;
                     }
@@ -834,9 +899,11 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     shutdown.cancel();
     let _ = watchdog.await;
 
-    // Prevent any finishing onboarding job from adopting a new running handle,
-    // cancel all active jobs cleanly, then terminate every managed app tree and runner child.
+    // Prevent any in-flight import or finishing onboarding job from starting/adopting
+    // new resources, drain active imports briefly, cancel all active jobs cleanly,
+    // then terminate every managed app tree and runner child.
     supervisor.begin_shutdown();
+    wait_for_imports_to_drain(&in_flight_imports, SHUTDOWN_IMPORT_WAIT_TIMEOUT).await;
     jobs.cancel_all_and_wait(SHUTDOWN_JOB_WAIT_TIMEOUT).await;
     supervisor.shutdown_all().await;
 
@@ -961,39 +1028,25 @@ fn remove_dir_all_with_retry(dir: &Path) -> std::io::Result<()> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove sandbox directory")))
 }
 
+async fn wait_for_imports_to_drain(counter: &AtomicUsize, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while counter.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 fn read_manifest_if_present(sandbox_dir: &Path) -> Option<KilnManifest> {
     let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
-    if is_regular_non_reparse_file(&sandbox_manifest) {
+    if is_safe_file_within(sandbox_dir, &sandbox_manifest) {
         if let Ok(m) = KilnManifest::load(&sandbox_manifest) {
             return Some(m);
         }
     }
     let workspace_manifest = sandbox_dir.join("workspace").join("kiln.manifest.json");
-    if is_regular_non_reparse_file(&workspace_manifest) {
+    if is_safe_file_within(sandbox_dir, &workspace_manifest) {
         return KilnManifest::load(&workspace_manifest).ok();
     }
     None
-}
-
-fn is_regular_non_reparse_file(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|m| !is_reparse_or_symlink(&m) && m.is_file())
-        .unwrap_or(false)
-}
-
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 fn clear_readonly_recursive(dir: &Path) {

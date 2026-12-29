@@ -629,6 +629,35 @@ async fn secrets_byok_proxy_approval_log_redaction_and_revocation_work_end_to_en
         "BYOK proxy stayed accessible after revoke: {probe_after_revoke}"
     );
 
+    // Logs read AFTER revoke_byok_proxy must still redact previously logged kiln-tok-* tokens.
+    let logs_after_revoke = client
+        .call("get_app_logs", json!({ "app_id": app_id, "tail": 100 }))
+        .await
+        .unwrap();
+    let joined_after_revoke = logs_after_revoke["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined_after_revoke.contains("BOOT_SECRETS"),
+        "logs after revoke: {joined_after_revoke}"
+    );
+    assert!(
+        !joined_after_revoke.contains("kiln-tok-"),
+        "revoked BYOK token leaked in logs after revoke: {joined_after_revoke}"
+    );
+    assert!(
+        !joined_after_revoke.contains(app_secret),
+        "app secret leaked in logs after revoke: {joined_after_revoke}"
+    );
+    assert!(
+        !joined_after_revoke.contains(global_key),
+        "global key leaked in logs after revoke: {joined_after_revoke}"
+    );
+
     // Clean teardown.
     client
         .call("delete_app", json!({ "app_id": app_id }))
@@ -751,6 +780,328 @@ async fn cancel_onboarding_unblocks_awaiting_secrets_and_delete_cleans_up() {
         .await
         .unwrap();
     assert!(!root.join("sandboxes").join(&app_id).exists());
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}
+
+#[tokio::test]
+async fn set_kiln_root_rejected_while_job_or_app_is_active() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root1 = tmp.path().join("KilnOne");
+    let root2 = tmp.path().join("KilnTwo");
+    let byok_fixture = tmp.path().join("awaiting-py");
+    let static_fixture = tmp.path().join("running-py");
+    write_byok_python_fixture(&byok_fixture);
+    write_static_python_fixture(&static_fixture, "<h1>active</h1>");
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m1-rootlock-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root1, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // 1. Active onboarding job blocks set_kiln_root.
+    let imp1 = client
+        .call(
+            "import_source",
+            json!({
+                "source_type": "local_dir",
+                "path": byok_fixture.to_string_lossy(),
+                "name": "Pending Job"
+            }),
+        )
+        .await
+        .unwrap();
+    let job1 = imp1["job_id"].as_str().unwrap().to_string();
+    let app1 = imp1["app_id"].as_str().unwrap().to_string();
+    wait_for_job_condition(&mut client, &job1, Duration::from_secs(15), |j| {
+        j["phase"]["phase"] == "awaiting_secrets"
+    })
+    .await;
+    assert!(
+        client
+            .call("set_kiln_root", json!({ "root": root2.to_string_lossy() }))
+            .await
+            .is_err(),
+        "set_kiln_root unexpectedly succeeded while onboarding job was active"
+    );
+    client
+        .call("cancel_onboarding", json!({ "job_id": job1 }))
+        .await
+        .unwrap();
+    poll_job(&mut client, &job1, Duration::from_secs(5)).await;
+    client
+        .call("delete_app", json!({ "app_id": app1 }))
+        .await
+        .unwrap();
+
+    // 2. Active managed app blocks set_kiln_root.
+    let imp2 = client
+        .call(
+            "import_source",
+            json!({
+                "source_type": "local_dir",
+                "path": static_fixture.to_string_lossy(),
+                "name": "Running App"
+            }),
+        )
+        .await
+        .unwrap();
+    let job2 = imp2["job_id"].as_str().unwrap().to_string();
+    let app2 = imp2["app_id"].as_str().unwrap().to_string();
+    let ready = poll_job(&mut client, &job2, Duration::from_secs(30)).await;
+    assert_eq!(ready["phase"]["phase"], "ready", "job failed: {ready}");
+    assert!(
+        client
+            .call("set_kiln_root", json!({ "root": root2.to_string_lossy() }))
+            .await
+            .is_err(),
+        "set_kiln_root unexpectedly succeeded while managed app was running"
+    );
+
+    // 3. Once stopped, set_kiln_root succeeds again.
+    client
+        .call("stop_app", json!({ "app_id": app2 }))
+        .await
+        .unwrap();
+    let switched = client
+        .call("set_kiln_root", json!({ "root": root2.to_string_lossy() }))
+        .await
+        .unwrap();
+    assert_eq!(
+        switched["kiln_root"].as_str(),
+        Some(root2.to_string_lossy().as_ref())
+    );
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}
+
+#[tokio::test]
+async fn submit_app_secrets_validates_all_keys_before_mutating_dpapi() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let fixture = tmp.path().join("atomic-secrets-py");
+    write_static_python_fixture(&fixture, "<h1>atomic</h1>");
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m1-atomic-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let imported = client
+        .call(
+            "import_source",
+            json!({
+                "source_type": "local_dir",
+                "path": fixture.to_string_lossy(),
+                "name": "Atomic Secrets"
+            }),
+        )
+        .await
+        .unwrap();
+    let job_id = imported["job_id"].as_str().unwrap().to_string();
+    let app_id = imported["app_id"].as_str().unwrap().to_string();
+    let ready = poll_job(&mut client, &job_id, Duration::from_secs(30)).await;
+    assert_eq!(ready["phase"]["phase"], "ready", "job failed: {ready}");
+
+    let err = client
+        .call(
+            "submit_app_secrets",
+            json!({
+                "app_id": app_id,
+                "secrets": {
+                    "VALID_KEY": "should-not-be-written",
+                    "BAD=KEY": "invalid"
+                },
+                "enable_byok_proxy": false
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("invalid secret key name"),
+        "unexpected error: {err}"
+    );
+
+    let status = client
+        .call("get_app_secret_status", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(status["configured_keys"], json!([]));
+    assert!(!root
+        .join("sandboxes")
+        .join(&app_id)
+        .join(".kiln")
+        .join("secrets.dpapi")
+        .exists());
+
+    client
+        .call("delete_app", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}
+
+#[tokio::test]
+async fn delete_app_racing_with_in_flight_launch_leaves_no_orphans_or_resurrected_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let fixture = tmp.path().join("slow-launch-py");
+    let pid_file = tmp.path().join("slow.pid");
+    write_static_python_fixture(&fixture, "<h1>slow</h1>");
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m1-race-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let imported = client
+        .call(
+            "import_source",
+            json!({
+                "source_type": "local_dir",
+                "path": fixture.to_string_lossy(),
+                "name": "Race App"
+            }),
+        )
+        .await
+        .unwrap();
+    let job_id = imported["job_id"].as_str().unwrap().to_string();
+    let app_id = imported["app_id"].as_str().unwrap().to_string();
+    let ready = poll_job(&mut client, &job_id, Duration::from_secs(30)).await;
+    assert_eq!(ready["phase"]["phase"], "ready", "job failed: {ready}");
+    client
+        .call("stop_app", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+
+    // Replace sandbox script/manifest with a slow-starting HTTP server that records its PID first.
+    let sandbox_dir = root.join("sandboxes").join(&app_id);
+    let slow_py = r#"import os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+with open(r'__PID_FILE__', 'w') as f:
+    f.write(str(os.getpid()))
+    f.flush()
+time.sleep(3.0)
+port = int(sys.argv[1])
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'ok')
+HTTPServer(('127.0.0.1', port), H).serve_forever()
+"#
+    .replace("__PID_FILE__", &pid_file.to_string_lossy());
+    fs::write(sandbox_dir.join("workspace").join("slow.py"), slow_py).unwrap();
+    let slow_manifest = json!({
+        "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+        "schemaVersion": 1,
+        "id": app_id,
+        "name": "Race App",
+        "kind": "web",
+        "runtimes": {},
+        "requiredSecrets": [],
+        "setup": [],
+        "start": {
+            "cmd": "python",
+            "args": ["-u", "slow.py", "{{PORT}}"],
+            "cwd": "."
+        },
+        "readiness": {
+            "type": "http",
+            "url": "http://127.0.0.1:{{PORT}}/",
+            "timeoutSec": 20
+        },
+        "window": {
+            "width": 960,
+            "height": 640,
+            "title": "Race App"
+        },
+        "userdataPaths": ["data"],
+        "source": {
+            "type": "local",
+            "importedAt": "2026-12-30T00:00:00Z"
+        }
+    });
+    fs::write(
+        sandbox_dir.join("kiln.manifest.json"),
+        serde_json::to_vec_pretty(&slow_manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Start slow launch on a dedicated client connection.
+    let launch_pipe = pipe.clone();
+    let launch_app_id = app_id.clone();
+    let launch_task = tokio::spawn(async move {
+        let mut launch_client = IpcClient::connect_with_retry(&launch_pipe, Duration::from_secs(3))
+            .await
+            .unwrap();
+        launch_client
+            .call(
+                "launch_app",
+                json!({ "app_id": launch_app_id, "open_window": false }),
+            )
+            .await
+    });
+
+    // Wait until the slow Python child has actually started and is blocking in readiness wait.
+    let start = Instant::now();
+    let spawned_pid: u32 = loop {
+        if let Ok(raw) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = raw.trim().parse::<u32>() {
+                break pid;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "slow.py never wrote PID file");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    // Race delete_app against the in-flight launch_app.
+    let del_start = Instant::now();
+    client
+        .call("delete_app", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert!(
+        del_start.elapsed() < Duration::from_secs(5),
+        "delete_app blocked too long on in-flight launch: {:?}",
+        del_start.elapsed()
+    );
+
+    let launch_res = launch_task.await.unwrap();
+    assert!(
+        launch_res.is_err(),
+        "in-flight launch_app unexpectedly succeeded after delete_app: {launch_res:?}"
+    );
+    assert!(
+        wait_for_pid_exit(spawned_pid, Duration::from_secs(4)).await,
+        "orphan child pid {spawned_pid} survived delete_app during launch"
+    );
+    assert!(!sandbox_dir.exists(), "sandbox dir survived racing delete_app");
+    let apps = client.call("list_apps", json!({})).await.unwrap();
+    assert!(apps["apps"].as_array().unwrap().is_empty());
+    let status = client.call("get_status", json!({})).await.unwrap();
+    assert!(status["running_apps"].as_array().unwrap().is_empty());
 
     client.call("shutdown", json!({})).await.unwrap();
     drop(client);

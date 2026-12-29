@@ -227,8 +227,16 @@ impl OnboardingJobManager {
                         .await
                     {
                         Ok(origin) => {
+                            if task_cancel.is_cancelled() || params.supervisor.is_shutting_down() {
+                                let _ = params.supervisor.stop_app(&outcome.app_id).await;
+                                manager.finish_cancelled(&task_job_id);
+                                return;
+                            }
                             (params.on_ready)(&params.root, &outcome.manifest);
-                            manager.finish_ready(&task_job_id, origin);
+                            if !manager.finish_ready_if_active(&task_job_id, origin) {
+                                let _ = params.supervisor.stop_app(&outcome.app_id).await;
+                                manager.finish_cancelled(&task_job_id);
+                            }
                         }
                         Err(err) => {
                             if task_cancel.is_cancelled() || params.supervisor.is_shutting_down() {
@@ -441,22 +449,27 @@ impl OnboardingJobManager {
         wait_all_done(waiters, timeout).await;
     }
 
-    fn finish_ready(&self, job_id: &str, origin: Option<String>) {
+    fn finish_ready_if_active(&self, job_id: &str, origin: Option<String>) -> bool {
         let mut jobs = self
             .jobs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = jobs.get_mut(job_id) {
-            entry.phase = OnboardingPhase::Ready;
-            entry.origin = origin;
-            entry.pending_approval = None;
-            entry.approval_tx.take();
-            entry.pending_secrets = None;
-            entry.secrets_tx.take();
-            entry.error = None;
-            entry.finished = true;
-            let _ = entry.done_tx.send(true);
+        let Some(entry) = jobs.get_mut(job_id) else {
+            return false;
+        };
+        if entry.cancel.is_cancelled() {
+            return false;
         }
+        entry.phase = OnboardingPhase::Ready;
+        entry.origin = origin;
+        entry.pending_approval = None;
+        entry.approval_tx.take();
+        entry.pending_secrets = None;
+        entry.secrets_tx.take();
+        entry.error = None;
+        entry.finished = true;
+        let _ = entry.done_tx.send(true);
+        true
     }
 
     fn finish_failed(&self, job_id: &str, error: String) {

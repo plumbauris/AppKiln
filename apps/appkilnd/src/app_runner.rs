@@ -4,7 +4,7 @@ use kiln_agent::{
 };
 use kiln_core::{
     AiProviderKind, AppKind, KilnManifest, KilnRoot, ReadinessSpec, SecretRedactor, SecretStore,
-    Settings,
+    Settings, REDACTED_PLACEHOLDER,
 };
 use kiln_gateway::{ByokLease, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget};
 use kiln_sandbox::{
@@ -12,7 +12,7 @@ use kiln_sandbox::{
     SandboxHandleId, WinUserlandSandbox,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -182,8 +182,10 @@ pub struct ManagedAppSupervisor {
     shutting_down: AtomicBool,
     next_generation: AtomicU64,
     apps: StdMutex<HashMap<String, ManagedAppEntry>>,
+    deleting_apps: StdMutex<HashSet<String>>,
+    in_flight_cancels: StdMutex<HashMap<String, CancellationToken>>,
     launch_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    byok_tokens: StdMutex<HashMap<String, String>>,
+    byok_tokens: StdMutex<HashMap<String, Vec<String>>>,
     log_buffers: StdMutex<HashMap<String, VecDeque<String>>>,
 }
 
@@ -200,6 +202,8 @@ impl ManagedAppSupervisor {
             shutting_down: AtomicBool::new(false),
             next_generation: AtomicU64::new(1),
             apps: StdMutex::new(HashMap::new()),
+            deleting_apps: StdMutex::new(HashSet::new()),
+            in_flight_cancels: StdMutex::new(HashMap::new()),
             launch_locks: StdMutex::new(HashMap::new()),
             byok_tokens: StdMutex::new(HashMap::new()),
             log_buffers: StdMutex::new(HashMap::new()),
@@ -261,11 +265,46 @@ impl ManagedAppSupervisor {
         ring.push_back(line.into());
     }
 
-    pub fn clear_log_buffer(&self, app_id: &str) {
+    pub fn clear_app_data(&self, app_id: &str) {
         self.log_buffers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(app_id);
+        self.byok_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id);
+    }
+
+    pub fn cancel_in_flight_launch(&self, app_id: &str) {
+        if let Some(tok) = self
+            .in_flight_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(app_id)
+            .cloned()
+        {
+            tok.cancel();
+        }
+    }
+
+    pub fn begin_delete(&self, app_id: &str) -> DeleteAppGuard<'_> {
+        self.deleting_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(app_id.to_string());
+        self.cancel_in_flight_launch(app_id);
+        DeleteAppGuard {
+            supervisor: self,
+            app_id: app_id.to_string(),
+        }
+    }
+
+    fn is_deleting(&self, app_id: &str) -> bool {
+        self.deleting_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(app_id)
     }
 
     pub fn byok_marker_path(root: &KilnRoot, app_id: &str) -> Result<PathBuf, String> {
@@ -325,10 +364,16 @@ impl ManagedAppSupervisor {
             return Err(format!("failed to persist BYOK marker: {err}"));
         }
 
-        self.byok_tokens
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(app_id.to_string(), lease.token.clone());
+        {
+            let mut tokens_map = self
+                .byok_tokens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let history = tokens_map.entry(app_id.to_string()).or_default();
+            if !history.iter().any(|existing| existing == &lease.token) {
+                history.push(lease.token.clone());
+            }
+        }
         Ok(lease)
     }
 
@@ -344,7 +389,7 @@ impl ManagedAppSupervisor {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(app_id)
-                .cloned();
+                .and_then(|list| list.last().cloned());
             if let Some(token) = cached {
                 return Ok(ByokLease {
                     app_id: app_id.to_string(),
@@ -361,10 +406,8 @@ impl ManagedAppSupervisor {
 
     pub fn revoke_byok_proxy(&self, root: &KilnRoot, app_id: &str) {
         self.gateway.revoke_byok_token(app_id);
-        self.byok_tokens
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(app_id);
+        // Retain issued tokens in `self.byok_tokens` until `delete_app` so
+        // historical log reads continue redacting revoked tokens.
         if let Ok(marker) = Self::byok_marker_path(root, app_id) {
             if marker.exists() {
                 let _ = fs::remove_file(marker);
@@ -382,20 +425,21 @@ impl ManagedAppSupervisor {
         if let Ok(global_map) = SecretStore::load_all(&root.secrets_path()) {
             secrets.extend(global_map.into_values());
         }
-        if let Some(tok) = self
+        if let Some(tokens) = self
             .byok_tokens
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(app_id)
             .cloned()
         {
-            secrets.push(tok);
+            secrets.extend(tokens);
         }
         SecretRedactor::new(secrets)
     }
 
     pub fn redact_text(&self, root: &KilnRoot, app_id: &str, text: &str) -> String {
-        self.build_redactor_for_app(root, app_id).redact(text)
+        let scrubbed = self.build_redactor_for_app(root, app_id).redact(text);
+        redact_byok_token_patterns(&scrubbed)
     }
 
     pub fn get_app_logs(
@@ -404,16 +448,17 @@ impl ManagedAppSupervisor {
         app_id: &str,
         tail: Option<usize>,
     ) -> Result<Vec<String>, String> {
-        let log_path = root
-            .try_app_logs_dir(app_id)
-            .map_err(|e| format!("invalid app_id: {e}"))?
-            .join("app.log");
+        let sandbox_dir = root
+            .try_sandbox_dir(app_id)
+            .map_err(|e| format!("invalid app_id: {e}"))?;
+        let log_path = sandbox_dir.join(".kiln").join("logs").join("app.log");
         let limit = tail
             .unwrap_or(DEFAULT_LOG_TAIL_LINES)
             .clamp(1, MAX_LOG_BUFFER_LINES);
         let redactor = self.build_redactor_for_app(root, app_id);
 
-        let file_lines = read_log_lines_redacted(&log_path, &redactor, MAX_LOG_BUFFER_LINES);
+        let file_lines =
+            read_log_lines_redacted(&sandbox_dir, &log_path, &redactor, MAX_LOG_BUFFER_LINES);
         if !file_lines.is_empty() {
             {
                 let mut buffers = self
@@ -441,7 +486,7 @@ impl ManagedAppSupervisor {
         Ok(ring
             .iter()
             .skip(start)
-            .map(|line| redactor.redact(line))
+            .map(|line| redact_byok_token_patterns(&redactor.redact(line)))
             .collect())
     }
 
@@ -475,34 +520,49 @@ impl ManagedAppSupervisor {
             AppKind::NativeGui => None,
         };
 
-        let previous = {
+        let adopt_res = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if self.is_shutting_down() {
-                drop(origin);
+                Err("daemon is shutting down".to_string())
+            } else if self.is_deleting(&app_id) {
+                Err(format!("app '{app_id}' is being deleted"))
+            } else {
+                let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+                let backend_watch_stop = CancellationToken::new();
+                let watch_task = self.spawn_backend_watcher(
+                    app_id.clone(),
+                    generation,
+                    Arc::clone(&driver),
+                    handle.id.clone(),
+                    backend_watch_stop.clone(),
+                );
+                let entry = ManagedAppEntry {
+                    app_id: app_id.clone(),
+                    kind,
+                    handle_id: handle.id.clone(),
+                    root_pid: handle.root_pid,
+                    origin: origin.clone(),
+                    runner_pid: None,
+                    runner_stop: None,
+                    runner_task: None,
+                    generation,
+                    backend_watch_stop,
+                    backend_watch_task: Some(watch_task),
+                };
+                Ok(apps.insert(app_id.clone(), entry))
+            }
+        };
+
+        let previous = match adopt_res {
+            Ok(prev) => prev,
+            Err(err_msg) => {
                 let _ = driver.terminate_tree(&handle.id).await;
                 self.gateway.remove_route(&app_id);
-                return Err("daemon is shutting down".into());
+                return Err(err_msg);
             }
-            let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
-            let backend_watch_stop = CancellationToken::new();
-            let watch_task =
-                self.spawn_backend_watcher(app_id.clone(), generation, Arc::clone(&driver), handle.id.clone(), backend_watch_stop.clone());
-            let entry = ManagedAppEntry {
-                app_id: app_id.clone(),
-                kind,
-                handle_id: handle.id,
-                root_pid: handle.root_pid,
-                origin: origin.clone(),
-                runner_pid: None,
-                runner_stop: None,
-                runner_task: None,
-                generation,
-                backend_watch_stop,
-                backend_watch_task: Some(watch_task),
-            };
-            self.apps
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(app_id.clone(), entry)
         };
 
         if let Some(prev) = previous {
@@ -532,10 +592,16 @@ impl ManagedAppSupervisor {
         if self.is_shutting_down() {
             return Err("daemon is shutting down".into());
         }
+        if self.is_deleting(app_id) {
+            return Err(format!("app '{app_id}' is being deleted"));
+        }
 
         let sandbox_dir = root
             .try_sandbox_dir(app_id)
             .map_err(|e| format!("invalid app_id: {e}"))?;
+        if !sandbox_dir.is_dir() {
+            return Err(format!("sandbox not found for app '{app_id}'"));
+        }
         let manifest = load_and_normalize_manifest(&sandbox_dir, app_id)?;
 
         // Check whether an instance of this app is already running.
@@ -681,9 +747,10 @@ impl ManagedAppSupervisor {
             .map_err(|e| redactor.redact(&format!("failed to launch app: {e}")))?;
 
         let cancel = self.shutdown_token.child_token();
-        if cancel.is_cancelled() || self.is_shutting_down() {
+        let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
+        if cancel.is_cancelled() || self.is_shutting_down() || self.is_deleting(app_id) {
             let _ = driver.terminate_tree(&handle.id).await;
-            return Err("daemon is shutting down".into());
+            return Err("launch cancelled".into());
         }
 
         let readiness_res = match &manifest.readiness {
@@ -715,14 +782,19 @@ impl ManagedAppSupervisor {
 
         if let Err(err) = readiness_res {
             let _ = driver.terminate_tree(&handle.id).await;
-            let scrubbed_err = redactor.redact(&err);
-            let tail = read_log_lines_redacted(&app_log_path, &redactor, 40).join("\n");
+            let scrubbed_err = redact_byok_token_patterns(&redactor.redact(&err));
+            let tail = read_log_lines_redacted(&sandbox_dir, &app_log_path, &redactor, 40).join("\n");
             let msg = if tail.is_empty() {
                 format!("app readiness failed: {scrubbed_err}")
             } else {
                 format!("app readiness failed: {scrubbed_err}\n{tail}")
             };
             return Err(msg);
+        }
+
+        if cancel.is_cancelled() || self.is_shutting_down() || self.is_deleting(app_id) {
+            let _ = driver.terminate_tree(&handle.id).await;
+            return Err("launch cancelled".into());
         }
 
         let origin = match manifest.kind {
@@ -767,58 +839,81 @@ impl ManagedAppSupervisor {
             }
         }
 
-        if self.is_shutting_down() {
-            self.gateway.remove_route(app_id);
-            if let Some(stop_tok) = runner_stop {
-                stop_tok.cancel();
+        // Re-check shutdown/cancel/delete WHILE holding `self.apps.lock()` so a
+        // racing `shutdown_all()` or `stop_app()`/`delete_app()` can never miss this entry.
+        let insert_res = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cancel.is_cancelled() || self.is_shutting_down() || self.is_deleting(app_id) {
+                Err((runner_stop, runner_task))
+            } else {
+                let backend_watch_stop = CancellationToken::new();
+                let backend_watch_task = self.spawn_backend_watcher(
+                    app_id.to_string(),
+                    generation,
+                    Arc::clone(&driver),
+                    handle.id.clone(),
+                    backend_watch_stop.clone(),
+                );
+                let entry = ManagedAppEntry {
+                    app_id: app_id.to_string(),
+                    kind: manifest.kind,
+                    handle_id: handle.id.clone(),
+                    root_pid: handle.root_pid,
+                    origin: origin.clone(),
+                    runner_pid,
+                    runner_stop,
+                    runner_task,
+                    generation,
+                    backend_watch_stop,
+                    backend_watch_task: Some(backend_watch_task),
+                };
+                Ok(apps.insert(app_id.to_string(), entry))
             }
-            if let Some(task) = runner_task {
-                let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
-            }
-            let _ = driver.terminate_tree(&handle.id).await;
-            return Err("daemon is shutting down".into());
-        }
-
-        let backend_watch_stop = CancellationToken::new();
-        let backend_watch_task = self.spawn_backend_watcher(
-            app_id.to_string(),
-            generation,
-            Arc::clone(&driver),
-            handle.id.clone(),
-            backend_watch_stop.clone(),
-        );
-        let entry = ManagedAppEntry {
-            app_id: app_id.to_string(),
-            kind: manifest.kind,
-            handle_id: handle.id,
-            root_pid: handle.root_pid,
-            origin: origin.clone(),
-            runner_pid,
-            runner_stop,
-            runner_task,
-            generation,
-            backend_watch_stop,
-            backend_watch_task: Some(backend_watch_task),
         };
-        let previous = self
-            .apps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(app_id.to_string(), entry);
-        if let Some(prev) = previous {
-            cleanup_entry(driver.as_ref(), prev).await;
-        }
 
-        Ok(LaunchOutcome {
-            app_id: app_id.to_string(),
-            kind: manifest.kind,
-            origin,
-            runner_pid,
-            root_pid: handle.root_pid,
-        })
+        match insert_res {
+            Ok(previous) => {
+                if let Some(prev) = previous {
+                    cleanup_entry(driver.as_ref(), prev).await;
+                }
+                Ok(LaunchOutcome {
+                    app_id: app_id.to_string(),
+                    kind: manifest.kind,
+                    origin,
+                    runner_pid,
+                    root_pid: handle.root_pid,
+                })
+            }
+            Err((stop_tok, task)) => {
+                self.gateway.remove_route(app_id);
+                if let Some(stop_tok) = stop_tok {
+                    stop_tok.cancel();
+                }
+                if let Some(task) = task {
+                    let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+                }
+                let _ = driver.terminate_tree(&handle.id).await;
+                Err(if self.is_shutting_down() {
+                    "daemon is shutting down".into()
+                } else {
+                    "launch cancelled".into()
+                })
+            }
+        }
     }
 
     pub async fn stop_app(&self, app_id: &str) -> Result<(), String> {
+        // Cancel any in-flight readiness wait first so acquiring `launch_lock` is immediate.
+        self.cancel_in_flight_launch(app_id);
+        let launch_lock = self.app_launch_lock(app_id);
+        let _guard = launch_lock.lock().await;
+        self.stop_app_locked(app_id).await
+    }
+
+    pub async fn stop_app_locked(&self, app_id: &str) -> Result<(), String> {
         let entry = self
             .apps
             .lock()
@@ -869,7 +964,7 @@ impl ManagedAppSupervisor {
         }
     }
 
-    fn app_launch_lock(&self, app_id: &str) -> Arc<AsyncMutex<()>> {
+    pub fn app_launch_lock(&self, app_id: &str) -> Arc<AsyncMutex<()>> {
         let mut locks = self
             .launch_locks
             .lock()
@@ -879,6 +974,21 @@ impl ManagedAppSupervisor {
                 .entry(app_id.to_string())
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
+    }
+
+    fn register_in_flight_cancel(
+        &self,
+        app_id: &str,
+        token: CancellationToken,
+    ) -> InFlightCancelGuard<'_> {
+        self.in_flight_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(app_id.to_string(), token);
+        InFlightCancelGuard {
+            supervisor: self,
+            app_id: app_id.to_string(),
+        }
     }
 
     fn spawn_runner_window(
@@ -1080,16 +1190,105 @@ fn default_byok_base_url(provider: AiProviderKind) -> &'static str {
     }
 }
 
+pub struct DeleteAppGuard<'a> {
+    supervisor: &'a ManagedAppSupervisor,
+    app_id: String,
+}
+
+impl Drop for DeleteAppGuard<'_> {
+    fn drop(&mut self) {
+        self.supervisor
+            .deleting_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.app_id);
+    }
+}
+
+struct InFlightCancelGuard<'a> {
+    supervisor: &'a ManagedAppSupervisor,
+    app_id: String,
+}
+
+impl Drop for InFlightCancelGuard<'_> {
+    fn drop(&mut self) {
+        self.supervisor
+            .in_flight_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.app_id);
+    }
+}
+
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` only when `target` lies inside `sandbox_dir`, no existing
+/// component between `sandbox_dir` and `target` (inclusive) is a symlink or
+/// NTFS reparse point, and `target` canonicalizes inside `sandbox_dir` as a
+/// regular file.
+pub(crate) fn is_safe_file_within(sandbox_dir: &Path, target: &Path) -> bool {
+    let Ok(sb_meta) = fs::symlink_metadata(sandbox_dir) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&sb_meta) || !sb_meta.is_dir() {
+        return false;
+    }
+    let Ok(rel) = target.strip_prefix(sandbox_dir) else {
+        return false;
+    };
+    let mut cur = sandbox_dir.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                cur.push(seg);
+                let Ok(meta) = fs::symlink_metadata(&cur) else {
+                    return false;
+                };
+                if is_reparse_or_symlink(&meta) {
+                    return false;
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    let Ok(target_meta) = fs::symlink_metadata(target) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&target_meta) || !target_meta.is_file() {
+        return false;
+    }
+    let (Ok(canon_sb), Ok(canon_target)) =
+        (fs::canonicalize(sandbox_dir), fs::canonicalize(target))
+    else {
+        return false;
+    };
+    canon_target.starts_with(&canon_sb)
+}
+
 pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<KilnManifest, String> {
     let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
     let workspace_manifest = sandbox_dir.join("workspace").join("kiln.manifest.json");
 
-    let (path, from_workspace) = if sandbox_manifest.is_file() {
+    let (path, from_workspace) = if is_safe_file_within(sandbox_dir, &sandbox_manifest) {
         (sandbox_manifest.clone(), false)
-    } else if workspace_manifest.is_file() {
+    } else if is_safe_file_within(sandbox_dir, &workspace_manifest) {
         (workspace_manifest, true)
     } else {
-        return Err(format!("no kiln.manifest.json found for app '{app_id}'"));
+        return Err(format!("no safe kiln.manifest.json found for app '{app_id}'"));
     };
 
     let mut manifest = KilnManifest::load(&path)
@@ -1099,6 +1298,11 @@ pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<K
         manifest.id = app_id.to_string();
     }
     if from_workspace || id_changed {
+        if let Ok(meta) = fs::symlink_metadata(&sandbox_manifest) {
+            if is_reparse_or_symlink(&meta) {
+                return Err("sandbox kiln.manifest.json must not be a symlink or reparse point".into());
+            }
+        }
         manifest
             .save(&sandbox_manifest)
             .map_err(|e| format!("failed to normalize manifest: {e}"))?;
@@ -1183,7 +1387,43 @@ async fn wait_for_http_ready_with_exit_check(
     }
 }
 
-fn read_log_lines_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usize) -> Vec<String> {
+/// Defense-in-depth pattern scrubber replacing any `kiln-tok-[A-Za-z0-9_-]+`
+/// ephemeral BYOK token even after revocation or daemon restart.
+pub(crate) fn redact_byok_token_patterns(input: &str) -> String {
+    const PREFIX: &str = "kiln-tok-";
+    if !input.contains(PREFIX) {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find(PREFIX) {
+        out.push_str(&rest[..idx]);
+        let after_prefix = &rest[idx + PREFIX.len()..];
+        let token_tail_len = after_prefix
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count();
+        if token_tail_len > 0 {
+            out.push_str(REDACTED_PLACEHOLDER);
+            rest = &after_prefix[token_tail_len..];
+        } else {
+            out.push_str(PREFIX);
+            rest = after_prefix;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn read_log_lines_redacted(
+    sandbox_dir: &Path,
+    path: &Path,
+    redactor: &SecretRedactor,
+    max_lines: usize,
+) -> Vec<String> {
+    if !is_safe_file_within(sandbox_dir, path) {
+        return Vec::new();
+    }
     let Ok(mut file) = File::open(path) else {
         return Vec::new();
     };
@@ -1213,8 +1453,39 @@ fn read_log_lines_redacted(path: &Path, redactor: &SecretRedactor, max_lines: us
     };
     let raw = String::from_utf8_lossy(slice);
     // Redact before line truncation so secrets spanning bounds never leak.
-    let redacted = redactor.redact(&raw);
+    let redacted = redact_byok_token_patterns(&redactor.redact(&raw));
     let lines: Vec<String> = redacted.lines().map(str::to_string).collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_byok_token_patterns_scrubs_ephemeral_tokens() {
+        let input = "auth=Bearer kiln-tok-abcdef0123456789 next=kiln-tok-a_b-c literal=kiln-tok-";
+        assert_eq!(
+            redact_byok_token_patterns(input),
+            "auth=Bearer [REDACTED_SECRET] next=[REDACTED_SECRET] literal=kiln-tok-"
+        );
+        assert_eq!(redact_byok_token_patterns("clean log line"), "clean log line");
+    }
+
+    #[test]
+    fn is_safe_file_within_accepts_regular_sandbox_file_and_rejects_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sb = tmp.path().join("sandbox");
+        let outside = tmp.path().join("outside.txt");
+        fs::create_dir_all(sb.join(".kiln").join("logs")).unwrap();
+        fs::write(&outside, "secret").unwrap();
+        let log = sb.join(".kiln").join("logs").join("app.log");
+        fs::write(&log, "ok").unwrap();
+
+        assert!(is_safe_file_within(&sb, &log));
+        assert!(!is_safe_file_within(&sb, &outside));
+        assert!(!is_safe_file_within(&sb, &sb.join("..").join("outside.txt")));
+        assert!(!is_safe_file_within(&sb, &sb.join("missing.log")));
+    }
 }
