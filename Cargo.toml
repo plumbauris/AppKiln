@@ -6,8 +6,10 @@ members = [
     "crates/kiln-gateway",
     "crates/kiln-sandbox",
     "crates/kiln-snapshot",
+    "crates/kiln-window",
     "apps/appkilnd",
     "apps/appkiln-launcher",
+    "apps/appkiln-runner",
 ]
 
 [workspace.package]

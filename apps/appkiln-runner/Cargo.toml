@@ -1,0 +1,16 @@
+[package]
+name = "appkiln-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ico = "0.6"
+kiln-window = { path = "../../crates/kiln-window" }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58.2", default-features = false }
+
+[dev-dependencies]
+kiln-gateway = { path = "../../crates/kiln-gateway" }
+tempfile.workspace = true
+tokio.workspace = true
