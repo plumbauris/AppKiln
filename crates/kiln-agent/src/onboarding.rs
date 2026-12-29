@@ -1388,10 +1388,9 @@ fn resolve_trusted_runtime_stem(
         return None;
     }
     let canon_cmd = fs::canonicalize(cmd_path).ok()?;
-    if let Ok(canon_sandbox) = fs::canonicalize(sandbox_dir) {
-        if canon_cmd.starts_with(&canon_sandbox) {
-            return None;
-        }
+    let canon_sandbox = fs::canonicalize(sandbox_dir).ok()?;
+    if canon_cmd.starts_with(&canon_sandbox) {
+        return None;
     }
     if let Ok(canon_runtimes) = fs::canonicalize(root.runtimes_dir()) {
         if canon_cmd.starts_with(&canon_runtimes) {
@@ -1422,118 +1421,80 @@ fn is_safe_manifest_start_command(
     start_cwd_rel: &str,
     args: &[String],
 ) -> bool {
-    match stem {
-        "python" | "python3" => is_safe_python_start(policy, start_cwd_rel, args),
-        "node" | "nodejs" => is_safe_node_start(policy, start_cwd_rel, args),
-        "pnpm" | "npm" => is_safe_pkg_start(args),
-        _ => false,
-    }
+    matches!(stem, "python" | "python3")
+        && is_safe_static_http_server(policy, start_cwd_rel, args)
 }
 
-fn is_safe_python_start(policy: &ToolPolicyGate, start_cwd_rel: &str, args: &[String]) -> bool {
-    if args.is_empty() {
+/// Only permits Python's static-only `-m http.server` with optional port/`{{PORT}}`,
+/// optional `--bind`/`-b` restricted to `127.0.0.1` or `localhost`, and optional
+/// `--directory`/`-d` verified inside `workspace_dir` via `ToolPolicyGate::check_read_path`.
+fn is_safe_static_http_server(
+    policy: &ToolPolicyGate,
+    start_cwd_rel: &str,
+    args: &[String],
+) -> bool {
+    if args.len() < 2 || args[0] != "-m" || !args[1].eq_ignore_ascii_case("http.server") {
         return false;
     }
-    let mut idx = 0usize;
+
+    let mut seen_port = false;
+    let mut idx = 2usize;
     while idx < args.len() {
-        let a = args[idx].as_str();
-        if matches!(a, "-u" | "-B" | "-O" | "-S" | "-E" | "-s") {
+        let arg = args[idx].as_str();
+        if matches!(arg, "--bind" | "-b") {
+            let Some(host) = args.get(idx + 1).map(String::as_str) else {
+                return false;
+            };
+            if !is_loopback_bind_host(host) {
+                return false;
+            }
+            idx += 2;
+        } else if let Some(host) = arg.strip_prefix("--bind=") {
+            if !is_loopback_bind_host(host) {
+                return false;
+            }
             idx += 1;
-            continue;
-        }
-        break;
-    }
-    let Some(first) = args.get(idx).map(String::as_str) else {
-        return false;
-    };
-    if first == "-m" {
-        let Some(module) = args.get(idx + 1).map(|s| s.to_ascii_lowercase()) else {
-            return false;
-        };
-        return matches!(
-            module.as_str(),
-            "http.server"
-                | "uvicorn"
-                | "streamlit"
-                | "gradio"
-                | "flask"
-                | "fastapi"
-                | "nicegui"
-                | "dash"
-                | "panel"
-                | "bokeh"
-                | "reflex"
-        );
-    }
-    if first.starts_with('-') {
-        return false;
-    }
-    let lower = first.to_ascii_lowercase();
-    if !(lower.ends_with(".py") || lower.ends_with(".pyw")) {
-        return false;
-    }
-    let rel = join_workspace_rel(start_cwd_rel, first);
-    policy
-        .check_read_path(&rel)
-        .is_ok_and(|abs| is_safe_regular_file(&abs))
-}
-
-fn is_safe_node_start(policy: &ToolPolicyGate, start_cwd_rel: &str, args: &[String]) -> bool {
-    let Some(first) = args.first().map(String::as_str) else {
-        return false;
-    };
-    if first.starts_with('-') {
-        return false;
-    }
-    let lower = first.to_ascii_lowercase();
-    if !(lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs")) {
-        return false;
-    }
-    let rel = join_workspace_rel(start_cwd_rel, first);
-    policy
-        .check_read_path(&rel)
-        .is_ok_and(|abs| is_safe_regular_file(&abs))
-}
-
-fn is_safe_pkg_start(args: &[String]) -> bool {
-    for arg in args {
-        let lower = arg.to_ascii_lowercase();
-        if lower == "--script-shell"
-            || lower.starts_with("--script-shell=")
-            || lower.starts_with("--config.")
-            || lower == "--dir"
-            || lower.starts_with("--dir=")
-            || lower == "--prefix"
-            || lower.starts_with("--prefix=")
-            || lower == "--global"
-            || lower.starts_with("--global=")
-            || lower == "--call"
-            || lower.starts_with("--call=")
-            || lower == "--package"
-            || lower.starts_with("--package=")
-            || lower == "--location"
-            || lower.starts_with("--location=")
-            || arg == "-C"
-            || (arg.starts_with("-C") && arg.len() > 2)
-            || arg == "-g"
-            || arg == "-c"
-            || (arg.starts_with("-c") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
-            || arg == "-p"
-            || (arg.starts_with("-p") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
-        {
+        } else if matches!(arg, "--directory" | "-d") {
+            let Some(dir) = args.get(idx + 1).map(String::as_str) else {
+                return false;
+            };
+            if !is_safe_workspace_dir(policy, start_cwd_rel, dir) {
+                return false;
+            }
+            idx += 2;
+        } else if let Some(dir) = arg.strip_prefix("--directory=") {
+            if !is_safe_workspace_dir(policy, start_cwd_rel, dir) {
+                return false;
+            }
+            idx += 1;
+        } else if !seen_port && is_valid_http_server_port_arg(arg) {
+            seen_port = true;
+            idx += 1;
+        } else {
             return false;
         }
-        if lower == "--" {
-            break;
-        }
     }
-    let first = args.first().map(|s| s.to_ascii_lowercase());
-    let second = args.get(1).map(|s| s.to_ascii_lowercase());
-    matches!(
-        (first.as_deref(), second.as_deref()),
-        (Some("dev" | "start" | "preview" | "serve"), _)
-            | (Some("run"), Some("dev" | "start" | "preview" | "serve"))
-    )
+    true
+}
+
+fn is_loopback_bind_host(host: &str) -> bool {
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
+fn is_valid_http_server_port_arg(arg: &str) -> bool {
+    if arg == "{{PORT}}" {
+        return true;
+    }
+    !arg.is_empty()
+        && arg.bytes().all(|b| b.is_ascii_digit())
+        && arg.parse::<u16>().is_ok_and(|p| p >= 1)
+}
+
+fn is_safe_workspace_dir(policy: &ToolPolicyGate, start_cwd_rel: &str, dir: &str) -> bool {
+    let rel = join_workspace_rel(start_cwd_rel, dir);
+    policy
+        .check_read_path(&rel)
+        .is_ok_and(|abs| abs.is_dir())
 }
 
 fn join_workspace_rel(cwd_rel: &str, entry: &str) -> String {

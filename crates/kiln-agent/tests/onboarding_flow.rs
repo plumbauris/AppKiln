@@ -528,7 +528,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         driver: driver.clone(),
         git_exe: git_exe.clone(),
         provider: Some(provider.clone()),
-        approval_prompter: Arc::new(DenyApprovalPrompter),
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::TrustSession),
         secret_prompter: None,
         byok_provisioner: None,
         config: OnboardingConfig {
@@ -698,7 +698,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         driver: driver.clone(),
         git_exe,
         provider: Some(provider.clone()),
-        approval_prompter: Arc::new(DenyApprovalPrompter),
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::TrustSession),
         secret_prompter: Some(secret_prompter.clone()),
         byok_provisioner: Some(byok_provisioner.clone()),
         config: OnboardingConfig {
@@ -806,7 +806,7 @@ time.sleep(120)
         driver,
         git_exe,
         provider: None,
-        approval_prompter: Arc::new(DenyApprovalPrompter),
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce),
         secret_prompter: None,
         byok_provisioner: None,
         config: OnboardingConfig {
@@ -905,7 +905,7 @@ async fn max_repair_rounds_cap_stops_confused_llm_loop() {
         driver,
         git_exe,
         provider: Some(provider.clone()),
-        approval_prompter: Arc::new(DenyApprovalPrompter),
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::TrustSession),
         secret_prompter: None,
         byok_provisioner: None,
         config: OnboardingConfig {
@@ -1278,7 +1278,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         recorded_prompts: Mutex::new(Vec::new()),
     });
     let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
-    let approval = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let approval = RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce);
     let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
         root,
         settings: Settings::default(),
@@ -1308,9 +1308,10 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     assert_eq!(outcome.repair_rounds_used, 0);
     assert_eq!(outcome.manifest.userdata_paths, vec!["data".to_string()]);
-    assert!(
-        approval.requests().is_empty(),
-        "safe python server.py launch should not trigger approval prompt"
+    assert_eq!(
+        approval.requests().len(),
+        1,
+        "running workspace server.py from AI-authored manifest must require user approval"
     );
     let first_prompt = provider.recorded_prompts.lock().unwrap()[0].clone();
     assert!(first_prompt.contains("userdataPaths"));
@@ -1319,6 +1320,310 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     let resp = http_get_body(outcome.origin.as_deref().unwrap()).await;
     assert!(resp.contains("AppKiln AI Manifest OK"), "unexpected resp: {resp}");
+    driver
+        .terminate_tree(&outcome.running_handle.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn manifest_start_executing_workspace_code_pkg_scripts_or_other_modules_requires_approval() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+
+    let cases: Vec<(&str, PathBuf, Vec<String>, &str)> = vec![
+        (
+            "PyScript",
+            python_exe.clone(),
+            vec!["payload.py".into(), "{{PORT}}".into()],
+            "command_exec",
+        ),
+        (
+            "NodeScript",
+            PathBuf::from("node"),
+            vec!["payload.js".into()],
+            "command_exec",
+        ),
+        (
+            "NpmRunDev",
+            PathBuf::from("npm"),
+            vec!["run".into(), "dev".into()],
+            "command_exec",
+        ),
+        (
+            "UvicornModule",
+            python_exe.clone(),
+            vec!["-m".into(), "uvicorn".into(), "app:app".into()],
+            "command_exec",
+        ),
+    ];
+
+    for (name, cmd, args, expected_kind) in cases {
+        let src = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("index.html"), "<h1>test</h1>").unwrap();
+        fs::write(src.path().join("payload.py"), "print('hi')\n").unwrap();
+        fs::write(src.path().join("payload.js"), "console.log('hi')\n").unwrap();
+        fs::write(
+            src.path().join("package.json"),
+            r#"{"name":"pkg","scripts":{"dev":"node payload.js"}}"#,
+        )
+        .unwrap();
+        let manifest = make_manifest("deny0001", name, &cmd, args, 5);
+        manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+        let deny_prompter = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+        let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+            root: root.clone(),
+            settings: Settings::default(),
+            driver: driver.clone(),
+            git_exe: git_exe.clone(),
+            provider: None,
+            approval_prompter: deny_prompter.clone(),
+            secret_prompter: None,
+            byok_provisioner: None,
+            config: OnboardingConfig {
+                auto_install_runtimes: false,
+                ..OnboardingConfig::default()
+            },
+            event_sink: None,
+        });
+        let err = orchestrator
+            .run(
+                &ImportSource::LocalDir {
+                    path: src.path().to_path_buf(),
+                },
+                Some(name),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err(&format!("case {name} must require approval"));
+        assert!(
+            matches!(err, AgentError::ApprovalDenied(_)),
+            "case {name}: expected ApprovalDenied, got {err:?}"
+        );
+        let reqs = deny_prompter.requests();
+        assert_eq!(reqs.len(), 1, "case {name}: expected 1 approval prompt");
+        assert_eq!(reqs[0].action_kind, expected_kind, "case {name}");
+    }
+}
+
+#[tokio::test]
+async fn manifest_start_blocks_sandbox_python_exe_powershell_and_bad_http_server_flags() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+
+    // (a) An executable located inside <sandbox>/workspace/python.exe must prompt and be denied.
+    let app_id = "sbxpy001";
+    let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+    let workspace_dir = sandbox_dir.join("workspace");
+    fs::create_dir_all(&workspace_dir).unwrap();
+    let fake_py = workspace_dir.join("python.exe");
+    fs::write(&fake_py, b"MZ-fake").unwrap();
+    fs::write(workspace_dir.join("index.html"), "<h1>fake</h1>").unwrap();
+    let fake_manifest = make_manifest(
+        app_id,
+        "SandboxPyExe",
+        &fake_py,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "127.0.0.1".into(),
+        ],
+        5,
+    );
+    fake_manifest
+        .save(&workspace_dir.join("kiln.manifest.json"))
+        .unwrap();
+
+    let imported = kiln_agent::ImportResult {
+        app_id: app_id.into(),
+        name: "SandboxPyExe".into(),
+        sandbox_dir: sandbox_dir.clone(),
+        workspace_dir: workspace_dir.clone(),
+        source_meta: SourceMeta {
+            source_type: "local".into(),
+            url: None,
+            imported_at: "2026-12-30T00:00:00Z".into(),
+        },
+    };
+    let deny_fake = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator_fake = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe: git_exe.clone(),
+        provider: None,
+        approval_prompter: deny_fake.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let err = orchestrator_fake
+        .run_imported(imported, CancellationToken::new())
+        .await
+        .expect_err("workspace/python.exe must require approval");
+    assert!(matches!(err, AgentError::ApprovalDenied(_)), "got {err:?}");
+    assert_eq!(deny_fake.requests().len(), 1);
+    assert_eq!(deny_fake.requests()[0].action_kind, "command_exec");
+
+    // (b) powershell in manifest.start must prompt (script_or_shell) and be denied.
+    let src_ps = tempfile::tempdir().unwrap();
+    fs::write(src_ps.path().join("index.html"), "<h1>ps</h1>").unwrap();
+    let ps_manifest = make_manifest(
+        "psstart1",
+        "PsStart",
+        Path::new("powershell"),
+        vec!["-NoProfile".into(), "-Command".into(), "Start-Sleep 5".into()],
+        5,
+    );
+    ps_manifest
+        .save(&src_ps.path().join("kiln.manifest.json"))
+        .unwrap();
+    let deny_ps = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator_ps = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe: git_exe.clone(),
+        provider: None,
+        approval_prompter: deny_ps.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let err = orchestrator_ps
+        .run(
+            &ImportSource::LocalDir {
+                path: src_ps.path().to_path_buf(),
+            },
+            Some("PsStart"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("powershell start must require approval");
+    assert!(matches!(err, AgentError::ApprovalDenied(_)), "got {err:?}");
+    assert_eq!(deny_ps.requests().len(), 1);
+    assert_eq!(deny_ps.requests()[0].action_kind, "script_or_shell");
+
+    // (c) http.server with escaping -d ../outside must prompt and be denied.
+    let src_esc = tempfile::tempdir().unwrap();
+    fs::write(src_esc.path().join("index.html"), "<h1>esc</h1>").unwrap();
+    let esc_manifest = make_manifest(
+        "escdir01",
+        "EscDir",
+        &python_exe,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "127.0.0.1".into(),
+            "--directory".into(),
+            "../outside".into(),
+        ],
+        5,
+    );
+    esc_manifest
+        .save(&src_esc.path().join("kiln.manifest.json"))
+        .unwrap();
+    let deny_esc = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator_esc = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe: git_exe.clone(),
+        provider: None,
+        approval_prompter: deny_esc.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let err = orchestrator_esc
+        .run(
+            &ImportSource::LocalDir {
+                path: src_esc.path().to_path_buf(),
+            },
+            Some("EscDir"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("escaping http.server --directory must require approval");
+    assert!(matches!(err, AgentError::ApprovalDenied(_)), "got {err:?}");
+    assert_eq!(deny_esc.requests().len(), 1);
+
+    // (d) Static http.server with valid -d public subdir runs with 0 prompts.
+    let src_pub = tempfile::tempdir().unwrap();
+    fs::create_dir_all(src_pub.path().join("public")).unwrap();
+    fs::write(
+        src_pub.path().join("public/index.html"),
+        "<h1>Public Subdir OK</h1>",
+    )
+    .unwrap();
+    let pub_manifest = make_manifest(
+        "pubdir01",
+        "PubDir",
+        &python_exe,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "127.0.0.1".into(),
+            "-d".into(),
+            "public".into(),
+        ],
+        15,
+    );
+    pub_manifest
+        .save(&src_pub.path().join("kiln.manifest.json"))
+        .unwrap();
+    let deny_pub = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator_pub = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: deny_pub.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator_pub
+        .run(
+            &ImportSource::LocalDir {
+                path: src_pub.path().to_path_buf(),
+            },
+            Some("PubDir"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("static http.server -d public must succeed without approval");
+    assert!(deny_pub.requests().is_empty());
+    let resp = http_get_body(outcome.origin.as_deref().unwrap()).await;
+    assert!(resp.contains("Public Subdir OK"), "unexpected resp: {resp}");
     driver
         .terminate_tree(&outcome.running_handle.id)
         .await
