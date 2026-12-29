@@ -302,7 +302,12 @@ fn command_classifier_enforces_three_tier_policy() {
         ("python", args(&["-m", "py_compile", "app.py"])),
         ("node", args(&["--version"])),
         ("git", args(&["status"])),
-        ("git", args(&["diff", "HEAD~1..HEAD"])),
+        ("git", args(&["diff", "--stat", "HEAD~1..HEAD"])),
+        ("git", args(&["diff", "--name-only"])),
+        ("git", args(&["diff", "--name-status"])),
+        ("git", args(&["log", "--oneline"])),
+        ("git", args(&["rev-parse", "HEAD"])),
+        ("git", args(&["branch", "--show-current"])),
     ] {
         assert_eq!(
             gate.classify_command(cmd, &a),
@@ -930,6 +935,84 @@ fn command_classifier_blocks_git_secret_reads_red_bypasses_escapes_and_unsafe_pk
         gate.classify_command("npx", &args(&["--no-install", "tsc", "--noEmit"])),
         PolicyDecision::Allow
     );
+
+    // Round 2 regression tests:
+    // 1. Non-ASCII short flag must not panic on UTF-8 slicing.
+    let _ = gate.classify_command("node", &args(&["--version", "-中"]));
+    let _ = gate.classify_command("node", &args(&["--version", "-é"]));
+
+    // 2. Valid workspace-internal Windows backslash path stays Green (not split on drive colon).
+    let valid_ws_file = workspace_dir.join("index.js");
+    fs::write(&valid_ws_file, "console.log(1);\n").unwrap();
+    assert_eq!(
+        gate.classify_command("node", &args(&["--check", &valid_ws_file.to_string_lossy()])),
+        PolicyDecision::Allow
+    );
+
+    // 3. Multi-colon escape args (both backslash and forward slash) caught as Yellow.
+    for (cmd, a) in [
+        ("type", args(&[r"--flag:foo:C:\outside"])),
+        ("type", args(&["--flag:foo:D:/outside"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(_) | PolicyDecision::Deny { .. } => {}
+            PolicyDecision::Allow => panic!("expected non-Green for {cmd} {a:?}"),
+        }
+    }
+
+    // 4. Residual Green-tier git content dump & glob secret reads are NOT Green.
+    for (cmd, a) in [
+        ("git", args(&["diff", "HEAD~1..HEAD"])),
+        ("git", args(&["diff", "--", ".env*"])),
+        ("git", args(&["log", "-p", "--", ".en?"])),
+        ("git", args(&["show", "HEAD"])),
+        ("git", args(&["log", "-p"])),
+        ("git", args(&["ls-files", "--exclude-from=.env"])),
+    ] {
+        assert_ne!(
+            gate.classify_command(cmd, &a),
+            PolicyDecision::Allow,
+            "expected non-Green for {cmd} {a:?}"
+        );
+    }
+
+    // 5. Wrapped `net` admin subcommands, slash-joined Red commands, and extra sensitive paths.
+    for (cmd, a) in [
+        ("cmd", args(&["/c", "net user evil pass /add"])),
+        (
+            "powershell",
+            args(&["-Command", "net localgroup administrators evil /add"]),
+        ),
+        ("cmd", args(&["/c", "schtasks/create /tn evil"])),
+        ("cmd", args(&["/c", "runas/user:admin cmd"])),
+        ("cmd", args(&["/c", "netsh/advfirewall set allprofiles state off"])),
+        ("type", args(&[r"${HOME}\.ssh\id_rsa"])),
+        ("type", args(&[r"$env:HOME\.ssh\id_rsa"])),
+        ("type", args(&[r"${env:HOME}\.ssh\id_rsa"])),
+        ("type", args(&[r"c:windows\win.ini"])),
+        ("type", args(&[r"'C:\windows'"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::Deny { reason } => assert!(!reason.is_empty()),
+            other => panic!("expected Red for {cmd} {a:?}, got {other:?}"),
+        }
+    }
+
+    // 6. npx / npm Green flag bypasses must be Yellow.
+    for (cmd, a) in [
+        ("npx", args(&["--no-install", "--call=calc", "tsc"])),
+        ("npx", args(&["--no-install", "--yes=true", "tsc"])),
+        ("npx", args(&["--no-install", "--package=evil", "tsc"])),
+        ("npx", args(&["--no-install", "-c", "calc", "tsc"])),
+        ("npx", args(&["--no-install", "-p", "evil", "tsc"])),
+        ("npm", args(&["install", "--location=global", "evil"])),
+        ("npm", args(&["install", "--location", "global", "evil"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(_) => {}
+            other => panic!("expected Yellow for {cmd} {a:?}, got {other:?}"),
+        }
+    }
 
     let _ = fs::remove_dir(&junction);
 }

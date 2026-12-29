@@ -642,14 +642,82 @@ fn is_red_binary(stem: &str) -> bool {
 }
 
 fn git_arg_references_secret(arg: &str) -> bool {
-    for part in arg.split(':') {
+    for part in arg.split([':', '=']) {
         for seg in part.split(['/', '\\']) {
-            if !seg.is_empty() && is_blocked_secret_filename(seg) {
+            if seg.is_empty() {
+                continue;
+            }
+            if is_blocked_secret_filename(seg) {
                 return true;
+            }
+            let norm = normalize_win_segment(seg);
+            if norm.ends_with(".dpapi") {
+                return true;
+            }
+            if norm.contains('*') || norm.contains('?') {
+                if [
+                    ".env",
+                    ".env.local",
+                    ".env.production",
+                    ".env.development",
+                    ".env.secret",
+                    "secrets.dpapi",
+                    "app.dpapi",
+                ]
+                .iter()
+                .any(|sample| wildcard_match_simple(&norm, sample))
+                {
+                    return true;
+                }
             }
         }
     }
     false
+}
+
+fn wildcard_match_simple(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn is_net_admin_subcommand(sub: &str) -> bool {
+    matches!(
+        sub,
+        "user"
+            | "localgroup"
+            | "group"
+            | "accounts"
+            | "share"
+            | "stop"
+            | "start"
+            | "pause"
+            | "continue"
+            | "config"
+    )
 }
 
 fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -> Option<String> {
@@ -658,18 +726,15 @@ fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -
         return Some(format!("forbidden system or privilege command '{exe_stem}'"));
     }
     if exe_stem == "net" {
-        if let Some(sub) = args.first().map(|s| s.to_ascii_lowercase()) {
-            if matches!(
-                sub.as_str(),
-                "user" | "localgroup" | "share" | "stop" | "start" | "accounts" | "config"
-            ) {
+        if let Some(sub) = args.first().map(|s| normalize_win_segment(s)) {
+            if is_net_admin_subcommand(&sub) {
                 return Some(format!("system administration command 'net {sub}' is forbidden"));
             }
         }
     }
 
-    // Prevent git commands (including rev-specs like `HEAD:.env`, `:.env`, `--no-index .env`)
-    // from reading blocked secret/.env files.
+    // Prevent git commands (including rev-specs like `HEAD:.env`, `:.env`, `--no-index .env`,
+    // and glob pathspecs like `.env*` / `.en?`) from reading blocked secret/.env files.
     if exe_stem == "git" && args.iter().any(|a| git_arg_references_secret(a)) {
         return Some("git command referencing secret or .env file is forbidden".into());
     }
@@ -704,9 +769,11 @@ fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -
         return Some("Windows registry manipulation is forbidden".into());
     }
 
-    // Scan wrapped shell command strings with word-boundary checks for Red binaries.
+    // Scan wrapped shell command strings with word-boundary checks for Red binaries,
+    // slash-joined invocations (e.g. `schtasks/create`), and `net <admin-subcommand>`.
     if is_shell_or_script(exe_stem, exe_full) {
         for raw_arg in args {
+            let mut prev_is_net = false;
             for token in raw_arg.split(|c: char| {
                 c.is_whitespace()
                     || matches!(c, '&' | '|' | ';' | '(' | ')' | '"' | '\'' | '`' | '<' | '>' | ',' | '=')
@@ -721,6 +788,31 @@ fn check_red_rules(exe_stem: &str, exe_full: &str, cmd: &str, args: &[String]) -
                         "wrapped shell invocation of forbidden command '{tok_stem}' is forbidden"
                     ));
                 }
+                if prev_is_net && is_net_admin_subcommand(tok_stem) {
+                    return Some(format!(
+                        "wrapped shell invocation of 'net {tok_stem}' is forbidden"
+                    ));
+                }
+                let mut slash_prev_net = false;
+                for part in token.split('/') {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let part_norm = normalize_win_segment(part.rsplit('\\').next().unwrap_or(part));
+                    let part_stem = strip_exe_or_com_suffix(&part_norm);
+                    if is_red_binary(part_stem) {
+                        return Some(format!(
+                            "wrapped shell invocation of forbidden command '{part_stem}' is forbidden"
+                        ));
+                    }
+                    if slash_prev_net && is_net_admin_subcommand(part_stem) {
+                        return Some(format!(
+                            "wrapped shell invocation of 'net {part_stem}' is forbidden"
+                        ));
+                    }
+                    slash_prev_net = part_stem == "net";
+                }
+                prev_is_net = tok_stem == "net";
             }
         }
     }
@@ -756,6 +848,7 @@ fn find_sensitive_host_path(raw: &str) -> Option<&'static str> {
         ("appdata\\local\\microsoft\\edge", "Edge profile data"),
         ("login data", "browser Login Data"),
         (":\\windows", "Windows system directory"),
+        (":windows\\", "Windows system directory"),
         ("\\windows\\", "Windows system directory"),
         ("\\system32", "System32 directory"),
         (":\\program files", "Program Files directory"),
@@ -783,12 +876,16 @@ fn find_sensitive_host_path(raw: &str) -> Option<&'static str> {
         ("$env:programfiles(x86)", "$env:ProgramFiles(x86)"),
         ("${env:programfiles(x86)}", "${env:ProgramFiles(x86)}"),
         ("%home%", "%HOME%"),
+        ("${home}", "${HOME}"),
+        ("$env:home", "$env:HOME"),
+        ("${env:home}", "${env:HOME}"),
     ] {
         if normalized.contains(needle) {
             return Some(label);
         }
     }
-    if normalized.ends_with("\\windows") {
+    let norm_trimmed = normalized.trim_end_matches(|c| matches!(c, '"' | '\'' | ' ' | '.'));
+    if norm_trimmed.ends_with("\\windows") || norm_trimmed.ends_with(":windows") {
         return Some("Windows system directory");
     }
 
@@ -863,6 +960,8 @@ fn has_dangerous_git_flag(args: &[String]) -> bool {
             || lower == "--ext-diff"
             || lower == "--no-index"
             || lower.starts_with("--no-index=")
+            || lower == "--exclude-from"
+            || lower.starts_with("--exclude-from=")
         {
             return true;
         }
@@ -925,6 +1024,14 @@ fn is_bulk_delete_cmd(exe_stem: &str) -> bool {
     )
 }
 
+fn has_windows_drive_prefix(val: &str) -> bool {
+    let bytes = val.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
 fn arg_escapes_workspace(arg: &str, workspace_dir: &Path) -> bool {
     let candidate = arg.trim().trim_matches(|c| c == '"' || c == '\'');
     if single_value_escapes_workspace(candidate, workspace_dir) {
@@ -938,15 +1045,30 @@ fn arg_escapes_workspace(arg: &str, workspace_dir: &Path) -> bool {
     }
     let lower = candidate.to_ascii_lowercase();
     if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        if let Some((_, val)) = candidate.split_once(':') {
-            let val_trimmed = val.trim().trim_matches(|c| c == '"' || c == '\'');
-            if single_value_escapes_workspace(val_trimmed, workspace_dir) {
+        // Never split a Windows drive-prefix path on its own `C:` colon, or valid
+        // workspace paths like `C:\ws\index.js` become `\ws\index.js` and false-positive.
+        // Still inspect every subsequent colon position so `--flag:foo:C:\outside` and
+        // `C:\ws\ok:D:\outside` are caught.
+        let start = if has_windows_drive_prefix(candidate) {
+            2
+        } else {
+            0
+        };
+        for (rel_idx, _) in candidate[start..].match_indices(':') {
+            let suffix = candidate[start + rel_idx + 1..]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'');
+            if single_value_escapes_workspace(suffix, workspace_dir) {
                 return true;
             }
         }
     }
     // Check short-flag prefixes such as `-I..\outside` or `-oC:\other`.
-    if candidate.starts_with('-') && !candidate.starts_with("--") && candidate.len() > 2 {
+    // Guard byte 1 with `is_ascii_alphabetic()` so byte index 2 is always a UTF-8 boundary.
+    if candidate.len() > 2
+        && candidate.as_bytes()[0] == b'-'
+        && candidate.as_bytes()[1].is_ascii_alphabetic()
+    {
         let rest = candidate[2..].trim().trim_matches(|c| c == '"' || c == '\'');
         if single_value_escapes_workspace(rest, workspace_dir) {
             return true;
@@ -1056,7 +1178,7 @@ fn win_abs_escapes_workspace(path: &Path, workspace_dir: &Path) -> bool {
 }
 
 fn has_unsafe_pkg_manager_flag(args: &[String]) -> bool {
-    for arg in args {
+    for (idx, arg) in args.iter().enumerate() {
         let lower = arg.to_ascii_lowercase();
         if lower == "--script-shell"
             || lower.starts_with("--script-shell=")
@@ -1075,9 +1197,23 @@ fn has_unsafe_pkg_manager_flag(args: &[String]) -> bool {
             || lower.starts_with("--global=")
             || lower == "--config.global"
             || lower.starts_with("--config.global=")
+            || lower == "--call"
+            || lower.starts_with("--call=")
+            || lower == "--package"
+            || lower.starts_with("--package=")
+            || lower == "--location=global"
+            || (lower == "--location"
+                && args
+                    .get(idx + 1)
+                    .is_some_and(|next| next.eq_ignore_ascii_case("global")))
+            || (lower.starts_with("--yes=") && !matches!(lower.as_str(), "--yes=false" | "--yes=0"))
             || arg == "-C"
             || (arg.starts_with("-C") && arg.len() > 2)
             || arg == "-g"
+            || arg == "-c"
+            || (arg.starts_with("-c") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
+            || arg == "-p"
+            || (arg.starts_with("-p") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
         {
             return true;
         }
@@ -1120,7 +1256,10 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
                 return true;
             }
             let has_no_install = args.iter().any(|a| a == "--no-install" || a == "--no");
-            let has_yes = args.iter().any(|a| a == "-y" || a == "--yes");
+            let has_yes = args.iter().any(|a| {
+                let l = a.to_ascii_lowercase();
+                l == "-y" || l == "--yes" || l.starts_with("--yes=")
+            });
             if !has_no_install || has_yes {
                 return false;
             }
@@ -1147,9 +1286,66 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
         },
         "git" => match first {
             Some("--version") => second.is_none(),
-            Some("status" | "diff" | "log" | "show" | "rev-parse" | "ls-files") => true,
+            Some("status" | "rev-parse" | "ls-files") => true,
+            Some("branch") => args[1..].iter().all(|a| {
+                matches!(
+                    a.as_str(),
+                    "--show-current" | "--list" | "-a" | "--all" | "-r" | "--remotes"
+                )
+            }),
+            Some("diff") => is_metadata_only_git_flags(&args[1..]),
+            Some("log") => is_metadata_only_git_log_flags(&args[1..]),
             _ => false,
         },
         _ => false,
     }
+}
+
+fn is_git_content_dump_flag(arg: &str) -> bool {
+    arg == "-p"
+        || arg == "--patch"
+        || arg == "-u"
+        || (arg.starts_with("-U") && arg.len() > 2)
+        || arg == "--raw"
+        || arg == "--full-index"
+        || arg == "--text"
+        || arg == "-a"
+        || arg == "--word-diff"
+        || arg.starts_with("--word-diff=")
+        || arg == "--color-words"
+        || arg.starts_with("--color-words=")
+        || arg == "--cc"
+        || arg == "-m"
+}
+
+fn is_metadata_only_git_flags(args: &[String]) -> bool {
+    let mut has_meta = false;
+    for a in args {
+        if is_git_content_dump_flag(a) {
+            return false;
+        }
+        if matches!(
+            a.as_str(),
+            "--stat" | "--name-only" | "--name-status" | "--numstat" | "--shortstat"
+        ) {
+            has_meta = true;
+        }
+    }
+    has_meta
+}
+
+fn is_metadata_only_git_log_flags(args: &[String]) -> bool {
+    let mut has_meta = false;
+    for a in args {
+        if is_git_content_dump_flag(a) {
+            return false;
+        }
+        if matches!(
+            a.as_str(),
+            "--oneline" | "--stat" | "--name-only" | "--name-status"
+        ) {
+            has_meta = true;
+        }
+    }
+    has_meta
 }
