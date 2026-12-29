@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -310,6 +310,18 @@ impl OnboardingOrchestrator {
         )
         .await?;
 
+        let redactor_cell = Arc::new(RwLock::new(redactor.clone()));
+        let forwarding_prompter = Arc::new(EventApprovalPrompter {
+            inner: self.deps.approval_prompter.clone(),
+            redactor: Arc::clone(&redactor_cell),
+            event_sink: self.deps.event_sink.clone(),
+        });
+        let policy = Arc::new(ToolPolicyGate::new(
+            imported.sandbox_dir.clone(),
+            imported.app_id.clone(),
+            forwarding_prompter,
+        ));
+
         let logs_dir = self
             .deps
             .root
@@ -329,16 +341,22 @@ impl OnboardingOrchestrator {
             };
             self.emit_phase(OnboardingPhase::ConfiguringWithAi);
             let combined = combine_secret_env(&secret_env, &byok_env);
+            // Do not lock synthetic bootstrap userdata_paths in WorkspaceToolbox::write_manifest;
+            // only entries from an imported user manifest are immutable.
+            let mut ai_ctx_manifest = bootstrap.clone();
+            ai_ctx_manifest.userdata_paths.clear();
             let sandbox_ctx = SandboxContext {
                 app_id: imported.app_id.clone(),
                 sandbox_dir: imported.sandbox_dir.clone(),
-                manifest: bootstrap.clone(),
+                manifest: ai_ctx_manifest,
                 settings: self.deps.settings.clone(),
                 extra_env: combined,
             };
+            sync_redactor_cell(&redactor_cell, redactor);
             let user_prompt = build_initial_ai_prompt(&imported, &report, &initial_reqs);
             self.run_agent_loop(
                 provider,
+                Arc::clone(&policy),
                 sandbox_ctx,
                 redactor,
                 build_system_prompt(&imported.app_id),
@@ -375,6 +393,8 @@ impl OnboardingOrchestrator {
                         &snapshot,
                         &secrets_path,
                         &app_log_path,
+                        &policy,
+                        &redactor_cell,
                         &mut secret_env,
                         &mut byok_env,
                         &mut byok_enabled,
@@ -453,7 +473,11 @@ impl OnboardingOrchestrator {
                     });
 
                     let combined = combine_secret_env(&secret_env, &byok_env);
-                    let ctx_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
+                    let ctx_manifest = current_manifest.clone().unwrap_or_else(|| {
+                        let mut m = bootstrap.clone();
+                        m.userdata_paths.clear();
+                        m
+                    });
                     let sandbox_ctx = SandboxContext {
                         app_id: imported.app_id.clone(),
                         sandbox_dir: imported.sandbox_dir.clone(),
@@ -468,8 +492,10 @@ impl OnboardingOrchestrator {
                         &scrubbed_err,
                         &scrubbed_log,
                     );
+                    sync_redactor_cell(&redactor_cell, redactor);
                     self.run_agent_loop(
                         provider,
+                        Arc::clone(&policy),
                         sandbox_ctx,
                         redactor,
                         build_system_prompt(&imported.app_id),
@@ -502,6 +528,8 @@ impl OnboardingOrchestrator {
         snapshot: &SnapshotEngine,
         secrets_path: &Path,
         app_log_path: &Path,
+        policy: &Arc<ToolPolicyGate>,
+        redactor_cell: &Arc<RwLock<SecretRedactor>>,
         secret_env: &mut HashMap<String, String>,
         byok_env: &mut HashMap<String, String>,
         byok_enabled: &mut bool,
@@ -521,14 +549,18 @@ impl OnboardingOrchestrator {
         )
         .await
         .map_err(AttemptFailure::Fatal)?;
+        sync_redactor_cell(redactor_cell, redactor);
 
-        // Security gate: validate manifest paths and reject Red-classified commands before executing.
-        let policy = ToolPolicyGate::new(
-            imported.sandbox_dir.clone(),
-            imported.app_id.clone(),
-            self.deps.approval_prompter.clone(),
-        );
-        validate_manifest_safety(&policy, manifest).map_err(AttemptFailure::Fatal)?;
+        // Security gate: validate manifest paths, hard-deny Red commands, and prompt for Yellow commands.
+        validate_manifest_safety(
+            &self.deps.root,
+            &imported.sandbox_dir,
+            policy.as_ref(),
+            manifest,
+            cancel,
+        )
+        .await
+        .map_err(AttemptFailure::Fatal)?;
 
         // Keep Shadow Git excludes synced with manifest userdata_paths.
         let snap_clone = snapshot.clone();
@@ -819,25 +851,17 @@ impl OnboardingOrchestrator {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_agent_loop(
         &self,
         provider: Arc<dyn LlmProvider>,
+        policy: Arc<ToolPolicyGate>,
         sandbox_ctx: SandboxContext,
         redactor: &SecretRedactor,
         system_prompt: String,
         initial_user_prompt: String,
         cancel: &CancellationToken,
     ) -> Result<(), AgentError> {
-        let forwarding_prompter = Arc::new(EventApprovalPrompter {
-            inner: self.deps.approval_prompter.clone(),
-            redactor: redactor.clone(),
-            event_sink: self.deps.event_sink.clone(),
-        });
-        let policy = Arc::new(ToolPolicyGate::new(
-            sandbox_ctx.sandbox_dir.clone(),
-            sandbox_ctx.app_id.clone(),
-            forwarding_prompter,
-        ));
         let toolbox = WorkspaceToolbox::new(
             policy,
             self.deps.driver.clone(),
@@ -981,24 +1005,29 @@ enum AttemptFailure {
 
 struct EventApprovalPrompter {
     inner: Arc<dyn ApprovalPrompter>,
-    redactor: SecretRedactor,
+    redactor: Arc<RwLock<SecretRedactor>>,
     event_sink: Option<OnboardingEventSink>,
 }
 
 #[async_trait]
 impl ApprovalPrompter for EventApprovalPrompter {
     async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        let redactor = self
+            .redactor
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let redacted = ApprovalRequest {
             id: req.id,
             app_id: req.app_id,
             action_kind: req.action_kind,
-            title_zh: self.redactor.redact(&req.title_zh),
-            title_en: self.redactor.redact(&req.title_en),
-            summary_zh: self.redactor.redact(&req.summary_zh),
-            summary_en: self.redactor.redact(&req.summary_en),
-            impact_zh: self.redactor.redact(&req.impact_zh),
-            impact_en: self.redactor.redact(&req.impact_en),
-            raw_command: self.redactor.redact(&req.raw_command),
+            title_zh: redactor.redact(&req.title_zh),
+            title_en: redactor.redact(&req.title_en),
+            summary_zh: redactor.redact(&req.summary_zh),
+            summary_en: redactor.redact(&req.summary_en),
+            impact_zh: redactor.redact(&req.impact_zh),
+            impact_en: redactor.redact(&req.impact_en),
+            raw_command: redactor.redact(&req.raw_command),
         };
         if let Some(ref sink) = self.event_sink {
             sink(OnboardingEvent::ApprovalRequested {
@@ -1007,6 +1036,10 @@ impl ApprovalPrompter for EventApprovalPrompter {
         }
         self.inner.request_approval(redacted).await
     }
+}
+
+fn sync_redactor_cell(cell: &Arc<RwLock<SecretRedactor>>, redactor: &SecretRedactor) {
+    *cell.write().unwrap_or_else(|p| p.into_inner()) = redactor.clone();
 }
 
 /// Polls until a visible top-level window belonging to any PID in the sandbox job
@@ -1208,6 +1241,8 @@ fn is_safe_regular_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+const DEFAULT_USERDATA_PATHS: &[&str] = &["data", "*.sqlite", "*.db"];
+
 fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
     let readiness = match kind {
         AppKind::Web => ReadinessSpec::Http {
@@ -1238,36 +1273,278 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
             height: 780,
             title: imported.name.clone(),
         },
-        userdata_paths: vec!["data".into(), "*.sqlite".into(), "*.db".into()],
+        userdata_paths: DEFAULT_USERDATA_PATHS.iter().map(|s| (*s).into()).collect(),
         source: imported.source_meta.clone(),
     }
 }
 
-fn validate_manifest_safety(
+async fn validate_manifest_safety(
+    root: &KilnRoot,
+    sandbox_dir: &Path,
     policy: &ToolPolicyGate,
     manifest: &KilnManifest,
+    cancel: &CancellationToken,
 ) -> Result<(), AgentError> {
     if let Some(cwd) = &manifest.start.cwd {
         policy.check_read_path(cwd)?;
     }
     for step in &manifest.setup {
+        ensure_not_cancelled(cancel)?;
         if let Some(cwd) = &step.cwd {
             policy.check_read_path(cwd)?;
         }
-        if let PolicyDecision::Deny { reason } = policy.classify_command(&step.cmd, &step.args) {
-            return Err(AgentError::PolicyDenied(format!(
-                "manifest setup command denied by policy: {reason}"
-            )));
+        match policy.classify_command(&step.cmd, &step.args) {
+            PolicyDecision::Allow => {}
+            PolicyDecision::Deny { reason } => {
+                return Err(AgentError::PolicyDenied(format!(
+                    "manifest setup command denied by policy: {reason}"
+                )));
+            }
+            PolicyDecision::RequireApproval(req) => {
+                let exempt_green_runtime = req.action_kind == "command_exec"
+                    && resolve_trusted_runtime_stem(root, sandbox_dir, &step.cmd).is_some_and(
+                        |stem| matches!(policy.classify_command(&stem, &step.args), PolicyDecision::Allow),
+                    );
+                if !exempt_green_runtime {
+                    request_approval_cancellable(policy, req, cancel).await?;
+                }
+            }
         }
     }
-    if let PolicyDecision::Deny { reason } =
-        policy.classify_command(&manifest.start.cmd, &manifest.start.args)
-    {
-        return Err(AgentError::PolicyDenied(format!(
-            "manifest start command denied by policy: {reason}"
-        )));
+
+    ensure_not_cancelled(cancel)?;
+    match policy.classify_command(&manifest.start.cmd, &manifest.start.args) {
+        PolicyDecision::Allow => {}
+        PolicyDecision::Deny { reason } => {
+            return Err(AgentError::PolicyDenied(format!(
+                "manifest start command denied by policy: {reason}"
+            )));
+        }
+        PolicyDecision::RequireApproval(req) => {
+            let start_cwd_rel = manifest.start.cwd.as_deref().unwrap_or(".");
+            let exempt_safe_start = req.action_kind == "command_exec"
+                && resolve_trusted_runtime_stem(root, sandbox_dir, &manifest.start.cmd).is_some_and(
+                    |stem| {
+                        is_safe_manifest_start_command(
+                            policy,
+                            &stem,
+                            start_cwd_rel,
+                            &manifest.start.args,
+                        )
+                    },
+                );
+            if !exempt_safe_start {
+                request_approval_cancellable(policy, req, cancel).await?;
+            }
+        }
     }
     Ok(())
+}
+
+async fn request_approval_cancellable(
+    policy: &ToolPolicyGate,
+    req: ApprovalRequest,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AgentError::Cancelled),
+        res = policy.request_approval(req) => res,
+    }
+}
+
+/// Returns the normalized lowercase runtime stem (`python`, `python3`, `node`,
+/// `pnpm`, `npm`, `uv`, etc.) when `cmd` is either a bare command name or a
+/// pre-resolved executable residing in AppKiln's managed `runtimes/` directory
+/// or on the host `PATH` (never inside `sandbox_dir`).
+fn resolve_trusted_runtime_stem(
+    root: &KilnRoot,
+    sandbox_dir: &Path,
+    cmd: &str,
+) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_path_sep = trimmed.contains('/') || trimmed.contains('\\');
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let base_lower = base.trim_end_matches(|c: char| c == ' ' || c == '.').to_ascii_lowercase();
+    let stem = base_lower
+        .strip_suffix(".exe")
+        .or_else(|| base_lower.strip_suffix(".com"))
+        .unwrap_or(&base_lower)
+        .to_string();
+
+    if !has_path_sep {
+        return Some(stem);
+    }
+
+    let cmd_path = Path::new(trimmed);
+    if !cmd_path.is_file() {
+        return None;
+    }
+    let meta = fs::symlink_metadata(cmd_path).ok()?;
+    if is_reparse_or_symlink(&meta) {
+        return None;
+    }
+    let canon_cmd = fs::canonicalize(cmd_path).ok()?;
+    if let Ok(canon_sandbox) = fs::canonicalize(sandbox_dir) {
+        if canon_cmd.starts_with(&canon_sandbox) {
+            return None;
+        }
+    }
+    if let Ok(canon_runtimes) = fs::canonicalize(root.runtimes_dir()) {
+        if canon_cmd.starts_with(&canon_runtimes) {
+            return Some(stem);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(base);
+            if candidate.is_file() {
+                if let Ok(canon_candidate) = fs::canonicalize(&candidate) {
+                    if canon_candidate == canon_cmd {
+                        return Some(stem);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_safe_manifest_start_command(
+    policy: &ToolPolicyGate,
+    stem: &str,
+    start_cwd_rel: &str,
+    args: &[String],
+) -> bool {
+    match stem {
+        "python" | "python3" => is_safe_python_start(policy, start_cwd_rel, args),
+        "node" | "nodejs" => is_safe_node_start(policy, start_cwd_rel, args),
+        "pnpm" | "npm" => is_safe_pkg_start(args),
+        _ => false,
+    }
+}
+
+fn is_safe_python_start(policy: &ToolPolicyGate, start_cwd_rel: &str, args: &[String]) -> bool {
+    if args.is_empty() {
+        return false;
+    }
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let a = args[idx].as_str();
+        if matches!(a, "-u" | "-B" | "-O" | "-S" | "-E" | "-s") {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(first) = args.get(idx).map(String::as_str) else {
+        return false;
+    };
+    if first == "-m" {
+        let Some(module) = args.get(idx + 1).map(|s| s.to_ascii_lowercase()) else {
+            return false;
+        };
+        return matches!(
+            module.as_str(),
+            "http.server"
+                | "uvicorn"
+                | "streamlit"
+                | "gradio"
+                | "flask"
+                | "fastapi"
+                | "nicegui"
+                | "dash"
+                | "panel"
+                | "bokeh"
+                | "reflex"
+        );
+    }
+    if first.starts_with('-') {
+        return false;
+    }
+    let lower = first.to_ascii_lowercase();
+    if !(lower.ends_with(".py") || lower.ends_with(".pyw")) {
+        return false;
+    }
+    let rel = join_workspace_rel(start_cwd_rel, first);
+    policy
+        .check_read_path(&rel)
+        .is_ok_and(|abs| is_safe_regular_file(&abs))
+}
+
+fn is_safe_node_start(policy: &ToolPolicyGate, start_cwd_rel: &str, args: &[String]) -> bool {
+    let Some(first) = args.first().map(String::as_str) else {
+        return false;
+    };
+    if first.starts_with('-') {
+        return false;
+    }
+    let lower = first.to_ascii_lowercase();
+    if !(lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs")) {
+        return false;
+    }
+    let rel = join_workspace_rel(start_cwd_rel, first);
+    policy
+        .check_read_path(&rel)
+        .is_ok_and(|abs| is_safe_regular_file(&abs))
+}
+
+fn is_safe_pkg_start(args: &[String]) -> bool {
+    for arg in args {
+        let lower = arg.to_ascii_lowercase();
+        if lower == "--script-shell"
+            || lower.starts_with("--script-shell=")
+            || lower.starts_with("--config.")
+            || lower == "--dir"
+            || lower.starts_with("--dir=")
+            || lower == "--prefix"
+            || lower.starts_with("--prefix=")
+            || lower == "--global"
+            || lower.starts_with("--global=")
+            || lower == "--call"
+            || lower.starts_with("--call=")
+            || lower == "--package"
+            || lower.starts_with("--package=")
+            || lower == "--location"
+            || lower.starts_with("--location=")
+            || arg == "-C"
+            || (arg.starts_with("-C") && arg.len() > 2)
+            || arg == "-g"
+            || arg == "-c"
+            || (arg.starts_with("-c") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
+            || arg == "-p"
+            || (arg.starts_with("-p") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
+        {
+            return false;
+        }
+        if lower == "--" {
+            break;
+        }
+    }
+    let first = args.first().map(|s| s.to_ascii_lowercase());
+    let second = args.get(1).map(|s| s.to_ascii_lowercase());
+    matches!(
+        (first.as_deref(), second.as_deref()),
+        (Some("dev" | "start" | "preview" | "serve"), _)
+            | (Some("run"), Some("dev" | "start" | "preview" | "serve"))
+    )
+}
+
+fn join_workspace_rel(cwd_rel: &str, entry: &str) -> String {
+    let cwd = cwd_rel.trim().replace('\\', "/");
+    let cwd = cwd.trim_start_matches("./").trim_end_matches('/');
+    let entry = entry.replace('\\', "/");
+    if cwd.is_empty() || cwd == "." {
+        entry
+    } else {
+        format!("{cwd}/{entry}")
+    }
 }
 
 fn manifest_uses_port_placeholder(manifest: &KilnManifest) -> bool {
@@ -1429,6 +1706,7 @@ fn build_system_prompt(app_id: &str) -> String {
         "You are AppKiln's zero-config onboarding engineer. Configure and repair the imported app inside the isolated sandbox so it launches cleanly.\n\
          Rules:\n\
          - Always call write_manifest with id \"{app_id}\".\n\
+         - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include persistent data patterns such as {DEFAULT_USERDATA_PATHS:?} as appropriate.\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
          - Never read, write, or ask for secret/.env values; reference only environment variable names in requiredSecrets.\n\
          - Make minimal, surgical edits via patch_file/write_file and do not leave background server processes running."
@@ -1444,8 +1722,9 @@ fn build_initial_ai_prompt(
     let report_json = serde_json::to_string_pretty(report).unwrap_or_default();
     format!(
         "App name: {}\nApp ID: {}\nScan report:\n{}\nConfigured secret env var names (values are hidden and injected at runtime): {:?}\n\
+         Recommended userdataPaths for persistent data: {:?}\n\
          Inspect the workspace, install/configure minimal files if needed, and save a valid kiln.manifest.json via write_manifest.",
-        imported.name, imported.app_id, report_json, secret_names
+        imported.name, imported.app_id, report_json, secret_names, DEFAULT_USERDATA_PATHS
     )
 }
 

@@ -33,6 +33,32 @@ impl ApprovalPrompter for DenyApprovalPrompter {
     }
 }
 
+struct RecordingApprovalPrompter {
+    decision: ApprovalDecision,
+    requests: Mutex<Vec<ApprovalRequest>>,
+}
+
+impl RecordingApprovalPrompter {
+    fn new(decision: ApprovalDecision) -> Arc<Self> {
+        Arc::new(Self {
+            decision,
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn requests(&self) -> Vec<ApprovalRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl ApprovalPrompter for RecordingApprovalPrompter {
+    async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        self.requests.lock().unwrap().push(req);
+        Ok(self.decision)
+    }
+}
+
 #[derive(Debug)]
 struct ScriptedLlmProvider {
     calls: AtomicUsize,
@@ -354,6 +380,7 @@ async fn fast_path_python_http_server_boots_snapshots_and_terminates_without_ai(
     manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
 
     let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let approval = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
     let (events, sink) = event_recorder();
     let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
         root: root.clone(),
@@ -361,7 +388,7 @@ async fn fast_path_python_http_server_boots_snapshots_and_terminates_without_ai(
         driver: driver.clone(),
         git_exe: git_exe.clone(),
         provider: None,
-        approval_prompter: Arc::new(DenyApprovalPrompter),
+        approval_prompter: approval.clone(),
         secret_prompter: None,
         byok_provisioner: None,
         config: OnboardingConfig {
@@ -381,6 +408,12 @@ async fn fast_path_python_http_server_boots_snapshots_and_terminates_without_ai(
         )
         .await
         .expect("fast path should succeed without AI provider");
+
+    assert!(
+        approval.requests().is_empty(),
+        "standard safe fast-path manifest must not prompt for approval: {:?}",
+        approval.requests()
+    );
 
     assert_eq!(outcome.repair_rounds_used, 0);
     let origin = outcome.origin.as_deref().expect("web app should return origin");
@@ -898,6 +931,398 @@ async fn max_repair_rounds_cap_stops_confused_llm_loop() {
         "unexpected error: {err}"
     );
     assert_eq!(provider.call_count(), 2);
+}
+
+#[tokio::test]
+async fn yellow_manifest_setup_command_prompts_and_respects_deny_and_allow() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("index.html"), "<h1>Yellow Setup OK</h1>").unwrap();
+
+    let mut manifest = make_manifest(
+        "yellow01",
+        "YellowSetupApp",
+        &python_exe,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "127.0.0.1".into(),
+        ],
+        15,
+    );
+    manifest.setup.push(ManifestCommand {
+        cmd: python_exe.to_string_lossy().into_owned(),
+        args: vec!["-c".into(), "print('inline setup')".into()],
+        cwd: Some(".".into()),
+        env: BTreeMap::new(),
+    });
+    manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+    // (a) Denied Yellow setup command must prompt and fail with ApprovalDenied without executing.
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let deny_prompter = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let (events, sink) = event_recorder();
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe: git_exe.clone(),
+        provider: None,
+        approval_prompter: deny_prompter.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: Some(sink),
+    });
+
+    let err = orchestrator
+        .run(
+            &ImportSource::LocalDir {
+                path: src.path().to_path_buf(),
+            },
+            Some("YellowSetupApp"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("denied Yellow setup command must fail");
+    assert!(
+        matches!(err, AgentError::ApprovalDenied(_)),
+        "expected ApprovalDenied, got {err:?}"
+    );
+    assert_eq!(deny_prompter.requests().len(), 1);
+    assert_eq!(deny_prompter.requests()[0].action_kind, "inline_code");
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, OnboardingEvent::ApprovalRequested { .. })),
+        "expected ApprovalRequested event to be emitted"
+    );
+
+    // (b) Approved Yellow setup command (AllowOnce) proceeds cleanly.
+    let allow_prompter = RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce);
+    let orchestrator_ok = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: allow_prompter.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator_ok
+        .run(
+            &ImportSource::LocalDir {
+                path: src.path().to_path_buf(),
+            },
+            Some("YellowSetupApp"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("approved Yellow setup command must succeed");
+    assert_eq!(allow_prompter.requests().len(), 1);
+    assert_eq!(allow_prompter.requests()[0].action_kind, "inline_code");
+    driver
+        .terminate_tree(&outcome.running_handle.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("index.html"), "<h1>Yellow Start</h1>").unwrap();
+
+    // Non-loopback bind (0.0.0.0) in manifest.start must prompt even for a trusted Python binary.
+    let manifest = make_manifest(
+        "yellow02",
+        "YellowStartBind",
+        &python_exe,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "0.0.0.0".into(),
+        ],
+        10,
+    );
+    manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let deny_prompter = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe: git_exe.clone(),
+        provider: None,
+        approval_prompter: deny_prompter.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let err = orchestrator
+        .run(
+            &ImportSource::LocalDir {
+                path: src.path().to_path_buf(),
+            },
+            Some("YellowStartBind"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("0.0.0.0 start bind must require approval");
+    assert!(matches!(err, AgentError::ApprovalDenied(_)), "got {err:?}");
+    assert_eq!(deny_prompter.requests().len(), 1);
+    assert_eq!(deny_prompter.requests()[0].action_kind, "network_bind");
+
+    // TrustSession approves a Yellow powershell setup step and allows the launch to finish.
+    let src_ps = tempfile::tempdir().unwrap();
+    fs::write(src_ps.path().join("index.html"), "<h1>Yellow PS OK</h1>").unwrap();
+    let mut ps_manifest = make_manifest(
+        "yellow03",
+        "YellowPsApp",
+        &python_exe,
+        vec![
+            "-m".into(),
+            "http.server".into(),
+            "{{PORT}}".into(),
+            "--bind".into(),
+            "127.0.0.1".into(),
+        ],
+        15,
+    );
+    ps_manifest.setup.push(ManifestCommand {
+        cmd: "powershell".into(),
+        args: vec!["-NoProfile".into(), "-Command".into(), "Write-Output ok".into()],
+        cwd: Some(".".into()),
+        env: BTreeMap::new(),
+    });
+    ps_manifest
+        .save(&src_ps.path().join("kiln.manifest.json"))
+        .unwrap();
+
+    let trust_prompter = RecordingApprovalPrompter::new(ApprovalDecision::TrustSession);
+    let orchestrator_trust = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: trust_prompter.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator_trust
+        .run(
+            &ImportSource::LocalDir {
+                path: src_ps.path().to_path_buf(),
+            },
+            Some("YellowPsApp"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("TrustSession should approve Yellow powershell setup");
+    assert_eq!(trust_prompter.requests().len(), 1);
+    assert_eq!(trust_prompter.requests()[0].action_kind, "script_or_shell");
+    driver
+        .terminate_tree(&outcome.running_handle.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ai_generated_manifest_without_existing_manifest_succeeds_even_omitting_bootstrap_userdata() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+
+    // No kiln.manifest.json exists in the imported repo; only a Python web app.
+    let server_py = r#"import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+port = int(sys.argv[1])
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"AppKiln AI Manifest OK"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, fmt, *args):
+        pass
+
+HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"#;
+    fs::write(src.path().join("server.py"), server_py).unwrap();
+    fs::write(src.path().join("requirements.txt"), "flask\n").unwrap();
+
+    // Dynamic provider captures the allocated app_id from the initial prompt, verifies the prompt
+    // documents userdataPaths, and emits write_manifest omitting "*.sqlite" and "*.db".
+    #[derive(Debug)]
+    struct ManifestAuthorProvider {
+        python_exe: PathBuf,
+        step: AtomicUsize,
+        recorded_prompts: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for ManifestAuthorProvider {
+        fn provider_kind(&self) -> AiProviderKind {
+            AiProviderKind::OpenAiCompatible
+        }
+
+        async fn stream_chat(
+            &self,
+            req: LlmRequest,
+            _sink: StreamSink,
+            _cancel: CancellationToken,
+        ) -> Result<LlmResponse, AgentError> {
+            let prompt_text = flatten_messages_text(&req.messages);
+            self.recorded_prompts.lock().unwrap().push(prompt_text.clone());
+            let idx = self.step.fetch_add(1, Ordering::AcqRel);
+            if idx == 0 {
+                let app_id = prompt_text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("App ID: "))
+                    .expect("prompt must include App ID")
+                    .trim()
+                    .to_string();
+                let manifest_json = json!({
+                    "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+                    "schemaVersion": 1,
+                    "id": app_id,
+                    "name": "AiNoManifestApp",
+                    "kind": "web",
+                    "runtimes": {},
+                    "requiredSecrets": [],
+                    "setup": [],
+                    "start": {
+                        "cmd": self.python_exe.to_string_lossy(),
+                        "args": ["server.py", "{{PORT}}"],
+                        "cwd": "."
+                    },
+                    "readiness": {
+                        "type": "http",
+                        "url": "http://127.0.0.1:{{PORT}}/",
+                        "timeoutSec": 10
+                    },
+                    "window": {
+                        "width": 800,
+                        "height": 600,
+                        "title": "AiNoManifestApp"
+                    },
+                    "userdataPaths": ["data"],
+                    "source": {
+                        "type": "local",
+                        "importedAt": "2026-12-30T00:00:00Z"
+                    }
+                });
+                Ok(LlmResponse {
+                    text: "Writing kiln.manifest.json".into(),
+                    tool_calls: vec![ToolCall {
+                        id: "call_write_manifest".into(),
+                        name: "write_manifest".into(),
+                        arguments: json!({ "manifest": manifest_json }),
+                    }],
+                    usage: TokenUsage::default(),
+                    stop_reason: Some("tool_use".into()),
+                })
+            } else {
+                // Verify write_manifest succeeded (not PolicyDenied!).
+                assert!(
+                    prompt_text.contains("Saved kiln.manifest.json"),
+                    "write_manifest should have succeeded, got tool output: {prompt_text}"
+                );
+                Ok(LlmResponse {
+                    text: "Manifest written".into(),
+                    tool_calls: vec![],
+                    usage: TokenUsage::default(),
+                    stop_reason: Some("end_turn".into()),
+                })
+            }
+        }
+    }
+
+    let provider = Arc::new(ManifestAuthorProvider {
+        python_exe,
+        step: AtomicUsize::new(0),
+        recorded_prompts: Mutex::new(Vec::new()),
+    });
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let approval = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: Some(provider.clone()),
+        approval_prompter: approval.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+
+    let outcome = orchestrator
+        .run(
+            &ImportSource::LocalDir {
+                path: src.path().to_path_buf(),
+            },
+            Some("AiNoManifestApp"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("AI-authored manifest omitting bootstrap *.sqlite/*.db should succeed");
+
+    assert_eq!(outcome.repair_rounds_used, 0);
+    assert_eq!(outcome.manifest.userdata_paths, vec!["data".to_string()]);
+    assert!(
+        approval.requests().is_empty(),
+        "safe python server.py launch should not trigger approval prompt"
+    );
+    let first_prompt = provider.recorded_prompts.lock().unwrap()[0].clone();
+    assert!(first_prompt.contains("userdataPaths"));
+    assert!(first_prompt.contains("*.sqlite"));
+    assert!(first_prompt.contains("*.db"));
+
+    let resp = http_get_body(outcome.origin.as_deref().unwrap()).await;
+    assert!(resp.contains("AppKiln AI Manifest OK"), "unexpected resp: {resp}");
+    driver
+        .terminate_tree(&outcome.running_handle.id)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
