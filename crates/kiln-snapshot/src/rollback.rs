@@ -1,4 +1,4 @@
-use crate::backup::{find_latest_backup, restore_runtime_data};
+use crate::backup::{find_latest_backup, is_reparse_or_symlink, restore_runtime_data};
 use crate::git::{has_git_component, matches_any_userdata_pattern, normalize_rel_path, short_sha};
 use crate::{RollbackReport, SnapshotEngine, SnapshotError};
 use kiln_core::KilnManifest;
@@ -20,7 +20,8 @@ pub(crate) fn rollback(
 
     // Fail-fast validations BEFORE mutating any file, ref, or index state.
     let resolved_target = runner.resolve_commit(target_rev)?;
-    let validated_uncommitted = validate_uncommitted_paths(&workspace, uncommitted_ai_paths)?;
+    let validated_uncommitted =
+        validate_uncommitted_paths(&workspace, uncommitted_ai_paths, &manifest.userdata_paths)?;
 
     let backup_dir = if restore_data {
         let found = find_latest_backup(engine, &resolved_target, target_rev.trim())?
@@ -52,13 +53,13 @@ pub(crate) fn rollback(
         paths_to_remove.insert(rel);
     }
 
-    // 3. Remove ONLY AI-added files (never `git clean -fd`).
+    // 3. Remove ONLY AI-added files (never `git clean -fd` or blind `remove_dir_all`).
     let mut removed_paths = Vec::new();
     for rel in paths_to_remove {
         let abs = workspace.join(&rel);
         if let Ok(meta) = fs::symlink_metadata(&abs) {
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                fs::remove_dir_all(&abs)?;
+            if meta.is_dir() && !is_reparse_or_symlink(&meta) {
+                remove_safe_dir_tree(&workspace, &abs, &manifest.userdata_paths)?;
             } else {
                 fs::remove_file(&abs)?;
             }
@@ -136,12 +137,96 @@ fn save_safety_recovery_ref(
 fn validate_uncommitted_paths(
     workspace: &Path,
     paths: &[PathBuf],
+    userdata_paths: &[String],
 ) -> Result<Vec<PathBuf>, SnapshotError> {
     let mut validated = Vec::with_capacity(paths.len());
     for raw in paths {
-        validated.push(validate_relative_workspace_path(workspace, raw)?);
+        let clean = validate_relative_workspace_path(workspace, raw)?;
+        let rel_str = normalize_rel_path(&clean.to_string_lossy());
+        if matches_any_userdata_pattern(&rel_str, userdata_paths) {
+            return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+        }
+        let abs = workspace.join(&clean);
+        if let Ok(meta) = fs::symlink_metadata(&abs) {
+            if is_reparse_or_symlink(&meta) {
+                let canonical_ws = fs::canonicalize(workspace)?;
+                let target_ok = fs::canonicalize(&abs)
+                    .map(|p| p.starts_with(&canonical_ws))
+                    .unwrap_or(false);
+                if !target_ok {
+                    return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+                }
+                if meta.is_dir() {
+                    // Refuse deleting a directory symlink/junction blindly.
+                    return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+                }
+            } else if meta.is_dir() {
+                ensure_dir_contains_no_protected(workspace, &abs, raw, userdata_paths)?;
+            }
+        }
+        validated.push(clean);
     }
     Ok(validated)
+}
+
+fn ensure_dir_contains_no_protected(
+    workspace: &Path,
+    dir: &Path,
+    orig_path: &Path,
+    userdata_paths: &[String],
+) -> Result<(), SnapshotError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if is_reparse_or_symlink(&meta) {
+            return Err(SnapshotError::PathEscape(orig_path.to_path_buf()));
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.eq_ignore_ascii_case(".git") {
+            return Err(SnapshotError::PathEscape(orig_path.to_path_buf()));
+        }
+        if let Ok(rel) = path.strip_prefix(workspace) {
+            let rel_str = normalize_rel_path(&rel.to_string_lossy());
+            if has_git_component(&rel_str) || matches_any_userdata_pattern(&rel_str, userdata_paths)
+            {
+                return Err(SnapshotError::PathEscape(orig_path.to_path_buf()));
+            }
+        }
+        if meta.is_dir() {
+            ensure_dir_contains_no_protected(workspace, &path, orig_path, userdata_paths)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_safe_dir_tree(
+    workspace: &Path,
+    dir: &Path,
+    userdata_paths: &[String],
+) -> Result<(), SnapshotError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if is_reparse_or_symlink(&meta) {
+            return Err(SnapshotError::PathEscape(path));
+        }
+        let rel = path
+            .strip_prefix(workspace)
+            .map_err(|_| SnapshotError::PathEscape(path.clone()))?;
+        let rel_str = normalize_rel_path(&rel.to_string_lossy());
+        if has_git_component(&rel_str) || matches_any_userdata_pattern(&rel_str, userdata_paths) {
+            return Err(SnapshotError::PathEscape(path));
+        }
+        if meta.is_dir() {
+            remove_safe_dir_tree(workspace, &path, userdata_paths)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    fs::remove_dir(dir)?;
+    Ok(())
 }
 
 fn validate_relative_workspace_path(

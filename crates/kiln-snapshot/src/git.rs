@@ -12,6 +12,9 @@ const AUTHOR_EMAIL: &str = "snapshot@appkiln.local";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+pub(crate) const SQLITE_EXTENSIONS: &[&str] = &[".db", ".sqlite", ".sqlite3", ".db3"];
+pub(crate) const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm"];
+
 pub(crate) const MANDATORY_EXCLUDES: &[&str] = &[
     "node_modules/",
     ".venv/",
@@ -183,7 +186,12 @@ impl<'a> GitRunner<'a> {
         if !to_add.is_empty() {
             let payload = join_nul_strings(&to_add);
             self.run_with_stdin(
-                &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &[
+                    "--literal-pathspecs",
+                    "add",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
                 &payload,
             )?;
         }
@@ -297,7 +305,13 @@ impl<'a> GitRunner<'a> {
         }
         let payload = join_nul_strings(paths);
         self.run_with_stdin(
-            &["checkout", rev, "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &[
+                "--literal-pathspecs",
+                "checkout",
+                rev,
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
             &payload,
         )?;
         Ok(())
@@ -433,6 +447,15 @@ pub(crate) fn write_exclude_file(
         if seen.insert(normalized.to_string()) {
             lines.push(normalized.to_string());
         }
+        let trimmed_end = normalized.trim_end_matches('/');
+        if is_sqlite_main_file(trimmed_end) {
+            for suffix in SQLITE_SIDECAR_SUFFIXES {
+                let sib = format!("{trimmed_end}{suffix}");
+                if seen.insert(sib.clone()) {
+                    lines.push(sib);
+                }
+            }
+        }
     }
     let mut content = lines.join("\n");
     content.push('\n');
@@ -487,10 +510,38 @@ pub(crate) fn has_git_component(rel: &str) -> bool {
         .any(|seg| seg.eq_ignore_ascii_case(".git"))
 }
 
+pub(crate) fn is_sqlite_main_file(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    SQLITE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub(crate) fn strip_sqlite_sidecar_suffix(rel: &str) -> Option<&str> {
+    let lower = rel.to_ascii_lowercase();
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        if lower.ends_with(suffix) {
+            let base = &rel[..rel.len() - suffix.len()];
+            if is_sqlite_main_file(base) {
+                return Some(base);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn matches_any_userdata_pattern(rel_path: &str, patterns: &[String]) -> bool {
-    patterns
+    if patterns
         .iter()
         .any(|pat| matches_userdata_pattern(rel_path, pat))
+    {
+        return true;
+    }
+    // Treat SQLite -wal/-shm sidecars as matching whenever their main DB path matches.
+    if let Some(base) = strip_sqlite_sidecar_suffix(rel_path) {
+        return patterns
+            .iter()
+            .any(|pat| matches_userdata_pattern(base, pat));
+    }
+    false
 }
 
 pub(crate) fn matches_userdata_pattern(rel_path: &str, pattern: &str) -> bool {

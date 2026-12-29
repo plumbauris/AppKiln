@@ -1,6 +1,6 @@
 use crate::git::{
-    has_git_component, matches_any_userdata_pattern, normalize_rel_path, record_current_untracked,
-    short_sha,
+    has_git_component, is_sqlite_main_file, matches_any_userdata_pattern, normalize_rel_path,
+    record_current_untracked, short_sha, SQLITE_SIDECAR_SUFFIXES,
 };
 use crate::{
     DataBackupResult, SnapshotEngine, SnapshotError, MAX_DATA_BACKUPS, USERDATA_DIR_REL,
@@ -15,7 +15,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const BACKUP_META_FILE: &str = "backup-meta.json";
-const SQLITE_EXTENSIONS: &[&str] = &[".db", ".sqlite", ".sqlite3", ".db3"];
+const SKIPPED_WORKSPACE_DIRS: &[&str] = &[
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    "dist",
+    ".next",
+    ".git",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,8 +184,7 @@ pub(crate) fn find_latest_backup(
     });
     Ok(backups.into_iter().find_map(|entry| {
         if entry.meta.rev == resolved_rev
-            || entry.meta.raw_rev == raw_rev
-            || entry.meta.raw_rev == resolved_rev
+            || (!is_commit_sha(&entry.meta.rev) && entry.meta.raw_rev == raw_rev)
         {
             Some(entry.dir)
         } else {
@@ -304,11 +310,11 @@ fn collect_workspace_userdata_files(
             matched.insert(rel.clone());
             // Expand SQLite sibling -wal and -shm files automatically.
             if is_sqlite_main_file(&rel_str) {
-                for suffix in ["-wal", "-shm"] {
+                for suffix in SQLITE_SIDECAR_SUFFIXES {
                     let sib_rel = PathBuf::from(format!("{rel_str}{suffix}"));
                     let sib_abs = ws_dir.join(&sib_rel);
                     if let Ok(meta) = fs::symlink_metadata(&sib_abs) {
-                        if meta.is_file() {
+                        if meta.is_file() && !is_reparse_or_symlink(&meta) {
                             matched.insert(sib_rel);
                         }
                     }
@@ -322,22 +328,28 @@ fn collect_workspace_userdata_files(
 fn walk_dir_files(
     root: &Path,
     current: &Path,
-    skip_git: bool,
+    skip_workspace_dirs: bool,
     out: &mut BTreeSet<PathBuf>,
 ) -> Result<(), SnapshotError> {
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        // Never follow symlinks to avoid cycles or escaping the sandbox.
-        if meta.file_type().is_symlink() {
+        // Never follow symlinks or Windows NTFS junctions/reparse points.
+        if is_reparse_or_symlink(&meta) {
             continue;
         }
-        if skip_git && entry.file_name().to_string_lossy().eq_ignore_ascii_case(".git") {
-            continue;
+        if skip_workspace_dirs {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if SKIPPED_WORKSPACE_DIRS
+                .iter()
+                .any(|skip| name.eq_ignore_ascii_case(skip))
+            {
+                continue;
+            }
         }
         if meta.is_dir() {
-            walk_dir_files(root, &path, skip_git, out)?;
+            walk_dir_files(root, &path, skip_workspace_dirs, out)?;
         } else if meta.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.insert(rel.to_path_buf());
@@ -345,6 +357,21 @@ fn walk_dir_files(
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn copy_relative_list(src_root: &Path, dst_root: &Path, files: &[PathBuf]) -> Result<(), SnapshotError> {
@@ -380,7 +407,7 @@ fn replace_bucket_dir(
 
 fn remove_sqlite_siblings(main_db_path: &Path) -> Result<(), SnapshotError> {
     let base = main_db_path.to_string_lossy();
-    for suffix in ["-wal", "-shm"] {
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
         let sib = PathBuf::from(format!("{base}{suffix}"));
         if sib.exists() {
             fs::remove_file(&sib)?;
@@ -389,9 +416,8 @@ fn remove_sqlite_siblings(main_db_path: &Path) -> Result<(), SnapshotError> {
     Ok(())
 }
 
-fn is_sqlite_main_file(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    SQLITE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+fn is_commit_sha(raw: &str) -> bool {
+    (raw.len() == 40 || raw.len() == 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 struct CompletedBackup {

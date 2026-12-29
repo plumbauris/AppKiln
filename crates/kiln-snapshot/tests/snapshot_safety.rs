@@ -363,3 +363,282 @@ fn rollback_restore_data_without_backup_fails_without_modifying_workspace() {
     assert_eq!(std::fs::read_to_string(ws.join("app.js")).unwrap(), "v2");
     assert!(ws.join("new.js").exists());
 }
+
+#[test]
+fn code_only_rollback_preserves_sqlite_wal_and_shm_sidecars() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+
+    std::fs::write(ws.join("src/app.js"), "v1").unwrap();
+    // Pre-existing SQLite DB with sidecars before snap1 (tracked before *.sqlite added)
+    std::fs::write(ws.join("pre.sqlite"), "pre-v1").unwrap();
+    std::fs::write(ws.join("pre.sqlite-wal"), "pre-wal-v1").unwrap();
+    std::fs::write(ws.join("pre.sqlite-shm"), "pre-shm-v1").unwrap();
+
+    let mut manifest = KilnManifest::sample_web("sidecar1", "Sidecar");
+    manifest.userdata_paths = vec!["*.db".into()];
+
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("Initial").unwrap();
+
+    // Now add *.sqlite to userdata_paths and re-sync so pre.sqlite* get --skip-worktree
+    manifest.userdata_paths.push("*.sqlite".into());
+    engine.init_or_sync(&manifest).unwrap();
+
+    // Create excluded DBs + sidecars and update pre.sqlite* sidecars after snap1
+    std::fs::write(ws.join("pre.sqlite"), "pre-user-latest").unwrap();
+    std::fs::write(ws.join("pre.sqlite-wal"), "pre-wal-user-latest").unwrap();
+    std::fs::write(ws.join("pre.sqlite-shm"), "pre-shm-user-latest").unwrap();
+    std::fs::write(ws.join("app.sqlite"), "app-user-latest").unwrap();
+    std::fs::write(ws.join("app.sqlite-wal"), "app-wal-user-latest").unwrap();
+    std::fs::write(ws.join("app.sqlite-shm"), "app-shm-user-latest").unwrap();
+    std::fs::write(ws.join("seed.db"), "seed-user-latest").unwrap();
+    std::fs::write(ws.join("seed.db-wal"), "seed-wal-user-latest").unwrap();
+    std::fs::write(ws.join("seed.db-shm"), "seed-shm-user-latest").unwrap();
+
+    // AI edit v2
+    std::fs::write(ws.join("src/app.js"), "v2-broken").unwrap();
+    std::fs::write(ws.join("src/broken.js"), "boom").unwrap();
+    let _snap2 = engine.commit_snapshot("AI edit").unwrap();
+
+    // Verify new SQLite files and sidecars were never tracked in shadow git
+    let ls = Command::new("git")
+        .args([
+            format!("--git-dir={}", sandbox.join(".kiln/history.git").display()),
+            format!("--work-tree={}", ws.display()),
+            "ls-files".into(),
+        ])
+        .output()
+        .unwrap();
+    let tracked = String::from_utf8_lossy(&ls.stdout);
+    assert!(!tracked.contains("app.sqlite"));
+    assert!(!tracked.contains("seed.db"));
+
+    // Code-only rollback must preserve ALL sidecars intact
+    engine.rollback(&snap1.rev, &manifest, false, &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(ws.join("src/app.js")).unwrap(), "v1");
+    assert!(!ws.join("src/broken.js").exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("pre.sqlite")).unwrap(),
+        "pre-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("pre.sqlite-wal")).unwrap(),
+        "pre-wal-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("pre.sqlite-shm")).unwrap(),
+        "pre-shm-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.sqlite")).unwrap(),
+        "app-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.sqlite-wal")).unwrap(),
+        "app-wal-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.sqlite-shm")).unwrap(),
+        "app-shm-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("seed.db")).unwrap(),
+        "seed-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("seed.db-wal")).unwrap(),
+        "seed-wal-user-latest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("seed.db-shm")).unwrap(),
+        "seed-shm-user-latest"
+    );
+}
+
+#[test]
+fn rollback_rejects_userdata_and_nested_git_dirs_in_uncommitted_ai_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(ws.join("data")).unwrap();
+    std::fs::create_dir_all(ws.join("vendor/sub/.git")).unwrap();
+    std::fs::write(ws.join("app.js"), "v1").unwrap();
+    std::fs::write(ws.join("data/notes.db"), "precious").unwrap();
+    std::fs::write(ws.join("app.sqlite-wal"), "precious-wal").unwrap();
+    std::fs::write(ws.join("vendor/sub/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(ws.join("vendor/ai.js"), "temp").unwrap();
+
+    let mut manifest = KilnManifest::sample_web("prot1234", "Protected");
+    manifest.userdata_paths = vec!["data".into(), "*.sqlite".into()];
+
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("v1").unwrap();
+
+    for bad in ["data", "data/notes.db", "app.sqlite-wal", "vendor"] {
+        let err = engine
+            .rollback(&snap1.rev, &manifest, false, &[PathBuf::from(bad)])
+            .unwrap_err();
+        assert!(
+            matches!(err, SnapshotError::PathEscape(_)),
+            "expected PathEscape for {bad}, got {err:?}"
+        );
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(ws.join("data/notes.db")).unwrap(),
+        "precious"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.sqlite-wal")).unwrap(),
+        "precious-wal"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("vendor/sub/.git/HEAD")).unwrap(),
+        "ref: refs/heads/main\n"
+    );
+    assert!(ws.join("vendor/ai.js").exists());
+}
+
+#[test]
+fn snapshot_and_rollback_handle_bracketed_literal_pathspecs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    let note_page = ws.join("app/notes/[id]/page.tsx");
+    let post_page = ws.join("app/posts/[slug]/page.tsx");
+    std::fs::create_dir_all(note_page.parent().unwrap()).unwrap();
+    std::fs::write(&note_page, "export default function NoteV1() {}").unwrap();
+
+    let manifest = KilnManifest::sample_web("lit12345", "NextApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("Initial Next routes").unwrap();
+
+    std::fs::create_dir_all(post_page.parent().unwrap()).unwrap();
+    std::fs::write(&note_page, "export default function NoteV2() {}").unwrap();
+    std::fs::write(&post_page, "export default function Post() {}").unwrap();
+    let _snap2 = engine.commit_snapshot("Update dynamic routes").unwrap();
+
+    engine.rollback(&snap1.rev, &manifest, false, &[]).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&note_page).unwrap(),
+        "export default function NoteV1() {}"
+    );
+    assert!(!post_page.exists());
+}
+
+#[test]
+fn rollback_restore_data_does_not_match_stale_mutable_head_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("app.js"), "v1").unwrap();
+
+    let manifest = KilnManifest::sample_web("head1234", "MutableHead");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let _snap1 = engine.commit_snapshot("v1").unwrap();
+
+    // Backup taken using mutable "HEAD" while HEAD points to snap1
+    let backup = engine
+        .backup_runtime_data("HEAD", &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(backup.created);
+
+    // Advance HEAD to snap2
+    std::fs::write(ws.join("app.js"), "v2").unwrap();
+    let snap2 = engine.commit_snapshot("v2").unwrap();
+
+    // Rolling back "HEAD" with restore_data = true must NOT reuse snap1's "HEAD" backup
+    let err = engine.rollback("HEAD", &manifest, true, &[]).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::BackupNotFound(ref rev) if rev == &snap2.rev),
+        "expected BackupNotFound({}) got {err:?}",
+        snap2.rev
+    );
+}
+
+#[test]
+fn backup_skips_non_source_dirs_and_windows_ntfs_junctions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let external = tmp.path().join("external");
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::write(external.join("secret.db"), "do-not-backup").unwrap();
+
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    for dir in [
+        "node_modules/pkg",
+        ".venv/lib",
+        "__pycache__",
+        "dist",
+        ".next",
+    ] {
+        std::fs::create_dir_all(ws.join(dir)).unwrap();
+    }
+    std::fs::write(ws.join("app.db"), "real-app-db").unwrap();
+    std::fs::write(ws.join("node_modules/pkg/fixture.db"), "fixture").unwrap();
+    std::fs::write(ws.join(".venv/lib/test.db"), "venv-db").unwrap();
+    std::fs::write(ws.join("__pycache__/x.db"), "pycache-db").unwrap();
+    std::fs::write(ws.join("dist/bundle.sqlite"), "dist-db").unwrap();
+    std::fs::write(ws.join(".next/cache.db"), "next-db").unwrap();
+
+    #[cfg(windows)]
+    {
+        let junction = ws.join("ext_link");
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &external.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+    }
+
+    let mut manifest = KilnManifest::sample_web("skip1234", "SkipDirs");
+    manifest.userdata_paths = vec!["*.db".into(), "*.sqlite".into()];
+
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("Initial").unwrap();
+
+    let backup = engine
+        .backup_runtime_data(&snap1.rev, &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(backup.created);
+    assert!(backup.backup_dir.join("workspace/app.db").exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/node_modules/pkg/fixture.db")
+        .exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/.venv/lib/test.db")
+        .exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/__pycache__/x.db")
+        .exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/dist/bundle.sqlite")
+        .exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/.next/cache.db")
+        .exists());
+    assert!(!backup
+        .backup_dir
+        .join("workspace/ext_link/secret.db")
+        .exists());
+}
