@@ -1,0 +1,608 @@
+use crate::{SnapshotEngine, SnapshotError, SnapshotInfo};
+use kiln_core::KilnManifest;
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+const AUTHOR_NAME: &str = "AppKiln";
+const AUTHOR_EMAIL: &str = "snapshot@appkiln.local";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub(crate) const MANDATORY_EXCLUDES: &[&str] = &[
+    "node_modules/",
+    ".venv/",
+    "__pycache__/",
+    "dist/",
+    ".next/",
+    ".env",
+    ".env.*",
+    ".git/",
+    "**/.git/",
+];
+
+pub(crate) struct GitRunner<'a> {
+    engine: &'a SnapshotEngine,
+}
+
+impl<'a> GitRunner<'a> {
+    pub(crate) fn new(engine: &'a SnapshotEngine) -> Self {
+        Self { engine }
+    }
+
+    fn base_command(&self) -> Command {
+        let mut cmd = Command::new(&self.engine.git_exe);
+        // Isolate from any inherited repository environment variables.
+        cmd.env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_COMMON_DIR")
+            .env("GIT_AUTHOR_NAME", AUTHOR_NAME)
+            .env("GIT_AUTHOR_EMAIL", AUTHOR_EMAIL)
+            .env("GIT_COMMITTER_NAME", AUTHOR_NAME)
+            .env("GIT_COMMITTER_EMAIL", AUTHOR_EMAIL);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd
+    }
+
+    fn shadow_command(&self) -> Command {
+        let mut cmd = self.base_command();
+        cmd.arg(format!("--git-dir={}", self.engine.history_dir().display()))
+            .arg(format!("--work-tree={}", self.engine.workspace_dir().display()))
+            .args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"]);
+        let ws = self.engine.workspace_dir();
+        if ws.is_dir() {
+            cmd.current_dir(ws);
+        }
+        cmd
+    }
+
+    pub(crate) fn run(&self, args: &[&str]) -> Result<Output, SnapshotError> {
+        let output = self.shadow_command().args(args).output()?;
+        ensure_success(args, output)
+    }
+
+    pub(crate) fn run_with_stdin(
+        &self,
+        args: &[&str],
+        stdin_bytes: &[u8],
+    ) -> Result<Output, SnapshotError> {
+        let mut child = self
+            .shadow_command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(stdin_bytes)?;
+        }
+        let output = child.wait_with_output()?;
+        ensure_success(args, output)
+    }
+
+    pub(crate) fn run_raw(&self, args: &[&str]) -> Result<Output, SnapshotError> {
+        Ok(self.shadow_command().args(args).output()?)
+    }
+
+    pub(crate) fn init_bare(&self) -> Result<(), SnapshotError> {
+        let history_dir = self.engine.history_dir();
+        if let Some(parent) = history_dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let history_str = history_dir.to_string_lossy().into_owned();
+        let args = ["-c", "init.defaultBranch=main", "init", "--bare", &history_str];
+        let output = self.base_command().args(args).output()?;
+        ensure_success(&args, output)?;
+        Ok(())
+    }
+
+    pub(crate) fn has_head(&self) -> Result<bool, SnapshotError> {
+        if !self.engine.history_dir().join("HEAD").is_file() {
+            return Ok(false);
+        }
+        let output = self.run_raw(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        Ok(output.status.success())
+    }
+
+    pub(crate) fn resolve_commit(&self, rev: &str) -> Result<String, SnapshotError> {
+        let trimmed = rev.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            return Err(SnapshotError::InvalidInput(format!(
+                "invalid revision specifier: {rev:?}"
+            )));
+        }
+        let spec = format!("{trimmed}^{{commit}}");
+        let output = self.run_raw(&["rev-parse", "--verify", "--quiet", &spec])?;
+        if !output.status.success() {
+            return Err(SnapshotError::RevisionNotFound(trimmed.to_string()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    pub(crate) fn resolve_commit_optional(&self, rev: &str) -> Option<String> {
+        if !self.engine.history_dir().join("HEAD").is_file() {
+            return None;
+        }
+        self.resolve_commit(rev).ok()
+    }
+
+    pub(crate) fn list_tracked_files(&self) -> Result<Vec<String>, SnapshotError> {
+        if !self.engine.history_dir().join("index").is_file() {
+            return Ok(Vec::new());
+        }
+        let output = self.run(&["ls-files", "-z"])?;
+        Ok(split_nul_strings(&output.stdout))
+    }
+
+    pub(crate) fn list_tree_files(&self, rev: &str) -> Result<Vec<String>, SnapshotError> {
+        let output = self.run(&["ls-tree", "-r", "--name-only", "-z", rev])?;
+        Ok(split_nul_strings(&output.stdout))
+    }
+
+    pub(crate) fn list_untracked_files(&self) -> Result<Vec<String>, SnapshotError> {
+        if !self.engine.history_dir().join("HEAD").is_file()
+            || !self.engine.workspace_dir().is_dir()
+        {
+            return Ok(Vec::new());
+        }
+        let output = self.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        Ok(split_nul_strings(&output.stdout))
+    }
+
+    pub(crate) fn mark_skip_worktree(&self, paths: &[String]) -> Result<(), SnapshotError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let payload = join_nul_strings(paths);
+        self.run_with_stdin(&["update-index", "--skip-worktree", "-z", "--stdin"], &payload)?;
+        Ok(())
+    }
+
+    pub(crate) fn stage_workspace_changes(&self, engine: &SnapshotEngine) -> Result<(), SnapshotError> {
+        // 1. Stage modifications/deletions for already-tracked files (--skip-worktree files are skipped by git).
+        self.run(&["add", "-u"])?;
+
+        // 2. Stage new untracked non-excluded files EXCEPT pre-existing user runtime files
+        // captured at backup_runtime_data time and any .git metadata path.
+        let preserved = load_preserved_untracked(engine)?;
+        let untracked = self.list_untracked_files()?;
+        let to_add: Vec<String> = untracked
+            .into_iter()
+            .filter(|rel| !has_git_component(rel) && !preserved.contains(rel))
+            .collect();
+        if !to_add.is_empty() {
+            let payload = join_nul_strings(&to_add);
+            self.run_with_stdin(
+                &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &payload,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_staged_changes(&self) -> Result<bool, SnapshotError> {
+        if !self.has_head()? {
+            return Ok(true);
+        }
+        let output = self.run_raw(&["diff", "--cached", "--quiet"])?;
+        match output.status.code() {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            code => Err(SnapshotError::Git {
+                args: "diff --cached --quiet".to_string(),
+                code,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            }),
+        }
+    }
+
+    pub(crate) fn commit_with_message(
+        &self,
+        summary: &str,
+        allow_empty: bool,
+    ) -> Result<SnapshotInfo, SnapshotError> {
+        if allow_empty {
+            self.run(&["commit", "--allow-empty", "-m", summary])?;
+        } else {
+            self.run(&["commit", "-m", summary])?;
+        }
+        self.head_snapshot_info()
+    }
+
+    pub(crate) fn head_snapshot_info(&self) -> Result<SnapshotInfo, SnapshotError> {
+        let output = self.run(&["show", "--no-patch", "--format=%H%x1f%cI%x1f%s", "HEAD"])?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut parts = text.trim_end_matches(&['\r', '\n'][..]).splitn(3, '\x1f');
+        let rev = parts
+            .next()
+            .ok_or_else(|| SnapshotError::InvalidInput("missing commit sha from git show".into()))?
+            .to_string();
+        let timestamp = parts.next().unwrap_or_default().to_string();
+        let summary = parts.next().unwrap_or_default().to_string();
+        let tags_by_rev = self.load_tags_by_commit()?;
+        let tags = tags_by_rev.get(&rev).cloned().unwrap_or_default();
+        Ok(SnapshotInfo {
+            short_rev: short_sha(&rev),
+            tags,
+            rev,
+            summary,
+            timestamp,
+        })
+    }
+
+    pub(crate) fn load_tags_by_commit(&self) -> Result<HashMap<String, Vec<String>>, SnapshotError> {
+        let output = self.run(&[
+            "for-each-ref",
+            "--format=%(objectname)%09%(*objectname)%09%(refname:short)",
+            "refs/tags",
+        ])?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let obj = parts.next().unwrap_or_default();
+            let peeled = parts.next().unwrap_or_default();
+            let tag = parts.next().unwrap_or_default();
+            if tag.is_empty() {
+                continue;
+            }
+            let target = if !peeled.is_empty() { peeled } else { obj };
+            if !target.is_empty() {
+                map.entry(target.to_string())
+                    .or_default()
+                    .push(tag.to_string());
+            }
+        }
+        for tags in map.values_mut() {
+            tags.sort();
+            tags.dedup();
+        }
+        Ok(map)
+    }
+
+    pub(crate) fn diff_name_status_no_renames(
+        &self,
+        from_rev: &str,
+        to_rev: &str,
+    ) -> Result<Vec<(String, String)>, SnapshotError> {
+        let output = self.run(&["diff", "--no-renames", "--name-status", "-z", from_rev, to_rev])?;
+        let tokens = split_nul_strings(&output.stdout);
+        let mut entries = Vec::with_capacity(tokens.len() / 2);
+        let mut iter = tokens.into_iter();
+        while let (Some(status), Some(path)) = (iter.next(), iter.next()) {
+            entries.push((status, path));
+        }
+        Ok(entries)
+    }
+
+    pub(crate) fn checkout_paths(
+        &self,
+        rev: &str,
+        paths: &[String],
+    ) -> Result<(), SnapshotError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let payload = join_nul_strings(paths);
+        self.run_with_stdin(
+            &["checkout", rev, "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &payload,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_ref(&self, ref_name: &str, rev: &str) -> Result<(), SnapshotError> {
+        self.run(&["update-ref", ref_name, rev])?;
+        Ok(())
+    }
+
+    pub(crate) fn reset_mixed(&self, rev: &str) -> Result<(), SnapshotError> {
+        self.run(&["reset", "--mixed", rev])?;
+        Ok(())
+    }
+}
+
+pub(crate) fn init_or_sync(
+    engine: &SnapshotEngine,
+    manifest: &KilnManifest,
+) -> Result<(), SnapshotError> {
+    let history_dir = engine.history_dir();
+    let runner = engine.git();
+    if !history_dir.join("HEAD").is_file() {
+        runner.init_bare()?;
+    }
+
+    write_exclude_file(&history_dir.join("info/exclude"), &manifest.userdata_paths)?;
+
+    // Protect any already-tracked seed files matching userdata_paths so checkout never overwrites them.
+    if !manifest.userdata_paths.is_empty() {
+        let tracked = runner.list_tracked_files()?;
+        let seed_paths: Vec<String> = tracked
+            .into_iter()
+            .filter(|rel| matches_any_userdata_pattern(rel, &manifest.userdata_paths))
+            .collect();
+        runner.mark_skip_worktree(&seed_paths)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn commit_snapshot(
+    engine: &SnapshotEngine,
+    summary: &str,
+) -> Result<SnapshotInfo, SnapshotError> {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return Err(SnapshotError::InvalidInput(
+            "snapshot summary must not be empty".into(),
+        ));
+    }
+    let runner = engine.git();
+    if !engine.history_dir().join("HEAD").is_file() {
+        return Err(SnapshotError::InvalidInput(
+            "shadow git repository is not initialized; call init_or_sync first".into(),
+        ));
+    }
+    runner.stage_workspace_changes(engine)?;
+    runner.commit_with_message(trimmed, true)
+}
+
+pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(SnapshotError::InvalidInput(format!(
+            "invalid milestone tag: {tag:?}"
+        )));
+    }
+    let runner = engine.git();
+    if !runner.has_head()? {
+        return Err(SnapshotError::RevisionNotFound("HEAD".into()));
+    }
+    runner.run(&["tag", trimmed, "HEAD"])?;
+    Ok(())
+}
+
+pub(crate) fn list_snapshots(engine: &SnapshotEngine) -> Result<Vec<SnapshotInfo>, SnapshotError> {
+    let runner = engine.git();
+    if !runner.has_head()? {
+        return Ok(Vec::new());
+    }
+    let tags_by_rev = runner.load_tags_by_commit()?;
+    let output = runner.run(&["log", "HEAD", "--format=%H%x1f%cI%x1f%s%x1e"])?;
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut snapshots = Vec::new();
+    for record in raw.split('\x1e') {
+        let trimmed = record.trim_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(3, '\x1f');
+        let rev = parts.next().unwrap_or_default().to_string();
+        if rev.is_empty() {
+            continue;
+        }
+        let timestamp = parts.next().unwrap_or_default().to_string();
+        let summary = parts.next().unwrap_or_default().to_string();
+        let tags = tags_by_rev.get(&rev).cloned().unwrap_or_default();
+        snapshots.push(SnapshotInfo {
+            short_rev: short_sha(&rev),
+            rev,
+            summary,
+            timestamp,
+            tags,
+        });
+    }
+    Ok(snapshots)
+}
+
+pub(crate) fn write_exclude_file(
+    exclude_path: &Path,
+    userdata_paths: &[String],
+) -> Result<(), SnapshotError> {
+    if let Some(parent) = exclude_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut seen = BTreeSet::new();
+    let mut lines = Vec::new();
+    for entry in MANDATORY_EXCLUDES {
+        if seen.insert((*entry).to_string()) {
+            lines.push((*entry).to_string());
+        }
+    }
+    for raw in userdata_paths {
+        let normalized = raw.trim().replace('\\', "/");
+        let normalized = normalized.trim_start_matches("./");
+        if normalized.is_empty() {
+            continue;
+        }
+        if seen.insert(normalized.to_string()) {
+            lines.push(normalized.to_string());
+        }
+    }
+    let mut content = lines.join("\n");
+    content.push('\n');
+    fs::write(exclude_path, content)?;
+    Ok(())
+}
+
+pub(crate) fn record_current_untracked(engine: &SnapshotEngine) -> Result<(), SnapshotError> {
+    let untracked = engine.git().list_untracked_files()?;
+    if untracked.is_empty() {
+        return Ok(());
+    }
+    let mut preserved = load_preserved_untracked(engine)?;
+    let prev_len = preserved.len();
+    for rel in untracked {
+        if !has_git_component(&rel) {
+            preserved.insert(normalize_rel_path(&rel));
+        }
+    }
+    if preserved.len() != prev_len {
+        let path = engine.preserved_untracked_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let ordered: Vec<&String> = preserved.iter().collect();
+        let bytes = serde_json::to_vec_pretty(&ordered)?;
+        fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn load_preserved_untracked(
+    engine: &SnapshotEngine,
+) -> Result<BTreeSet<String>, SnapshotError> {
+    let path = engine.preserved_untracked_path();
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let raw = fs::read_to_string(path)?;
+    let items: Vec<String> = serde_json::from_str(&raw)?;
+    Ok(items.into_iter().map(|s| normalize_rel_path(&s)).collect())
+}
+
+pub(crate) fn normalize_rel_path(raw: &str) -> String {
+    let replaced = raw.replace('\\', "/");
+    replaced.trim_start_matches("./").to_string()
+}
+
+pub(crate) fn has_git_component(rel: &str) -> bool {
+    normalize_rel_path(rel)
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case(".git"))
+}
+
+pub(crate) fn matches_any_userdata_pattern(rel_path: &str, patterns: &[String]) -> bool {
+    patterns
+        .iter()
+        .any(|pat| matches_userdata_pattern(rel_path, pat))
+}
+
+pub(crate) fn matches_userdata_pattern(rel_path: &str, pattern: &str) -> bool {
+    let pat = pattern.trim().replace('\\', "/");
+    let pat = pat.trim_start_matches("./").trim_end_matches('/');
+    if pat.is_empty() {
+        return false;
+    }
+    let rel = normalize_rel_path(rel_path);
+    let rel = rel.trim_end_matches('/');
+    if rel.is_empty() {
+        return false;
+    }
+
+    #[cfg(windows)]
+    let (rel_cmp, pat_cmp) = (rel.to_ascii_lowercase(), pat.to_ascii_lowercase());
+    #[cfg(not(windows))]
+    let (rel_cmp, pat_cmp) = (rel.to_string(), pat.to_string());
+
+    if !pat_cmp.contains('/') {
+        let has_glob = pat_cmp.contains('*') || pat_cmp.contains('?');
+        let segments: Vec<&str> = rel_cmp.split('/').collect();
+        if has_glob {
+            return segments
+                .last()
+                .is_some_and(|name| wildcard_match(&pat_cmp, name));
+        }
+        return segments.iter().any(|seg| *seg == pat_cmp);
+    }
+
+    let pat_segs: Vec<&str> = pat_cmp.split('/').filter(|s| !s.is_empty()).collect();
+    let rel_segs: Vec<&str> = rel_cmp.split('/').filter(|s| !s.is_empty()).collect();
+    if glob_segments_match(&pat_segs, &rel_segs, true) {
+        return true;
+    }
+    // Also match files inside a matched directory path (e.g. pattern "sub/data" matches "sub/data/a.db").
+    glob_segments_match(&pat_segs, &rel_segs, false)
+}
+
+fn glob_segments_match(pat: &[&str], path: &[&str], exact: bool) -> bool {
+    if pat.is_empty() {
+        return if exact { path.is_empty() } else { !path.is_empty() };
+    }
+    if pat[0] == "**" {
+        if glob_segments_match(&pat[1..], path, exact) {
+            return true;
+        }
+        return !path.is_empty() && glob_segments_match(pat, &path[1..], exact);
+    }
+    if path.is_empty() {
+        return false;
+    }
+    wildcard_match(pat[0], path[0]) && glob_segments_match(&pat[1..], &path[1..], exact)
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub(crate) fn short_sha(rev: &str) -> String {
+    rev.chars().take(8).collect()
+}
+
+fn split_nul_strings(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice).into_owned())
+        .collect()
+}
+
+fn join_nul_strings(items: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for item in items {
+        out.extend_from_slice(item.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+fn ensure_success(args: &[&str], output: Output) -> Result<Output, SnapshotError> {
+    if output.status.success() {
+        return Ok(output);
+    }
+    Err(SnapshotError::Git {
+        args: args.join(" "),
+        code: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
+}

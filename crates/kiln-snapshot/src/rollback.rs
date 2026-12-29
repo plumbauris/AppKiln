@@ -1,0 +1,214 @@
+use crate::backup::{find_latest_backup, restore_runtime_data};
+use crate::git::{has_git_component, matches_any_userdata_pattern, normalize_rel_path, short_sha};
+use crate::{RollbackReport, SnapshotEngine, SnapshotError};
+use kiln_core::KilnManifest;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+pub(crate) fn rollback(
+    engine: &SnapshotEngine,
+    target_rev: &str,
+    manifest: &KilnManifest,
+    restore_data: bool,
+    uncommitted_ai_paths: &[PathBuf],
+) -> Result<RollbackReport, SnapshotError> {
+    let runner = engine.git();
+    let workspace = engine.workspace_dir();
+
+    // Fail-fast validations BEFORE mutating any file, ref, or index state.
+    let resolved_target = runner.resolve_commit(target_rev)?;
+    let validated_uncommitted = validate_uncommitted_paths(&workspace, uncommitted_ai_paths)?;
+
+    let backup_dir = if restore_data {
+        let found = find_latest_backup(engine, &resolved_target, target_rev.trim())?
+            .ok_or_else(|| SnapshotError::BackupNotFound(resolved_target.clone()))?;
+        Some(found)
+    } else {
+        None
+    };
+
+    // 1. Save a recovery commit/ref of the current workspace state so rollback can be undone.
+    let safety_rev = save_safety_recovery_ref(engine, &resolved_target)?;
+
+    // 2. Compute exact delta between target and current HEAD (which equals safety_rev if present).
+    //    Use --no-renames so renames appear cleanly as D old + A new.
+    let mut paths_to_remove = BTreeSet::new();
+    if let Some(ref current_head) = safety_rev {
+        let diff_entries = runner.diff_name_status_no_renames(&resolved_target, current_head)?;
+        for (status, rel) in diff_entries {
+            if status == "A"
+                && !has_git_component(&rel)
+                && !matches_any_userdata_pattern(&rel, &manifest.userdata_paths)
+            {
+                let validated = validate_relative_workspace_path(&workspace, Path::new(&rel))?;
+                paths_to_remove.insert(validated);
+            }
+        }
+    }
+    for rel in validated_uncommitted {
+        paths_to_remove.insert(rel);
+    }
+
+    // 3. Remove ONLY AI-added files (never `git clean -fd`).
+    let mut removed_paths = Vec::new();
+    for rel in paths_to_remove {
+        let abs = workspace.join(&rel);
+        if let Ok(meta) = fs::symlink_metadata(&abs) {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                fs::remove_dir_all(&abs)?;
+            } else {
+                fs::remove_file(&abs)?;
+            }
+            removed_paths.push(rel.clone());
+            prune_empty_parents(&workspace, &abs, &manifest.userdata_paths);
+        }
+    }
+
+    // 4. Move HEAD/index to target_rev without touching the working tree, then restore ONLY
+    //    non-userdata tracked files from target_rev so seed DBs and unlisted user files stay intact.
+    let target_files = runner.list_tree_files(&resolved_target)?;
+    let files_to_checkout: Vec<String> = target_files
+        .iter()
+        .filter(|rel| {
+            !has_git_component(rel) && !matches_any_userdata_pattern(rel, &manifest.userdata_paths)
+        })
+        .cloned()
+        .collect();
+    let target_userdata_files: Vec<String> = target_files
+        .into_iter()
+        .filter(|rel| {
+            !has_git_component(rel) && matches_any_userdata_pattern(rel, &manifest.userdata_paths)
+        })
+        .collect();
+
+    runner.reset_mixed(&resolved_target)?;
+    runner.checkout_paths(&resolved_target, &files_to_checkout)?;
+    runner.mark_skip_worktree(&target_userdata_files)?;
+
+    // 5. Restore 3-bucket runtime data backup ONLY when explicitly requested.
+    let restored_backup_dir = if let Some(dir) = backup_dir {
+        restore_runtime_data(engine, &dir)?;
+        Some(dir)
+    } else {
+        None
+    };
+
+    Ok(RollbackReport {
+        target_rev: resolved_target,
+        safety_rev,
+        removed_paths,
+        restored_data: restored_backup_dir.is_some(),
+        restored_backup_dir,
+    })
+}
+
+fn save_safety_recovery_ref(
+    engine: &SnapshotEngine,
+    target_rev: &str,
+) -> Result<Option<String>, SnapshotError> {
+    let runner = engine.git();
+    if !runner.has_head()? {
+        return Ok(None);
+    }
+    runner.stage_workspace_changes(engine)?;
+    let safety_sha = if runner.has_staged_changes()? {
+        let info = runner.commit_with_message(
+            &format!("Safety snapshot before rollback to {}", short_sha(target_rev)),
+            false,
+        )?;
+        info.rev
+    } else {
+        runner.resolve_commit("HEAD")?
+    };
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let recovery_ref = format!("refs/kiln/recovery/{ts}-{}", Uuid::new_v4().simple());
+    runner.update_ref(&recovery_ref, &safety_sha)?;
+    Ok(Some(safety_sha))
+}
+
+fn validate_uncommitted_paths(
+    workspace: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<PathBuf>, SnapshotError> {
+    let mut validated = Vec::with_capacity(paths.len());
+    for raw in paths {
+        validated.push(validate_relative_workspace_path(workspace, raw)?);
+    }
+    Ok(validated)
+}
+
+fn validate_relative_workspace_path(
+    workspace: &Path,
+    raw: &Path,
+) -> Result<PathBuf, SnapshotError> {
+    if raw.is_absolute() || raw.as_os_str().is_empty() {
+        return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+    }
+
+    let mut clean = PathBuf::new();
+    for comp in raw.components() {
+        match comp {
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().eq_ignore_ascii_case(".git") {
+                    return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+                }
+                clean.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+    }
+
+    // Verify no existing parent directory is a symlink/junction escaping workspace/.
+    if workspace.is_dir() {
+        let canonical_ws = fs::canonicalize(workspace)?;
+        let candidate = workspace.join(&clean);
+        let mut cursor = candidate.parent();
+        while let Some(dir) = cursor {
+            if dir.exists() {
+                let canonical_dir = fs::canonicalize(dir)?;
+                if !canonical_dir.starts_with(&canonical_ws) {
+                    return Err(SnapshotError::PathEscape(raw.to_path_buf()));
+                }
+                break;
+            }
+            if dir == workspace {
+                break;
+            }
+            cursor = dir.parent();
+        }
+    }
+    Ok(clean)
+}
+
+fn prune_empty_parents(workspace: &Path, removed_file: &Path, userdata_paths: &[String]) {
+    let mut current = removed_file.parent();
+    while let Some(dir) = current {
+        if dir == workspace {
+            break;
+        }
+        let Ok(rel) = dir.strip_prefix(workspace) else {
+            break;
+        };
+        let rel_str = normalize_rel_path(&rel.to_string_lossy());
+        if has_git_component(&rel_str) || matches_any_userdata_pattern(&rel_str, userdata_paths) {
+            break;
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => current = dir.parent(),
+            Err(_) => break,
+        }
+    }
+}

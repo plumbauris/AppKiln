@@ -740,6 +740,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-snapshot"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"

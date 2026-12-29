@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kiln-core", "crates/kiln-ipc", "crates/kiln-gateway", "crates/kiln-sandbox"]
+members = ["crates/kiln-core", "crates/kiln-ipc", "crates/kiln-gateway", "crates/kiln-sandbox", "crates/kiln-snapshot"]
 
 [workspace.package]
 edition = "2021"
