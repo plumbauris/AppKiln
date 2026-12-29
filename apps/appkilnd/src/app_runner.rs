@@ -1,0 +1,1220 @@
+use kiln_agent::{
+    wait_for_visible_window, AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
+    PolicyDecision, ToolPolicyGate,
+};
+use kiln_core::{
+    AiProviderKind, AppKind, KilnManifest, KilnRoot, ReadinessSpec, SecretRedactor, SecretStore,
+    Settings,
+};
+use kiln_gateway::{ByokLease, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget};
+use kiln_sandbox::{
+    LaunchSpec, PortBroker, RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError,
+    SandboxHandleId, WinUserlandSandbox,
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::time::Duration;
+use tokio::process::Command;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+const MAX_LOG_BUFFER_LINES: usize = 500;
+const DEFAULT_LOG_TAIL_LINES: usize = 200;
+const MAX_LOG_READ_BYTES: u64 = 512 * 1024;
+const EXIT_WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const READINESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const RUNNER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const BYOK_MARKER_FILE: &str = "byok_enabled";
+const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+
+pub struct GatewayHolder {
+    port: u16,
+    pac_url: String,
+    inner: StdMutex<Option<GatewayServer>>,
+}
+
+impl GatewayHolder {
+    pub fn new(server: GatewayServer) -> Self {
+        let port = server.port();
+        let pac_url = server.pac_url();
+        Self {
+            port,
+            pac_url,
+            inner: StdMutex::new(Some(server)),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn pac_url(&self) -> &str {
+        &self.pac_url
+    }
+
+    pub fn set_route(&self, app_id: &str, target: UpstreamTarget) -> Result<(), String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gateway) = guard.as_ref() else {
+            return Err("gateway is shutting down".into());
+        };
+        gateway.set_route(app_id, target);
+        Ok(())
+    }
+
+    pub fn remove_route(&self, app_id: &str) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gateway) = guard.as_ref() {
+            gateway.remove_route(app_id);
+        }
+    }
+
+    pub fn issue_byok_token(
+        &self,
+        app_id: &str,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<ByokLease, String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gateway) = guard.as_ref() else {
+            return Err("gateway is shutting down".into());
+        };
+        gateway
+            .issue_byok_token(app_id, upstream)
+            .map_err(format_gateway_error)
+    }
+
+    pub fn revoke_byok_token(&self, app_id: &str) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gateway) = guard.as_ref() {
+            gateway.revoke_byok_token(app_id);
+        }
+    }
+
+    pub fn has_byok_token(&self, app_id: &str) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .is_some_and(|gateway| gateway.has_byok_token(app_id))
+    }
+
+    pub fn take(&self) -> Option<GatewayServer> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
+fn format_gateway_error(err: GatewayError) -> String {
+    err.to_string()
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LaunchOutcome {
+    pub app_id: String,
+    pub kind: AppKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner_pid: Option<u32>,
+    pub root_pid: u32,
+}
+
+struct ManagedAppEntry {
+    app_id: String,
+    kind: AppKind,
+    handle_id: SandboxHandleId,
+    root_pid: u32,
+    origin: Option<String>,
+    runner_pid: Option<u32>,
+    runner_stop: Option<CancellationToken>,
+    runner_task: Option<JoinHandle<()>>,
+    generation: u64,
+    backend_watch_stop: CancellationToken,
+    backend_watch_task: Option<JoinHandle<()>>,
+}
+
+struct ExistingAppSnapshot {
+    kind: AppKind,
+    handle_id: SandboxHandleId,
+    root_pid: u32,
+    origin: Option<String>,
+    runner_pid: Option<u32>,
+    generation: u64,
+}
+
+struct DenyAllPrompter;
+
+#[async_trait::async_trait]
+impl ApprovalPrompter for DenyAllPrompter {
+    async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        Err(AgentError::ApprovalDenied(req.raw_command))
+    }
+}
+
+pub struct ManagedAppSupervisor {
+    driver: StdRwLock<Option<Arc<WinUserlandSandbox>>>,
+    gateway: Arc<GatewayHolder>,
+    shutdown_token: CancellationToken,
+    shutting_down: AtomicBool,
+    next_generation: AtomicU64,
+    apps: StdMutex<HashMap<String, ManagedAppEntry>>,
+    launch_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    byok_tokens: StdMutex<HashMap<String, String>>,
+    log_buffers: StdMutex<HashMap<String, VecDeque<String>>>,
+}
+
+impl ManagedAppSupervisor {
+    pub fn new(
+        initial_driver: Option<Arc<WinUserlandSandbox>>,
+        gateway: Arc<GatewayHolder>,
+        shutdown_token: CancellationToken,
+    ) -> Self {
+        Self {
+            driver: StdRwLock::new(initial_driver),
+            gateway,
+            shutdown_token,
+            shutting_down: AtomicBool::new(false),
+            next_generation: AtomicU64::new(1),
+            apps: StdMutex::new(HashMap::new()),
+            launch_locks: StdMutex::new(HashMap::new()),
+            byok_tokens: StdMutex::new(HashMap::new()),
+            log_buffers: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_driver(&self, driver: Arc<WinUserlandSandbox>) {
+        *self
+            .driver
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(driver);
+    }
+
+    pub fn driver(&self) -> Option<Arc<WinUserlandSandbox>> {
+        self.driver
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.shutdown_token.cancel();
+    }
+
+    pub fn has_running_apps(&self) -> bool {
+        !self
+            .apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+
+    pub fn running_app_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn record_log_line(&self, app_id: &str, line: impl Into<String>) {
+        let mut buffers = self
+            .log_buffers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ring = buffers.entry(app_id.to_string()).or_default();
+        if ring.len() >= MAX_LOG_BUFFER_LINES {
+            ring.pop_front();
+        }
+        ring.push_back(line.into());
+    }
+
+    pub fn clear_log_buffer(&self, app_id: &str) {
+        self.log_buffers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id);
+    }
+
+    pub fn byok_marker_path(root: &KilnRoot, app_id: &str) -> Result<PathBuf, String> {
+        let sandbox_dir = root
+            .try_sandbox_dir(app_id)
+            .map_err(|e| format!("invalid app_id: {e}"))?;
+        Ok(sandbox_dir.join(".kiln").join(BYOK_MARKER_FILE))
+    }
+
+    pub fn is_byok_enabled(&self, root: &KilnRoot, app_id: &str) -> bool {
+        if self.gateway.has_byok_token(app_id) {
+            return true;
+        }
+        Self::byok_marker_path(root, app_id)
+            .map(|p| p.is_file())
+            .unwrap_or(false)
+    }
+
+    pub fn enable_byok_proxy(
+        &self,
+        root: &KilnRoot,
+        settings: &Settings,
+        app_id: &str,
+    ) -> Result<ByokLease, String> {
+        let marker = Self::byok_marker_path(root, app_id)?;
+        let api_key = SecretStore::get_secret(
+            &root.secrets_path(),
+            settings.ai.provider.secret_key_name(),
+        )
+        .map_err(|e| format!("failed to read global AI secret: {e}"))?
+        .unwrap_or_default();
+
+        let base_url = settings
+            .ai
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_byok_base_url(settings.ai.provider))
+            .to_string();
+
+        let upstream = ByokUpstreamConfig {
+            provider: settings.ai.provider,
+            base_url,
+            api_key,
+            default_model: (!settings.ai.model.trim().is_empty())
+                .then(|| settings.ai.model.clone()),
+        };
+
+        let lease = self.gateway.issue_byok_token(app_id, upstream)?;
+        if let Some(parent) = marker.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create .kiln directory: {e}"))?;
+        }
+        if let Err(err) = fs::write(&marker, b"1") {
+            self.gateway.revoke_byok_token(app_id);
+            return Err(format!("failed to persist BYOK marker: {err}"));
+        }
+
+        self.byok_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(app_id.to_string(), lease.token.clone());
+        Ok(lease)
+    }
+
+    pub fn get_or_enable_byok_proxy(
+        &self,
+        root: &KilnRoot,
+        settings: &Settings,
+        app_id: &str,
+    ) -> Result<ByokLease, String> {
+        if self.gateway.has_byok_token(app_id) {
+            let cached = self
+                .byok_tokens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(app_id)
+                .cloned();
+            if let Some(token) = cached {
+                return Ok(ByokLease {
+                    app_id: app_id.to_string(),
+                    token,
+                    base_url: format!(
+                        "http://127.0.0.1:{}/v1/byok/{app_id}",
+                        self.gateway.port()
+                    ),
+                });
+            }
+        }
+        self.enable_byok_proxy(root, settings, app_id)
+    }
+
+    pub fn revoke_byok_proxy(&self, root: &KilnRoot, app_id: &str) {
+        self.gateway.revoke_byok_token(app_id);
+        self.byok_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id);
+        if let Ok(marker) = Self::byok_marker_path(root, app_id) {
+            if marker.exists() {
+                let _ = fs::remove_file(marker);
+            }
+        }
+    }
+
+    pub fn build_redactor_for_app(&self, root: &KilnRoot, app_id: &str) -> SecretRedactor {
+        let mut secrets = Vec::new();
+        if let Ok(app_secrets_path) = root.try_app_secrets_path(app_id) {
+            if let Ok(map) = SecretStore::load_all(&app_secrets_path) {
+                secrets.extend(map.into_values());
+            }
+        }
+        if let Ok(global_map) = SecretStore::load_all(&root.secrets_path()) {
+            secrets.extend(global_map.into_values());
+        }
+        if let Some(tok) = self
+            .byok_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(app_id)
+            .cloned()
+        {
+            secrets.push(tok);
+        }
+        SecretRedactor::new(secrets)
+    }
+
+    pub fn redact_text(&self, root: &KilnRoot, app_id: &str, text: &str) -> String {
+        self.build_redactor_for_app(root, app_id).redact(text)
+    }
+
+    pub fn get_app_logs(
+        &self,
+        root: &KilnRoot,
+        app_id: &str,
+        tail: Option<usize>,
+    ) -> Result<Vec<String>, String> {
+        let log_path = root
+            .try_app_logs_dir(app_id)
+            .map_err(|e| format!("invalid app_id: {e}"))?
+            .join("app.log");
+        let limit = tail
+            .unwrap_or(DEFAULT_LOG_TAIL_LINES)
+            .clamp(1, MAX_LOG_BUFFER_LINES);
+        let redactor = self.build_redactor_for_app(root, app_id);
+
+        let file_lines = read_log_lines_redacted(&log_path, &redactor, MAX_LOG_BUFFER_LINES);
+        if !file_lines.is_empty() {
+            {
+                let mut buffers = self
+                    .log_buffers
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let ring = buffers.entry(app_id.to_string()).or_default();
+                ring.clear();
+                for line in &file_lines {
+                    ring.push_back(line.clone());
+                }
+            }
+            let start = file_lines.len().saturating_sub(limit);
+            return Ok(file_lines[start..].to_vec());
+        }
+
+        let buffers = self
+            .log_buffers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(ring) = buffers.get(app_id) else {
+            return Ok(Vec::new());
+        };
+        let start = ring.len().saturating_sub(limit);
+        Ok(ring
+            .iter()
+            .skip(start)
+            .map(|line| redactor.redact(line))
+            .collect())
+    }
+
+    pub async fn adopt_running(
+        self: &Arc<Self>,
+        app_id: String,
+        kind: AppKind,
+        driver: Arc<WinUserlandSandbox>,
+        handle: RunningSandboxHandle,
+    ) -> Result<Option<String>, String> {
+        if self.is_shutting_down() {
+            let _ = driver.terminate_tree(&handle.id).await;
+            self.gateway.remove_route(&app_id);
+            return Err("daemon is shutting down".into());
+        }
+
+        let origin = match kind {
+            AppKind::Web => {
+                let port = handle.port.ok_or_else(|| {
+                    format!("web app '{app_id}' launched without an allocated loopback port")
+                })?;
+                if let Err(err) = self
+                    .gateway
+                    .set_route(&app_id, UpstreamTarget::HttpBackend { port })
+                {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err(err);
+                }
+                Some(GatewayServer::app_origin(&app_id))
+            }
+            AppKind::NativeGui => None,
+        };
+
+        let previous = {
+            if self.is_shutting_down() {
+                drop(origin);
+                let _ = driver.terminate_tree(&handle.id).await;
+                self.gateway.remove_route(&app_id);
+                return Err("daemon is shutting down".into());
+            }
+            let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+            let backend_watch_stop = CancellationToken::new();
+            let watch_task =
+                self.spawn_backend_watcher(app_id.clone(), generation, Arc::clone(&driver), handle.id.clone(), backend_watch_stop.clone());
+            let entry = ManagedAppEntry {
+                app_id: app_id.clone(),
+                kind,
+                handle_id: handle.id,
+                root_pid: handle.root_pid,
+                origin: origin.clone(),
+                runner_pid: None,
+                runner_stop: None,
+                runner_task: None,
+                generation,
+                backend_watch_stop,
+                backend_watch_task: Some(watch_task),
+            };
+            self.apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(app_id.clone(), entry)
+        };
+
+        if let Some(prev) = previous {
+            cleanup_entry(driver.as_ref(), prev).await;
+        }
+
+        Ok(origin)
+    }
+
+    pub async fn launch_app(
+        self: &Arc<Self>,
+        root: &KilnRoot,
+        settings: &Settings,
+        app_id: &str,
+        open_window: bool,
+    ) -> Result<LaunchOutcome, String> {
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+        let driver = self
+            .driver()
+            .ok_or_else(|| "kiln_root is not configured".to_string())?;
+
+        let launch_lock = self.app_launch_lock(app_id);
+        let _guard = launch_lock.lock().await;
+
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+
+        let sandbox_dir = root
+            .try_sandbox_dir(app_id)
+            .map_err(|e| format!("invalid app_id: {e}"))?;
+        let manifest = load_and_normalize_manifest(&sandbox_dir, app_id)?;
+
+        // Check whether an instance of this app is already running.
+        let existing = {
+            let guard = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.get(app_id).map(|e| ExistingAppSnapshot {
+                kind: e.kind,
+                handle_id: e.handle_id.clone(),
+                root_pid: e.root_pid,
+                origin: e.origin.clone(),
+                runner_pid: e.runner_pid,
+                generation: e.generation,
+            })
+        };
+
+        if let Some(snap) = existing {
+            let alive = matches!(driver.list_pids(&snap.handle_id).await, Ok(pids) if !pids.is_empty());
+            if alive {
+                let mut runner_pid = snap.runner_pid;
+                if open_window && snap.kind == AppKind::Web && runner_pid.is_none() {
+                    let origin_url = snap
+                        .origin
+                        .clone()
+                        .unwrap_or_else(|| GatewayServer::app_origin(app_id));
+                    let (spawned_pid, stop_token, watch_task) = self.spawn_runner_window(
+                        app_id,
+                        snap.generation,
+                        &manifest,
+                        &sandbox_dir,
+                        &origin_url,
+                    )?;
+                    let unattached = {
+                        let mut guard = self
+                            .apps
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        match guard.get_mut(app_id) {
+                            Some(entry) if entry.generation == snap.generation && !self.is_shutting_down() => {
+                                entry.runner_pid = Some(spawned_pid);
+                                entry.runner_stop = Some(stop_token);
+                                entry.runner_task = Some(watch_task);
+                                None
+                            }
+                            _ => Some((stop_token, watch_task)),
+                        }
+                    };
+                    if let Some((stop_tok, task)) = unattached {
+                        stop_tok.cancel();
+                        let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+                    } else {
+                        runner_pid = Some(spawned_pid);
+                    }
+                }
+                return Ok(LaunchOutcome {
+                    app_id: app_id.to_string(),
+                    kind: snap.kind,
+                    origin: snap.origin,
+                    runner_pid,
+                    root_pid: snap.root_pid,
+                });
+            }
+
+            // Stale entry whose backend exited before the watcher pruned it.
+            let stale = {
+                let mut guard = self
+                    .apps
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match guard.get(app_id) {
+                    Some(entry) if entry.generation == snap.generation => guard.remove(app_id),
+                    _ => None,
+                }
+            };
+            if let Some(entry) = stale {
+                self.gateway.remove_route(app_id);
+                cleanup_entry(driver.as_ref(), entry).await;
+            }
+        }
+
+        // Enforce Red policy denials and workspace cwd containment before launching.
+        let policy = ToolPolicyGate::new(
+            sandbox_dir.clone(),
+            app_id.to_string(),
+            Arc::new(DenyAllPrompter),
+        );
+        let start_cwd = policy
+            .check_read_path(manifest.start.cwd.as_deref().unwrap_or("."))
+            .map_err(|e| format!("invalid start.cwd: {e}"))?;
+        if let PolicyDecision::Deny { reason } =
+            policy.classify_command(&manifest.start.cmd, &manifest.start.args)
+        {
+            return Err(format!("launch command denied by policy: {reason}"));
+        }
+
+        let secrets_path = root
+            .try_app_secrets_path(app_id)
+            .map_err(|e| format!("invalid app secrets path: {e}"))?;
+        let mut extra_env: HashMap<String, String> = SecretStore::load_all(&secrets_path)
+            .map_err(|e| format!("failed to load app secrets: {e}"))?
+            .into_iter()
+            .collect();
+
+        if self.is_byok_enabled(root, app_id) {
+            let lease = self.enable_byok_proxy(root, settings, app_id)?;
+            insert_env_case_insensitive(&mut extra_env, "OPENAI_BASE_URL", lease.base_url);
+            insert_env_case_insensitive(&mut extra_env, "OPENAI_API_KEY", lease.token);
+        }
+
+        let redactor = self.build_redactor_for_app(root, app_id);
+        let logs_dir = root
+            .try_app_logs_dir(app_id)
+            .map_err(|e| format!("invalid app logs dir: {e}"))?;
+        fs::create_dir_all(&logs_dir)
+            .map_err(|e| format!("failed to create app logs dir: {e}"))?;
+        let app_log_path = logs_dir.join("app.log");
+
+        let launch_env = merge_command_env(&manifest.start.env, &extra_env);
+        let allocate_port =
+            manifest.kind == AppKind::Web || manifest_uses_port_placeholder(&manifest);
+        let launch_spec = LaunchSpec {
+            program: PathBuf::from(&manifest.start.cmd),
+            args: manifest.start.args.clone(),
+            cwd: start_cwd,
+            env: launch_env,
+            hide_window: matches!(manifest.kind, AppKind::Web),
+            allocate_port,
+            log_file: Some(app_log_path.clone()),
+        };
+        let sandbox_ctx = SandboxContext {
+            app_id: app_id.to_string(),
+            sandbox_dir: sandbox_dir.clone(),
+            manifest: manifest.clone(),
+            settings: settings.clone(),
+            extra_env,
+        };
+
+        let handle = driver
+            .launch_app(&sandbox_ctx, &launch_spec)
+            .await
+            .map_err(|e| redactor.redact(&format!("failed to launch app: {e}")))?;
+
+        let cancel = self.shutdown_token.child_token();
+        if cancel.is_cancelled() || self.is_shutting_down() {
+            let _ = driver.terminate_tree(&handle.id).await;
+            return Err("daemon is shutting down".into());
+        }
+
+        let readiness_res = match &manifest.readiness {
+            ReadinessSpec::Http { url, timeout_sec } => {
+                let resolved_url = match resolve_readiness_url(url, handle.port) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        let _ = driver.terminate_tree(&handle.id).await;
+                        return Err(err);
+                    }
+                };
+                let dur = Duration::from_secs((*timeout_sec).max(1) as u64);
+                wait_for_http_ready_with_exit_check(
+                    driver.as_ref(),
+                    &handle.id,
+                    &resolved_url,
+                    dur,
+                    &cancel,
+                )
+                .await
+            }
+            ReadinessSpec::Window { timeout_sec } => {
+                let dur = Duration::from_secs((*timeout_sec).max(1) as u64);
+                wait_for_visible_window(driver.as_ref(), &handle.id, dur, &cancel)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        };
+
+        if let Err(err) = readiness_res {
+            let _ = driver.terminate_tree(&handle.id).await;
+            let scrubbed_err = redactor.redact(&err);
+            let tail = read_log_lines_redacted(&app_log_path, &redactor, 40).join("\n");
+            let msg = if tail.is_empty() {
+                format!("app readiness failed: {scrubbed_err}")
+            } else {
+                format!("app readiness failed: {scrubbed_err}\n{tail}")
+            };
+            return Err(msg);
+        }
+
+        let origin = match manifest.kind {
+            AppKind::Web => {
+                let Some(port) = handle.port else {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err("web app launched without an allocated loopback port".into());
+                };
+                if let Err(err) = self
+                    .gateway
+                    .set_route(app_id, UpstreamTarget::HttpBackend { port })
+                {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err(err);
+                }
+                Some(GatewayServer::app_origin(app_id))
+            }
+            AppKind::NativeGui => None,
+        };
+
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+        let mut runner_pid = None;
+        let mut runner_stop = None;
+        let mut runner_task = None;
+
+        if open_window && manifest.kind == AppKind::Web {
+            let origin_url = origin
+                .clone()
+                .unwrap_or_else(|| GatewayServer::app_origin(app_id));
+            match self.spawn_runner_window(app_id, generation, &manifest, &sandbox_dir, &origin_url)
+            {
+                Ok((pid, stop_tok, task)) => {
+                    runner_pid = Some(pid);
+                    runner_stop = Some(stop_tok);
+                    runner_task = Some(task);
+                }
+                Err(err) => {
+                    self.gateway.remove_route(app_id);
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err(err);
+                }
+            }
+        }
+
+        if self.is_shutting_down() {
+            self.gateway.remove_route(app_id);
+            if let Some(stop_tok) = runner_stop {
+                stop_tok.cancel();
+            }
+            if let Some(task) = runner_task {
+                let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+            }
+            let _ = driver.terminate_tree(&handle.id).await;
+            return Err("daemon is shutting down".into());
+        }
+
+        let backend_watch_stop = CancellationToken::new();
+        let backend_watch_task = self.spawn_backend_watcher(
+            app_id.to_string(),
+            generation,
+            Arc::clone(&driver),
+            handle.id.clone(),
+            backend_watch_stop.clone(),
+        );
+        let entry = ManagedAppEntry {
+            app_id: app_id.to_string(),
+            kind: manifest.kind,
+            handle_id: handle.id,
+            root_pid: handle.root_pid,
+            origin: origin.clone(),
+            runner_pid,
+            runner_stop,
+            runner_task,
+            generation,
+            backend_watch_stop,
+            backend_watch_task: Some(backend_watch_task),
+        };
+        let previous = self
+            .apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(app_id.to_string(), entry);
+        if let Some(prev) = previous {
+            cleanup_entry(driver.as_ref(), prev).await;
+        }
+
+        Ok(LaunchOutcome {
+            app_id: app_id.to_string(),
+            kind: manifest.kind,
+            origin,
+            runner_pid,
+            root_pid: handle.root_pid,
+        })
+    }
+
+    pub async fn stop_app(&self, app_id: &str) -> Result<(), String> {
+        let entry = self
+            .apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id);
+        self.gateway.remove_route(app_id);
+
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+        let Some(driver) = self.driver() else {
+            return Ok(());
+        };
+        cleanup_entry(driver.as_ref(), entry).await;
+        Ok(())
+    }
+
+    pub async fn shutdown_all(&self) {
+        self.begin_shutdown();
+        let entries: Vec<ManagedAppEntry> = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            apps.drain().map(|(_, entry)| entry).collect()
+        };
+        let token_apps: Vec<String> = self
+            .byok_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .map(|(app_id, _)| app_id)
+            .collect();
+
+        for app_id in token_apps {
+            self.gateway.revoke_byok_token(&app_id);
+        }
+
+        let driver = self.driver();
+        for entry in entries {
+            self.gateway.remove_route(&entry.app_id);
+            self.gateway.revoke_byok_token(&entry.app_id);
+            if let Some(ref drv) = driver {
+                cleanup_entry(drv.as_ref(), entry).await;
+            } else {
+                stop_entry_tasks_only(entry).await;
+            }
+        }
+    }
+
+    fn app_launch_lock(&self, app_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = self
+            .launch_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            locks
+                .entry(app_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    fn spawn_runner_window(
+        self: &Arc<Self>,
+        app_id: &str,
+        generation: u64,
+        manifest: &KilnManifest,
+        sandbox_dir: &Path,
+        origin_url: &str,
+    ) -> Result<(u32, CancellationToken, JoinHandle<()>), String> {
+        let runner_exe = std::env::current_exe()
+            .map_err(|e| format!("failed to locate appkilnd executable: {e}"))?
+            .with_file_name("appkiln-runner.exe");
+        if !runner_exe.is_file() {
+            return Err(format!(
+                "appkiln-runner.exe not found next to appkilnd ({})",
+                runner_exe.display()
+            ));
+        }
+        let user_data_dir = sandbox_dir.join(".kiln").join("webview");
+        fs::create_dir_all(&user_data_dir)
+            .map_err(|e| format!("failed to create webview data dir: {e}"))?;
+
+        let width = manifest.window.width.max(320).to_string();
+        let height = manifest.window.height.max(240).to_string();
+        let title = if manifest.window.title.trim().is_empty() {
+            &manifest.name
+        } else {
+            &manifest.window.title
+        };
+
+        let mut cmd = Command::new(&runner_exe);
+        cmd.args([
+            "--mode",
+            "web",
+            "--app-id",
+            app_id,
+            "--title",
+            title,
+            "--url",
+            origin_url,
+        ])
+        .arg("--user-data-dir")
+        .arg(&user_data_dir)
+        .args([
+            "--pac-url",
+            self.gateway.pac_url(),
+            "--width",
+            &width,
+            "--height",
+            &height,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn appkiln-runner.exe: {e}"))?;
+        let pid = child
+            .id()
+            .ok_or_else(|| "spawned appkiln-runner.exe exited immediately".to_string())?;
+
+        let stop_token = CancellationToken::new();
+        let watch_stop = stop_token.clone();
+        let supervisor = Arc::clone(self);
+        let owned_app_id = app_id.to_string();
+
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = watch_stop.cancelled() => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                _ = child.wait() => {
+                    supervisor.on_runner_exited(&owned_app_id, generation).await;
+                }
+            }
+        });
+
+        Ok((pid, stop_token, task))
+    }
+
+    async fn on_runner_exited(&self, app_id: &str, generation: u64) {
+        let entry = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match apps.get(app_id) {
+                Some(existing) if existing.generation == generation => apps.remove(app_id),
+                _ => None,
+            }
+        };
+        let Some(mut entry) = entry else {
+            return;
+        };
+        // Detach our own JoinHandle so cleanup doesn't self-await.
+        entry.runner_task.take();
+        entry.runner_stop.take();
+        self.gateway.remove_route(app_id);
+        if let Some(driver) = self.driver() {
+            cleanup_entry(driver.as_ref(), entry).await;
+        }
+    }
+
+    fn spawn_backend_watcher(
+        self: &Arc<Self>,
+        app_id: String,
+        generation: u64,
+        driver: Arc<WinUserlandSandbox>,
+        handle_id: SandboxHandleId,
+        stop: CancellationToken,
+    ) -> JoinHandle<()> {
+        let supervisor = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(EXIT_WATCH_POLL_INTERVAL);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = interval.tick() => {
+                        match driver.list_pids(&handle_id).await {
+                            Ok(pids) if !pids.is_empty() => continue,
+                            Ok(_) | Err(SandboxError::NotFound(_)) => {
+                                supervisor.on_backend_exited(&app_id, generation, driver.as_ref()).await;
+                                break;
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    async fn on_backend_exited(
+        &self,
+        app_id: &str,
+        generation: u64,
+        driver: &WinUserlandSandbox,
+    ) {
+        let entry = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match apps.get(app_id) {
+                Some(existing) if existing.generation == generation => apps.remove(app_id),
+                _ => None,
+            }
+        };
+        let Some(mut entry) = entry else {
+            return;
+        };
+        // Detach our own JoinHandle so cleanup doesn't self-await.
+        entry.backend_watch_task.take();
+        self.gateway.remove_route(app_id);
+        cleanup_entry(driver, entry).await;
+    }
+}
+
+async fn cleanup_entry(driver: &WinUserlandSandbox, mut entry: ManagedAppEntry) {
+    entry.backend_watch_stop.cancel();
+    if let Some(stop_runner) = entry.runner_stop.take() {
+        stop_runner.cancel();
+    }
+    let _ = driver.terminate_tree(&entry.handle_id).await;
+    if let Some(task) = entry.runner_task.take() {
+        let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+    }
+    if let Some(task) = entry.backend_watch_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+async fn stop_entry_tasks_only(mut entry: ManagedAppEntry) {
+    entry.backend_watch_stop.cancel();
+    if let Some(stop_runner) = entry.runner_stop.take() {
+        stop_runner.cancel();
+    }
+    if let Some(task) = entry.runner_task.take() {
+        let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+    }
+    if let Some(task) = entry.backend_watch_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+fn default_byok_base_url(provider: AiProviderKind) -> &'static str {
+    match provider {
+        AiProviderKind::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL,
+        AiProviderKind::Anthropic => DEFAULT_ANTHROPIC_BASE_URL,
+        AiProviderKind::Gemini => DEFAULT_GEMINI_BASE_URL,
+    }
+}
+
+pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<KilnManifest, String> {
+    let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
+    let workspace_manifest = sandbox_dir.join("workspace").join("kiln.manifest.json");
+
+    let (path, from_workspace) = if sandbox_manifest.is_file() {
+        (sandbox_manifest.clone(), false)
+    } else if workspace_manifest.is_file() {
+        (workspace_manifest, true)
+    } else {
+        return Err(format!("no kiln.manifest.json found for app '{app_id}'"));
+    };
+
+    let mut manifest = KilnManifest::load(&path)
+        .map_err(|e| format!("failed to load manifest {}: {e}", path.display()))?;
+    let id_changed = manifest.id != app_id;
+    if id_changed {
+        manifest.id = app_id.to_string();
+    }
+    if from_workspace || id_changed {
+        manifest
+            .save(&sandbox_manifest)
+            .map_err(|e| format!("failed to normalize manifest: {e}"))?;
+    }
+    Ok(manifest)
+}
+
+fn insert_env_case_insensitive(target: &mut HashMap<String, String>, key: &str, value: String) {
+    if let Some(old_key) = target
+        .keys()
+        .find(|existing| existing.eq_ignore_ascii_case(key))
+        .cloned()
+    {
+        target.remove(&old_key);
+    }
+    target.insert(key.to_string(), value);
+}
+
+fn merge_command_env(
+    cmd_env: &BTreeMap<String, String>,
+    overrides: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    for (k, v) in cmd_env {
+        if overrides.keys().any(|ok| ok.eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        env.insert(k.clone(), v.clone());
+    }
+    env
+}
+
+fn manifest_uses_port_placeholder(manifest: &KilnManifest) -> bool {
+    if manifest.start.args.iter().any(|a| a.contains("{{PORT}}")) {
+        return true;
+    }
+    if manifest.start.env.values().any(|v| v.contains("{{PORT}}")) {
+        return true;
+    }
+    matches!(&manifest.readiness, ReadinessSpec::Http { url, .. } if url.contains("{{PORT}}"))
+}
+
+fn resolve_readiness_url(template: &str, allocated_port: Option<u16>) -> Result<String, String> {
+    if template.contains("{{PORT}}") {
+        let Some(port) = allocated_port else {
+            return Err(format!(
+                "readiness URL {template:?} references {{{{PORT}}}} but no loopback port was allocated"
+            ));
+        };
+        Ok(template.replace("{{PORT}}", &port.to_string()))
+    } else {
+        Ok(template.to_string())
+    }
+}
+
+async fn wait_for_http_ready_with_exit_check(
+    driver: &dyn SandboxDriver,
+    handle_id: &SandboxHandleId,
+    url: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let probe = PortBroker::wait_http_ready(url, timeout);
+    let exit_watcher = async {
+        loop {
+            match driver.list_pids(handle_id).await {
+                Ok(pids) if pids.is_empty() => return,
+                Err(SandboxError::NotFound(_)) => return,
+                _ => {}
+            }
+            tokio::time::sleep(READINESS_EXIT_POLL_INTERVAL).await;
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("launch cancelled".into()),
+        _ = exit_watcher => Err(format!(
+            "sandbox process exited before HTTP endpoint became ready at {url}"
+        )),
+        res = probe => res.map_err(|e| format!("HTTP readiness failed: {e}")),
+    }
+}
+
+fn read_log_lines_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usize) -> Vec<String> {
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    let file_len = meta.len();
+    let skip_partial_first = file_len > MAX_LOG_READ_BYTES;
+    if skip_partial_first {
+        let offset = file_len - MAX_LOG_READ_BYTES;
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return Vec::new();
+        }
+    }
+    let mut buf = Vec::new();
+    if file.take(MAX_LOG_READ_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let slice = if skip_partial_first {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            &buf[..]
+        }
+    } else {
+        &buf[..]
+    };
+    let raw = String::from_utf8_lossy(slice);
+    // Redact before line truncation so secrets spanning bounds never leak.
+    let redacted = redactor.redact(&raw);
+    let lines: Vec<String> = redacted.lines().map(str::to_string).collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].to_vec()
+}

@@ -1,0 +1,715 @@
+use crate::app_runner::ManagedAppSupervisor;
+use async_trait::async_trait;
+use kiln_agent::{
+    AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest, ByokProxyProvisioner,
+    OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
+    OnboardingOrchestrator, OnboardingPhase, ScanReport, SecretPrompter, SecretSubmission,
+};
+use kiln_core::{KilnManifest, KilnRoot, SecretRequirement, Settings};
+use kiln_sandbox::WinUserlandSandbox;
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const MAX_JOB_LOGS: usize = 500;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OnboardingJobSnapshot {
+    pub job_id: String,
+    pub app_id: String,
+    pub phase: OnboardingPhase,
+    pub logs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<ScanReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<ApprovalRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_secrets: Option<Vec<SecretRequirement>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+struct JobEntry {
+    job_id: String,
+    app_id: String,
+    phase: OnboardingPhase,
+    logs: VecDeque<String>,
+    compatibility: Option<ScanReport>,
+    pending_approval: Option<ApprovalRequest>,
+    approval_tx: Option<oneshot::Sender<ApprovalDecision>>,
+    pending_secrets: Option<Vec<SecretRequirement>>,
+    secrets_tx: Option<oneshot::Sender<SecretSubmission>>,
+    error: Option<String>,
+    origin: Option<String>,
+    cancel: CancellationToken,
+    finished: bool,
+    done_tx: watch::Sender<bool>,
+    done_rx: watch::Receiver<bool>,
+}
+
+impl JobEntry {
+    fn snapshot(&self) -> OnboardingJobSnapshot {
+        OnboardingJobSnapshot {
+            job_id: self.job_id.clone(),
+            app_id: self.app_id.clone(),
+            phase: self.phase.clone(),
+            logs: self.logs.iter().cloned().collect(),
+            compatibility: self.compatibility.clone(),
+            pending_approval: self.pending_approval.clone(),
+            pending_secrets: self.pending_secrets.clone(),
+            error: self.error.clone(),
+            origin: self.origin.clone(),
+        }
+    }
+
+    fn push_log(&mut self, line: String) {
+        if self.logs.len() >= MAX_JOB_LOGS {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line);
+    }
+}
+
+pub type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
+pub type OnReadyCallback = Arc<dyn Fn(&KilnRoot, &KilnManifest) + Send + Sync>;
+
+pub struct StartJobParams {
+    pub root: KilnRoot,
+    pub settings: Settings,
+    pub settings_provider: SettingsProvider,
+    pub driver: Arc<WinUserlandSandbox>,
+    pub git_exe: PathBuf,
+    pub provider: Option<Arc<dyn kiln_agent::LlmProvider>>,
+    pub imported: kiln_agent::ImportResult,
+    pub supervisor: Arc<ManagedAppSupervisor>,
+    pub on_ready: OnReadyCallback,
+}
+
+#[derive(Clone, Default)]
+pub struct OnboardingJobManager {
+    jobs: Arc<StdMutex<HashMap<String, JobEntry>>>,
+}
+
+impl OnboardingJobManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn has_active_jobs(&self) -> bool {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .any(|entry| !entry.finished)
+    }
+
+    pub fn get_job(&self, job_id: &str) -> Option<OnboardingJobSnapshot> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(job_id)
+            .map(JobEntry::snapshot)
+    }
+
+    pub fn start_job(&self, params: StartJobParams) -> String {
+        let job_id = Uuid::new_v4().to_string();
+        let app_id = params.imported.app_id.clone();
+        let cancel = CancellationToken::new();
+        let (done_tx, done_rx) = watch::channel(false);
+
+        {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jobs.insert(
+                job_id.clone(),
+                JobEntry {
+                    job_id: job_id.clone(),
+                    app_id: app_id.clone(),
+                    phase: OnboardingPhase::Scanning,
+                    logs: VecDeque::new(),
+                    compatibility: None,
+                    pending_approval: None,
+                    approval_tx: None,
+                    pending_secrets: None,
+                    secrets_tx: None,
+                    error: None,
+                    origin: None,
+                    cancel: cancel.clone(),
+                    finished: false,
+                    done_tx,
+                    done_rx,
+                },
+            );
+        }
+
+        let manager = self.clone();
+        let task_job_id = job_id.clone();
+        let task_app_id = app_id.clone();
+        let task_cancel = cancel.clone();
+
+        tokio::spawn(async move {
+            let approval_prompter = Arc::new(JobApprovalPrompter {
+                manager: manager.clone(),
+                job_id: task_job_id.clone(),
+                cancel: task_cancel.clone(),
+            });
+            let secret_prompter = Arc::new(JobSecretPrompter {
+                manager: manager.clone(),
+                job_id: task_job_id.clone(),
+                cancel: task_cancel.clone(),
+            });
+            let byok_provisioner = Arc::new(JobByokProvisioner {
+                root: params.root.clone(),
+                settings_provider: Arc::clone(&params.settings_provider),
+                supervisor: Arc::clone(&params.supervisor),
+            });
+
+            let sink_manager = manager.clone();
+            let sink_job_id = task_job_id.clone();
+            let sink_app_id = task_app_id.clone();
+            let sink_supervisor = Arc::clone(&params.supervisor);
+            let sink_root = params.root.clone();
+            let event_sink: OnboardingEventSink = Arc::new(move |event| {
+                handle_onboarding_event(
+                    &sink_manager,
+                    &sink_job_id,
+                    &sink_app_id,
+                    &sink_supervisor,
+                    &sink_root,
+                    event,
+                );
+            });
+
+            let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+                root: params.root.clone(),
+                settings: params.settings,
+                driver: params.driver.clone(),
+                git_exe: params.git_exe,
+                provider: params.provider,
+                approval_prompter,
+                secret_prompter: Some(secret_prompter),
+                byok_provisioner: Some(byok_provisioner),
+                config: OnboardingConfig::default(),
+                event_sink: Some(event_sink),
+            });
+
+            let result = orchestrator.run_imported(params.imported, task_cancel.clone()).await;
+
+            match result {
+                Ok(outcome) => {
+                    if task_cancel.is_cancelled() || params.supervisor.is_shutting_down() {
+                        let _ = kiln_sandbox::SandboxDriver::terminate_tree(
+                            params.driver.as_ref(),
+                            &outcome.running_handle.id,
+                        )
+                        .await;
+                        manager.finish_cancelled(&task_job_id);
+                        return;
+                    }
+
+                    match params
+                        .supervisor
+                        .adopt_running(
+                            outcome.app_id.clone(),
+                            outcome.manifest.kind,
+                            Arc::clone(&params.driver),
+                            outcome.running_handle,
+                        )
+                        .await
+                    {
+                        Ok(origin) => {
+                            (params.on_ready)(&params.root, &outcome.manifest);
+                            manager.finish_ready(&task_job_id, origin);
+                        }
+                        Err(err) => {
+                            if task_cancel.is_cancelled() || params.supervisor.is_shutting_down() {
+                                manager.finish_cancelled(&task_job_id);
+                            } else {
+                                let scrubbed =
+                                    params.supervisor.redact_text(&params.root, &task_app_id, &err);
+                                manager.finish_failed(&task_job_id, scrubbed);
+                            }
+                        }
+                    }
+                }
+                Err(AgentError::Cancelled) => {
+                    manager.finish_cancelled(&task_job_id);
+                }
+                Err(AgentError::Unsupported {
+                    reason_en,
+                    reason_zh,
+                    ..
+                }) => {
+                    let msg = format!("{reason_zh} / {reason_en}");
+                    manager.finish_unsupported(&task_job_id, msg);
+                }
+                Err(err) => {
+                    let scrubbed =
+                        params
+                            .supervisor
+                            .redact_text(&params.root, &task_app_id, &err.to_string());
+                    manager.finish_failed(&task_job_id, scrubbed);
+                }
+            }
+        });
+
+        job_id
+    }
+
+    pub fn respond_approval(
+        &self,
+        job_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), String> {
+        let tx = {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = jobs
+                .get_mut(job_id)
+                .ok_or_else(|| format!("onboarding job not found: {job_id}"))?;
+            let Some(pending) = entry.pending_approval.as_ref() else {
+                return Err(format!("onboarding job '{job_id}' has no pending approval"));
+            };
+            if pending.id != approval_id {
+                return Err(format!(
+                    "approval_id mismatch: expected '{}', got '{approval_id}'",
+                    pending.id
+                ));
+            }
+            entry.pending_approval = None;
+            entry
+                .approval_tx
+                .take()
+                .ok_or_else(|| format!("approval channel already consumed for job '{job_id}'"))?
+        };
+        tx.send(decision)
+            .map_err(|_| format!("onboarding job '{job_id}' is no longer waiting for approval"))
+    }
+
+    pub fn can_submit_secrets(&self, app_id: &str, job_id: Option<&str>) -> Result<bool, String> {
+        let jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(target_job_id) = job_id {
+            let entry = jobs
+                .get(target_job_id)
+                .ok_or_else(|| format!("onboarding job not found: {target_job_id}"))?;
+            if entry.app_id != app_id {
+                return Err(format!(
+                    "onboarding job '{target_job_id}' belongs to app '{}', not '{app_id}'",
+                    entry.app_id
+                ));
+            }
+            if entry.secrets_tx.is_none() {
+                return Err(format!(
+                    "onboarding job '{target_job_id}' is not currently awaiting secrets"
+                ));
+            }
+            Ok(true)
+        } else {
+            Ok(jobs
+                .values()
+                .any(|e| !e.finished && e.app_id == app_id && e.secrets_tx.is_some()))
+        }
+    }
+
+    /// Sends secrets to a waiting onboarding job.
+    /// - When `job_id` is `Some`, strictly validates that job exists, matches `app_id`, and is awaiting secrets.
+    /// - When `job_id` is `None`, delivers to an active awaiting job for `app_id` if present; returns `Ok(false)` otherwise.
+    pub fn try_submit_secrets(
+        &self,
+        app_id: &str,
+        job_id: Option<&str>,
+        submission: SecretSubmission,
+    ) -> Result<bool, String> {
+        let tx = {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(target_job_id) = job_id {
+                let entry = jobs
+                    .get_mut(target_job_id)
+                    .ok_or_else(|| format!("onboarding job not found: {target_job_id}"))?;
+                if entry.app_id != app_id {
+                    return Err(format!(
+                        "onboarding job '{target_job_id}' belongs to app '{}', not '{app_id}'",
+                        entry.app_id
+                    ));
+                }
+                if entry.secrets_tx.is_none() {
+                    return Err(format!(
+                        "onboarding job '{target_job_id}' is not currently awaiting secrets"
+                    ));
+                }
+                entry.pending_secrets = None;
+                entry.secrets_tx.take()
+            } else {
+                let found_key = jobs
+                    .iter()
+                    .find(|(_, e)| !e.finished && e.app_id == app_id && e.secrets_tx.is_some())
+                    .map(|(k, _)| k.clone());
+                match found_key {
+                    Some(key) => {
+                        let entry = jobs.get_mut(&key).expect("key found above");
+                        entry.pending_secrets = None;
+                        entry.secrets_tx.take()
+                    }
+                    None => None,
+                }
+            }
+        };
+
+        let Some(tx) = tx else {
+            return Ok(false);
+        };
+        tx.send(submission)
+            .map_err(|_| "onboarding job is no longer waiting for secrets".to_string())?;
+        Ok(true)
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> Result<(), String> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = jobs
+            .get_mut(job_id)
+            .ok_or_else(|| format!("onboarding job not found: {job_id}"))?;
+        entry.cancel.cancel();
+        entry.pending_approval = None;
+        entry.approval_tx.take();
+        entry.pending_secrets = None;
+        entry.secrets_tx.take();
+        Ok(())
+    }
+
+    pub async fn cancel_for_app_and_wait(&self, app_id: &str, timeout: Duration) {
+        let waiters: Vec<watch::Receiver<bool>> = {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut out = Vec::new();
+            for entry in jobs.values_mut() {
+                if entry.app_id == app_id && !entry.finished {
+                    entry.cancel.cancel();
+                    entry.pending_approval = None;
+                    entry.approval_tx.take();
+                    entry.pending_secrets = None;
+                    entry.secrets_tx.take();
+                    out.push(entry.done_rx.clone());
+                }
+            }
+            out
+        };
+        wait_all_done(waiters, timeout).await;
+    }
+
+    pub async fn cancel_all_and_wait(&self, timeout: Duration) {
+        let waiters: Vec<watch::Receiver<bool>> = {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut out = Vec::new();
+            for entry in jobs.values_mut() {
+                if !entry.finished {
+                    entry.cancel.cancel();
+                    entry.pending_approval = None;
+                    entry.approval_tx.take();
+                    entry.pending_secrets = None;
+                    entry.secrets_tx.take();
+                    out.push(entry.done_rx.clone());
+                }
+            }
+            out
+        };
+        wait_all_done(waiters, timeout).await;
+    }
+
+    fn finish_ready(&self, job_id: &str, origin: Option<String>) {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(job_id) {
+            entry.phase = OnboardingPhase::Ready;
+            entry.origin = origin;
+            entry.pending_approval = None;
+            entry.approval_tx.take();
+            entry.pending_secrets = None;
+            entry.secrets_tx.take();
+            entry.error = None;
+            entry.finished = true;
+            let _ = entry.done_tx.send(true);
+        }
+    }
+
+    fn finish_failed(&self, job_id: &str, error: String) {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(job_id) {
+            entry.phase = OnboardingPhase::Failed;
+            entry.error = Some(error.clone());
+            entry.push_log(format!("[error] {error}"));
+            entry.pending_approval = None;
+            entry.approval_tx.take();
+            entry.pending_secrets = None;
+            entry.secrets_tx.take();
+            entry.finished = true;
+            let _ = entry.done_tx.send(true);
+        }
+    }
+
+    fn finish_unsupported(&self, job_id: &str, error: String) {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(job_id) {
+            entry.phase = OnboardingPhase::Unsupported;
+            entry.error = Some(error);
+            entry.pending_approval = None;
+            entry.approval_tx.take();
+            entry.pending_secrets = None;
+            entry.secrets_tx.take();
+            entry.finished = true;
+            let _ = entry.done_tx.send(true);
+        }
+    }
+
+    fn finish_cancelled(&self, job_id: &str) {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(job_id) {
+            entry.phase = OnboardingPhase::Cancelled;
+            entry.pending_approval = None;
+            entry.approval_tx.take();
+            entry.pending_secrets = None;
+            entry.secrets_tx.take();
+            entry.finished = true;
+            let _ = entry.done_tx.send(true);
+        }
+    }
+}
+
+async fn wait_all_done(waiters: Vec<watch::Receiver<bool>>, timeout: Duration) {
+    if waiters.is_empty() {
+        return;
+    }
+    let _ = tokio::time::timeout(timeout, async {
+        for mut rx in waiters {
+            let _ = rx.wait_for(|&done| done).await;
+        }
+    })
+    .await;
+}
+
+fn handle_onboarding_event(
+    manager: &OnboardingJobManager,
+    job_id: &str,
+    app_id: &str,
+    supervisor: &ManagedAppSupervisor,
+    root: &KilnRoot,
+    event: OnboardingEvent,
+) {
+    let mut jobs = manager
+        .jobs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(entry) = jobs.get_mut(job_id) else {
+        return;
+    };
+    if entry.finished {
+        return;
+    }
+    match event {
+        OnboardingEvent::PhaseChanged { phase } => {
+            // Delay terminal Ready/Failed/Cancelled until the outer task finishes adoption/cleanup.
+            if !matches!(
+                phase,
+                OnboardingPhase::Ready | OnboardingPhase::Failed | OnboardingPhase::Cancelled
+            ) {
+                entry.phase = phase;
+            }
+        }
+        OnboardingEvent::CompatibilityVerdict { report } => {
+            entry.compatibility = Some(report);
+        }
+        OnboardingEvent::LogLine { source, line } => {
+            let safe = supervisor.redact_text(root, app_id, &line);
+            let formatted = format!("[{source}] {safe}");
+            entry.push_log(formatted.clone());
+            supervisor.record_log_line(app_id, formatted);
+        }
+        OnboardingEvent::ToolActivity {
+            tool_name,
+            summary,
+            is_error,
+        } => {
+            let tag = if is_error { "tool-error" } else { "tool" };
+            let safe = supervisor.redact_text(root, app_id, &summary);
+            entry.push_log(format!("[{tag}:{tool_name}] {safe}"));
+        }
+        OnboardingEvent::RuntimeProgress { progress } => {
+            if progress.stage != "downloading" {
+                entry.push_log(format!("[runtime:{}] {}", progress.runtime, progress.stage));
+            }
+        }
+        OnboardingEvent::ApprovalRequested { request } => {
+            if entry.pending_approval.is_none() {
+                entry.pending_approval = Some(request);
+            }
+        }
+        OnboardingEvent::SecretsRequested { requirements, .. } => {
+            if entry.pending_secrets.is_none() {
+                entry.pending_secrets = Some(requirements);
+            }
+        }
+        OnboardingEvent::Imported { .. }
+        | OnboardingEvent::AiTextDelta { .. }
+        | OnboardingEvent::Completed { .. }
+        | OnboardingEvent::Failed { .. }
+        | OnboardingEvent::Cancelled => {}
+    }
+}
+
+struct JobApprovalPrompter {
+    manager: OnboardingJobManager,
+    job_id: String,
+    cancel: CancellationToken,
+}
+
+#[async_trait]
+impl ApprovalPrompter for JobApprovalPrompter {
+    async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        if self.cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut jobs = self
+                .manager
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = jobs.get_mut(&self.job_id) else {
+                return Err(AgentError::Cancelled);
+            };
+            if entry.cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            entry.pending_approval = Some(req);
+            entry.approval_tx = Some(tx);
+        }
+
+        let res = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(AgentError::Cancelled),
+            recv = rx => recv.map_err(|_| AgentError::Cancelled),
+        };
+
+        let mut jobs = self
+            .manager
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(&self.job_id) {
+            entry.pending_approval = None;
+            entry.approval_tx.take();
+        }
+        res
+    }
+}
+
+struct JobSecretPrompter {
+    manager: OnboardingJobManager,
+    job_id: String,
+    cancel: CancellationToken,
+}
+
+#[async_trait]
+impl SecretPrompter for JobSecretPrompter {
+    async fn request_secrets(
+        &self,
+        _app_id: &str,
+        reqs: Vec<SecretRequirement>,
+    ) -> Result<SecretSubmission, AgentError> {
+        if self.cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut jobs = self
+                .manager
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = jobs.get_mut(&self.job_id) else {
+                return Err(AgentError::Cancelled);
+            };
+            if entry.cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            entry.phase = OnboardingPhase::AwaitingSecrets;
+            entry.pending_secrets = Some(reqs);
+            entry.secrets_tx = Some(tx);
+        }
+
+        let res = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(AgentError::Cancelled),
+            recv = rx => recv.map_err(|_| AgentError::Cancelled),
+        };
+
+        let mut jobs = self
+            .manager
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(&self.job_id) {
+            entry.pending_secrets = None;
+            entry.secrets_tx.take();
+        }
+        res
+    }
+}
+
+struct JobByokProvisioner {
+    root: KilnRoot,
+    settings_provider: SettingsProvider,
+    supervisor: Arc<ManagedAppSupervisor>,
+}
+
+#[async_trait]
+impl ByokProxyProvisioner for JobByokProvisioner {
+    async fn provision_byok(&self, app_id: &str) -> Result<HashMap<String, String>, AgentError> {
+        let settings = (self.settings_provider)();
+        let lease = self
+            .supervisor
+            .get_or_enable_byok_proxy(&self.root, &settings, app_id)
+            .map_err(AgentError::ToolExecution)?;
+        let mut env = HashMap::new();
+        env.insert("OPENAI_BASE_URL".into(), lease.base_url);
+        env.insert("OPENAI_API_KEY".into(), lease.token);
+        Ok(env)
+    }
+}

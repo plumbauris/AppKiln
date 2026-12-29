@@ -1,20 +1,33 @@
+use crate::app_runner::{GatewayHolder, ManagedAppSupervisor};
+use crate::jobs::{OnboardingJobManager, OnReadyCallback, SettingsProvider, StartJobParams};
 use async_trait::async_trait;
-use kiln_core::{KilnCoreError, KilnRoot, RegistryDb, SecretStore, Settings};
+use kiln_agent::{
+    build_provider, import_source, list_builtin_templates, scan_workspace, ApprovalDecision,
+    ImportSource, LlmProvider, SecretSubmission,
+};
+use kiln_core::{
+    AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot, RegistryDb,
+    SecretRequirement, SecretStore, Settings,
+};
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
-use kiln_sandbox::{RuntimeCatalog, RuntimeManager};
+use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandbox};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 const DEFAULT_IDLE_EXIT_SECS: u64 = 10;
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SHUTDOWN_FLUSH_DELAY: Duration = Duration::from_millis(25);
+const SHUTDOWN_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DELETE_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DELETE_DIR_MAX_RETRIES: usize = 10;
+const DELETE_DIR_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_SHIM_SEARCH_DEPTH: usize = 6;
 
 pub struct DaemonConfig {
@@ -26,7 +39,7 @@ pub struct DaemonConfig {
 
 struct KilnContext {
     root: KilnRoot,
-    registry: RegistryDb,
+    registry: Arc<StdMutex<RegistryDb>>,
     settings: Settings,
     runtime_manager: RuntimeManager,
 }
@@ -41,11 +54,12 @@ impl KilnContext {
         let settings = Settings::load_or_default(&settings_path)
             .map_err(|e| format!("failed to load settings.json: {e}"))?;
         copy_sitecustomize_if_present(&root)?;
-        let runtime_manager = RuntimeManager::new(root.clone(), RuntimeCatalog::default_windows_x64());
+        let runtime_manager =
+            RuntimeManager::new(root.clone(), RuntimeCatalog::default_windows_x64());
 
         Ok(Self {
             root,
-            registry,
+            registry: Arc::new(StdMutex::new(registry)),
             settings,
             runtime_manager,
         })
@@ -75,8 +89,12 @@ impl DaemonState {
             .is_some_and(|ctx| ctx.settings.tray_keep_alive)
     }
 
-    fn is_idle(&self) -> bool {
-        self.active_clients.is_empty() && self.running_apps.is_empty() && !self.tray_keep_alive()
+    fn is_idle(&self, has_active_jobs: bool, has_managed_apps: bool) -> bool {
+        self.active_clients.is_empty()
+            && self.running_apps.is_empty()
+            && !has_active_jobs
+            && !has_managed_apps
+            && !self.tray_keep_alive()
     }
 
     fn touch_activity(&mut self) {
@@ -106,8 +124,15 @@ impl DaemonState {
         pruned
     }
 
-    fn snapshot_status(&self, gateway_port: u16, pac_url: &str) -> DaemonStatus {
-        let mut running_apps: Vec<String> = self.running_apps.keys().cloned().collect();
+    fn snapshot_status(
+        &self,
+        gateway_port: u16,
+        pac_url: &str,
+        managed_running_apps: Vec<String>,
+    ) -> DaemonStatus {
+        let mut running_set: HashSet<String> = self.running_apps.keys().cloned().collect();
+        running_set.extend(managed_running_apps);
+        let mut running_apps: Vec<String> = running_set.into_iter().collect();
         running_apps.sort();
         DaemonStatus {
             pid: std::process::id(),
@@ -124,39 +149,384 @@ impl DaemonState {
 }
 
 struct DaemonHandler {
-    gateway_port: u16,
-    pac_url: String,
-    gateway: StdMutex<Option<GatewayServer>>,
+    gateway: Arc<GatewayHolder>,
+    supervisor: Arc<ManagedAppSupervisor>,
+    jobs: OnboardingJobManager,
+    settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
 }
 
 impl DaemonHandler {
     fn status_value(&self, state: &DaemonState) -> Result<Value, RpcError> {
-        serde_json::to_value(state.snapshot_status(self.gateway_port, &self.pac_url))
-            .map_err(|e| RpcError::internal(format!("failed to serialize status: {e}")))
+        let managed = self.supervisor.running_app_ids();
+        serde_json::to_value(state.snapshot_status(
+            self.gateway.port(),
+            self.gateway.pac_url(),
+            managed,
+        ))
+        .map_err(|e| RpcError::internal(format!("failed to serialize status: {e}")))
     }
 
-    fn set_route(&self, app_id: &str, target: UpstreamTarget) -> Result<(), RpcError> {
-        let guard = self
-            .gateway
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(gateway) = guard.as_ref() else {
-            return Err(RpcError::internal("gateway is shutting down"));
+    async fn snapshot_context(
+        &self,
+    ) -> Result<(KilnRoot, Settings, RuntimeManager, Arc<StdMutex<RegistryDb>>), RpcError> {
+        let mut state = self.state.lock().await;
+        state.touch_activity();
+        let ctx = require_context(&state)?;
+        Ok((
+            ctx.root.clone(),
+            ctx.settings.clone(),
+            ctx.runtime_manager.clone(),
+            Arc::clone(&ctx.registry),
+        ))
+    }
+
+    async fn touch_activity(&self) {
+        let mut state = self.state.lock().await;
+        state.touch_activity();
+    }
+
+    fn settings_provider(&self) -> SettingsProvider {
+        let cache = Arc::clone(&self.settings_cache);
+        Arc::new(move || {
+            cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
+    }
+
+    async fn handle_import_source(&self, params: Value) -> Result<Value, RpcError> {
+        if self.supervisor.is_shutting_down() {
+            return Err(RpcError::invalid_request("daemon is shutting down"));
+        }
+        let source = parse_import_source(&params)?;
+        let preferred_name = optional_trimmed_str(&params, "name")?;
+
+        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        let driver = self
+            .supervisor
+            .driver()
+            .ok_or_else(|| RpcError::invalid_request("kiln_root is not configured"))?;
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let provider = build_optional_provider(&root, &settings);
+
+        // Perform import I/O outside DaemonState lock so polling/control RPCs stay responsive.
+        let imported = import_source(
+            &root,
+            &source,
+            preferred_name.as_deref(),
+            &git_exe,
+            &settings.mirror_config,
+        )
+        .await
+        .map_err(|e| RpcError::invalid_request(e.to_string()))?;
+
+        let initial_kind = KilnManifest::load(&imported.workspace_dir.join("kiln.manifest.json"))
+            .map(|m| m.kind)
+            .unwrap_or(AppKind::Web);
+        let now = current_utc_rfc3339();
+        let record = AppRecord {
+            id: imported.app_id.clone(),
+            name: imported.name.clone(),
+            state: AppState::Importing,
+            kind: initial_kind,
+            sandbox_path: imported.sandbox_dir.clone(),
+            shortcut_paths: vec![],
+            installed_tag: None,
+            created_at: now.clone(),
+            updated_at: now,
         };
-        gateway.set_route(app_id, target);
-        Ok(())
+        {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .upsert_app(&record)
+                .map_err(|e| RpcError::internal(format!("failed to insert app record: {e}")))?;
+        }
+
+        let app_id = imported.app_id.clone();
+        let on_ready_registry = Arc::clone(&registry);
+        let on_ready: OnReadyCallback = Arc::new(move |job_root: &KilnRoot, manifest: &KilnManifest| {
+            let now = current_utc_rfc3339();
+            let guard = on_ready_registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let created_at = guard
+                .get_app(&manifest.id)
+                .ok()
+                .flatten()
+                .map(|r| r.created_at)
+                .unwrap_or_else(|| now.clone());
+            let sandbox_path = job_root
+                .try_sandbox_dir(&manifest.id)
+                .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
+            let record = AppRecord {
+                id: manifest.id.clone(),
+                name: manifest.name.clone(),
+                state: AppState::Draft,
+                kind: manifest.kind,
+                sandbox_path,
+                shortcut_paths: vec![],
+                installed_tag: None,
+                created_at,
+                updated_at: now,
+            };
+            let _ = guard.upsert_app(&record);
+        });
+
+        let job_id = self.jobs.start_job(StartJobParams {
+            root,
+            settings,
+            settings_provider: self.settings_provider(),
+            driver,
+            git_exe,
+            provider,
+            imported,
+            supervisor: Arc::clone(&self.supervisor),
+            on_ready,
+        });
+
+        self.touch_activity().await;
+        Ok(json!({
+            "job_id": job_id,
+            "app_id": app_id,
+        }))
     }
 
-    fn take_gateway(&self) -> Option<GatewayServer> {
-        self.gateway
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+    async fn handle_submit_app_secrets(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let job_id = optional_trimmed_str(&params, "job_id")?;
+        let secrets = parse_string_map(&params, "secrets")?;
+        let enable_byok_proxy = optional_bool(&params, "enable_byok_proxy")?.unwrap_or(false);
+
+        let (root, settings, _, _) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+
+        // Validate any target onboarding job before mutating DPAPI secrets or BYOK state.
+        let has_waiting_job = self
+            .jobs
+            .can_submit_secrets(&app_id, job_id.as_deref())
+            .map_err(RpcError::invalid_request)?;
+
+        let secrets_path = root
+            .try_app_secrets_path(&app_id)
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        let mut non_empty_secrets = HashMap::new();
+        for (key, value) in secrets {
+            let trimmed_key = key.trim();
+            if trimmed_key.is_empty() || trimmed_key.contains('\0') || trimmed_key.contains('=') {
+                return Err(RpcError::invalid_params(format!(
+                    "invalid secret key name: {trimmed_key:?}"
+                )));
+            }
+            if value.is_empty() {
+                continue;
+            }
+            SecretStore::set_secret(&secrets_path, trimmed_key, &value).map_err(|e| {
+                RpcError::internal(format!("failed to persist app secret '{trimmed_key}': {e}"))
+            })?;
+            non_empty_secrets.insert(trimmed_key.to_string(), value);
+        }
+
+        if enable_byok_proxy {
+            self.supervisor
+                .enable_byok_proxy(&root, &settings, &app_id)
+                .map_err(RpcError::internal)?;
+        } else if !has_waiting_job {
+            self.supervisor.revoke_byok_proxy(&root, &app_id);
+        }
+
+        if has_waiting_job {
+            self.jobs
+                .try_submit_secrets(
+                    &app_id,
+                    job_id.as_deref(),
+                    SecretSubmission {
+                        env_values: non_empty_secrets,
+                        enable_byok_proxy,
+                    },
+                )
+                .map_err(RpcError::invalid_request)?;
+        }
+
+        let byok_enabled = self.supervisor.is_byok_enabled(&root, &app_id);
+        Ok(json!({
+            "ok": true,
+            "byok_proxy_enabled": byok_enabled,
+        }))
     }
 
-    fn handle_locked(&self, state: &mut DaemonState, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn handle_launch_app(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
+        let (root, settings, _, _) = self.snapshot_context().await?;
+
+        let outcome = self
+            .supervisor
+            .launch_app(&root, &settings, &app_id, open_window)
+            .await
+            .map_err(RpcError::internal)?;
+        self.touch_activity().await;
+        serde_json::to_value(outcome)
+            .map_err(|e| RpcError::internal(format!("failed to serialize launch outcome: {e}")))
+    }
+
+    async fn handle_stop_app(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.supervisor
+            .stop_app(&app_id)
+            .await
+            .map_err(RpcError::internal)?;
+        self.touch_activity().await;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_get_app_logs(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let tail = optional_usize(&params, "tail")?;
+        let (root, _, _, _) = self.snapshot_context().await?;
+        let lines = self
+            .supervisor
+            .get_app_logs(&root, &app_id, tail)
+            .map_err(RpcError::internal)?;
+        Ok(json!({ "lines": lines }))
+    }
+
+    async fn handle_get_app_secret_status(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, _, _, _) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let secrets_path = root
+            .try_app_secrets_path(&app_id)
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        let configured_keys = SecretStore::list_keys(&secrets_path)
+            .map_err(|e| RpcError::internal(format!("failed to list app secrets: {e}")))?;
+        let byok_proxy_enabled = self.supervisor.is_byok_enabled(&root, &app_id);
+
+        let mut required: Vec<SecretRequirement> = read_manifest_if_present(&sandbox_dir)
+            .map(|m| m.required_secrets)
+            .unwrap_or_default();
+        let workspace_dir = sandbox_dir.join("workspace");
+        if workspace_dir.is_dir() {
+            if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || scan_workspace(&workspace_dir)).await {
+                let mut seen: HashSet<String> = required.iter().map(|r| r.env.clone()).collect();
+                for req in report.detected_secrets {
+                    if seen.insert(req.env.clone()) {
+                        required.push(req);
+                    }
+                }
+            }
+        }
+
+        Ok(json!({
+            "configured_keys": configured_keys,
+            "byok_proxy_enabled": byok_proxy_enabled,
+            "required": required,
+        }))
+    }
+
+    async fn handle_revoke_byok_proxy(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, _, _, _) = self.snapshot_context().await?;
+        self.supervisor.revoke_byok_proxy(&root, &app_id);
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_delete_app(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+
+        // Cancel active onboarding jobs for this app first so nothing writes to <sandbox> during deletion.
+        self.jobs
+            .cancel_for_app_and_wait(&app_id, DELETE_JOB_WAIT_TIMEOUT)
+            .await;
+
+        self.supervisor
+            .stop_app(&app_id)
+            .await
+            .map_err(RpcError::internal)?;
+        self.supervisor.revoke_byok_proxy(&root, &app_id);
+        self.supervisor.clear_log_buffer(&app_id);
+
+        if sandbox_dir.exists() {
+            let dir_to_remove = sandbox_dir.clone();
+            tokio::task::spawn_blocking(move || remove_dir_all_with_retry(&dir_to_remove))
+                .await
+                .map_err(|e| RpcError::internal(format!("delete cleanup task failed: {e}")))?
+                .map_err(|e| {
+                    RpcError::internal(format!(
+                        "failed to remove sandbox directory {}: {e}",
+                        sandbox_dir.display()
+                    ))
+                })?;
+        }
+
+        {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .delete_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to delete app record: {e}")))?;
+        }
+        {
+            let mut state = self.state.lock().await;
+            state.running_apps.remove(&app_id);
+            state.touch_activity();
+        }
+
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_ensure_runtime(&self, params: Value) -> Result<Value, RpcError> {
+        let raw_kind = required_non_empty_str(&params, "kind")?;
+        let kind = parse_runtime_kind(raw_kind)?;
+        let (_, settings, runtime_manager, _) = self.snapshot_context().await?;
+        let binary_path = runtime_manager
+            .ensure_runtime_with_config(
+                kind,
+                settings.mirror_preset,
+                &settings.mirror_config,
+                None,
+            )
+            .await
+            .map_err(|e| RpcError::internal(format!("failed to ensure runtime '{kind}': {e}")))?;
+        self.touch_activity().await;
+        Ok(json!({
+            "ok": true,
+            "kind": kind.as_str(),
+            "binary_path": binary_path.to_string_lossy(),
+        }))
+    }
+
+    fn handle_locked(
+        &self,
+        state: &mut DaemonState,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         state.touch_activity();
         match method {
             "ping" => Ok(json!({
@@ -184,17 +554,27 @@ impl DaemonHandler {
                 let mut merged = serde_json::to_value(&ctx.settings)
                     .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
                 merge_json_object(&mut merged, patch);
-                let next: Settings = serde_json::from_value(merged)
-                    .map_err(|e| RpcError::invalid_params(format!("invalid settings payload: {e}")))?;
+                let next: Settings = serde_json::from_value(merged).map_err(|e| {
+                    RpcError::invalid_params(format!("invalid settings payload: {e}"))
+                })?;
                 let settings_path = settings_file_path(&ctx.root);
                 next.save(&settings_path)
                     .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
                 ctx.settings = next.clone();
+                *self
+                    .settings_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
                 state.touch_activity();
                 serde_json::to_value(next)
                     .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
             }
             "set_kiln_root" => {
+                if self.jobs.has_active_jobs() || self.supervisor.has_running_apps() {
+                    return Err(RpcError::invalid_request(
+                        "cannot switch kiln_root while onboarding jobs or managed apps are running",
+                    ));
+                }
                 let root_str = required_non_empty_str(&params, "root")?;
                 let kiln_root = KilnRoot::new(PathBuf::from(root_str))
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -206,6 +586,14 @@ impl DaemonHandler {
                         })?;
                     }
                 }
+                *self
+                    .settings_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = ctx.settings.clone();
+                self.supervisor.set_driver(Arc::new(WinUserlandSandbox::new(
+                    ctx.root.clone(),
+                    ctx.settings.clone(),
+                )));
                 state.context = Some(ctx);
                 state.touch_activity();
                 self.status_value(state)
@@ -233,21 +621,57 @@ impl DaemonHandler {
             }
             "list_apps" => {
                 let ctx = require_context(state)?;
-                let apps = ctx
+                let guard = ctx
                     .registry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let apps = guard
                     .list_apps()
                     .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?;
                 Ok(json!({ "apps": apps }))
+            }
+            "list_templates" => Ok(json!({ "templates": list_builtin_templates() })),
+            "get_onboarding_job" => {
+                let job_id = required_non_empty_str(&params, "job_id")?;
+                let snapshot = self
+                    .jobs
+                    .get_job(job_id)
+                    .ok_or_else(|| RpcError::invalid_request(format!("onboarding job not found: {job_id}")))?;
+                serde_json::to_value(snapshot)
+                    .map_err(|e| RpcError::internal(format!("failed to serialize job: {e}")))
+            }
+            "respond_approval" => {
+                let job_id = required_non_empty_str(&params, "job_id")?;
+                let approval_id = required_non_empty_str(&params, "approval_id")?;
+                let decision_val = params.get("decision").cloned().ok_or_else(|| {
+                    RpcError::invalid_params("missing required field 'decision'")
+                })?;
+                let decision: ApprovalDecision = serde_json::from_value(decision_val).map_err(|e| {
+                    RpcError::invalid_params(format!("invalid approval decision: {e}"))
+                })?;
+                self.jobs
+                    .respond_approval(job_id, approval_id, decision)
+                    .map_err(RpcError::invalid_request)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cancel_onboarding" => {
+                let job_id = required_non_empty_str(&params, "job_id")?;
+                self.jobs
+                    .cancel_job(job_id)
+                    .map_err(RpcError::invalid_request)?;
+                Ok(json!({ "ok": true }))
             }
             "register_route" => {
                 let raw_app_id = required_non_empty_str(&params, "app_id")?;
                 let app_id = validate_and_normalize_app_id(raw_app_id)?;
                 let target = parse_route_target(&params)?;
-                self.set_route(&app_id, target)?;
+                self.gateway
+                    .set_route(&app_id, target)
+                    .map_err(RpcError::internal)?;
                 Ok(json!({
                     "app_id": app_id,
                     "origin": GatewayServer::app_origin(&app_id),
-                    "pac_url": self.pac_url,
+                    "pac_url": self.gateway.pac_url(),
                 }))
             }
             "register_client" => {
@@ -309,8 +733,21 @@ impl DaemonHandler {
 #[async_trait]
 impl RpcHandler for DaemonHandler {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let mut state = self.state.lock().await;
-        self.handle_locked(&mut state, method, params)
+        match method {
+            "import_source" => self.handle_import_source(params).await,
+            "submit_app_secrets" => self.handle_submit_app_secrets(params).await,
+            "launch_app" => self.handle_launch_app(params).await,
+            "stop_app" => self.handle_stop_app(params).await,
+            "get_app_logs" => self.handle_get_app_logs(params).await,
+            "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
+            "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
+            "delete_app" => self.handle_delete_app(params).await,
+            "ensure_runtime" => self.handle_ensure_runtime(params).await,
+            _ => {
+                let mut state = self.state.lock().await;
+                self.handle_locked(&mut state, method, params)
+            }
+        }
     }
 }
 
@@ -329,17 +766,31 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         config.bootstrap_path.as_deref(),
     )?;
 
-    let gateway = GatewayServer::start()
+    let gateway_server = GatewayServer::start()
         .await
         .map_err(|e| format!("failed to start kiln-gateway: {e}"))?;
-    let gateway_port = gateway.port();
-    let pac_url = gateway.pac_url();
+    let gateway = Arc::new(GatewayHolder::new(gateway_server));
     let shutdown = CancellationToken::new();
 
+    let initial_settings = initial_context
+        .as_ref()
+        .map(|ctx| ctx.settings.clone())
+        .unwrap_or_default();
+    let initial_driver = initial_context
+        .as_ref()
+        .map(|ctx| Arc::new(WinUserlandSandbox::new(ctx.root.clone(), ctx.settings.clone())));
+    let supervisor = Arc::new(ManagedAppSupervisor::new(
+        initial_driver,
+        Arc::clone(&gateway),
+        shutdown.clone(),
+    ));
+    let jobs = OnboardingJobManager::new();
+
     let handler = Arc::new(DaemonHandler {
-        gateway_port,
-        pac_url,
-        gateway: StdMutex::new(Some(gateway)),
+        gateway: Arc::clone(&gateway),
+        supervisor: Arc::clone(&supervisor),
+        jobs: jobs.clone(),
+        settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
             context: initial_context,
@@ -361,9 +812,11 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                 biased;
                 _ = watchdog_shutdown.cancelled() => break,
                 _ = interval.tick() => {
+                    let has_jobs = watchdog_handler.jobs.has_active_jobs();
+                    let has_managed = watchdog_handler.supervisor.has_running_apps();
                     let mut state = watchdog_handler.state.lock().await;
                     state.prune_dead_pids();
-                    if !state.is_idle() {
+                    if !state.is_idle(has_jobs, has_managed) {
                         state.touch_activity();
                         continue;
                     }
@@ -381,8 +834,14 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     shutdown.cancel();
     let _ = watchdog.await;
 
-    if let Some(gateway) = handler.take_gateway() {
-        gateway.shutdown().await;
+    // Prevent any finishing onboarding job from adopting a new running handle,
+    // cancel all active jobs cleanly, then terminate every managed app tree and runner child.
+    supervisor.begin_shutdown();
+    jobs.cancel_all_and_wait(SHUTDOWN_JOB_WAIT_TIMEOUT).await;
+    supervisor.shutdown_all().await;
+
+    if let Some(gateway_server) = gateway.take() {
+        gateway_server.shutdown().await;
     }
 
     serve_result.map_err(|e| format!("IPC server error: {e}"))
@@ -403,19 +862,185 @@ fn resolve_initial_context(
     };
 
     match KilnRoot::load_bootstrap(bp) {
-        Ok(Some(root_path)) => match KilnRoot::new(root_path).map_err(|e| e.to_string()).and_then(KilnContext::open) {
+        Ok(Some(root_path)) => match KilnRoot::new(root_path)
+            .map_err(|e| e.to_string())
+            .and_then(KilnContext::open)
+        {
             Ok(ctx) => Ok(Some(ctx)),
             Err(err) => {
-                eprintln!("warning: starting unconfigured; failed to initialize KilnRoot from {}: {err}", bp.display());
+                eprintln!(
+                    "warning: starting unconfigured; failed to initialize KilnRoot from {}: {err}",
+                    bp.display()
+                );
                 Ok(None)
             }
         },
         Ok(None) => Ok(None),
         Err(err) => {
-            eprintln!("warning: starting unconfigured; failed to read bootstrap {}: {err}", bp.display());
+            eprintln!(
+                "warning: starting unconfigured; failed to read bootstrap {}: {err}",
+                bp.display()
+            );
             Ok(None)
         }
     }
+}
+
+fn build_optional_provider(root: &KilnRoot, settings: &Settings) -> Option<Arc<dyn LlmProvider>> {
+    let key_name = settings.ai.provider.secret_key_name();
+    let api_key = SecretStore::get_secret(&root.secrets_path(), key_name)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    build_provider(&settings.ai, api_key).ok()
+}
+
+fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {
+    let source_type = required_non_empty_str(params, "source_type")?;
+    match source_type {
+        "git" => {
+            let url = required_non_empty_str(params, "url")?;
+            Ok(ImportSource::GitUrl {
+                url: url.to_string(),
+            })
+        }
+        "local_dir" => {
+            let path = required_non_empty_str(params, "path")?;
+            Ok(ImportSource::LocalDir {
+                path: PathBuf::from(path),
+            })
+        }
+        "zip" => {
+            let path = required_non_empty_str(params, "path")?;
+            Ok(ImportSource::ZipFile {
+                path: PathBuf::from(path),
+            })
+        }
+        "template" => {
+            let template_id = required_non_empty_str(params, "template_id")?;
+            Ok(ImportSource::Template {
+                template_id: template_id.to_string(),
+            })
+        }
+        other => Err(RpcError::invalid_params(format!(
+            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', or 'template'"
+        ))),
+    }
+}
+
+fn parse_runtime_kind(raw: &str) -> Result<RuntimeKind, RpcError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "uv" => Ok(RuntimeKind::Uv),
+        "node" => Ok(RuntimeKind::Node),
+        "pnpm" => Ok(RuntimeKind::Pnpm),
+        "mingit" | "min_git" | "git" => Ok(RuntimeKind::MinGit),
+        other => Err(RpcError::invalid_params(format!(
+            "unsupported runtime kind '{other}'; expected 'uv', 'node', 'pnpm', or 'mingit'"
+        ))),
+    }
+}
+
+fn remove_dir_all_with_retry(dir: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..DELETE_DIR_MAX_RETRIES {
+        if !dir.exists() {
+            return Ok(());
+        }
+        clear_readonly_recursive(dir);
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < DELETE_DIR_MAX_RETRIES {
+                    std::thread::sleep(DELETE_DIR_RETRY_DELAY);
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove sandbox directory")))
+}
+
+fn read_manifest_if_present(sandbox_dir: &Path) -> Option<KilnManifest> {
+    let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
+    if is_regular_non_reparse_file(&sandbox_manifest) {
+        if let Ok(m) = KilnManifest::load(&sandbox_manifest) {
+            return Some(m);
+        }
+    }
+    let workspace_manifest = sandbox_dir.join("workspace").join("kiln.manifest.json");
+    if is_regular_non_reparse_file(&workspace_manifest) {
+        return KilnManifest::load(&workspace_manifest).ok();
+    }
+    None
+}
+
+fn is_regular_non_reparse_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !is_reparse_or_symlink(&m) && m.is_file())
+        .unwrap_or(false)
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn clear_readonly_recursive(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if is_reparse_or_symlink(&meta) {
+                continue;
+            }
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&path, perms);
+            }
+            if meta.is_dir() {
+                clear_readonly_recursive(&path);
+            }
+        }
+    }
+}
+
+fn current_utc_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = (secs / 86_400) as i64;
+    let secs_of_day = secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 fn settings_file_path(root: &KilnRoot) -> PathBuf {
@@ -451,6 +1076,63 @@ fn required_non_empty_str<'a>(params: &'a Value, field: &str) -> Result<&'a str,
         )));
     }
     Ok(val)
+}
+
+fn optional_trimmed_str(params: &Value, field: &str) -> Result<Option<String>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a string"
+        ))),
+    }
+}
+
+fn optional_bool(params: &Value, field: &str) -> Result<Option<bool>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a boolean"
+        ))),
+    }
+}
+
+fn optional_usize(params: &Value, field: &str) -> Result<Option<usize>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a non-negative integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn parse_string_map(params: &Value, field: &str) -> Result<HashMap<String, String>, RpcError> {
+    let Some(val) = params.get(field) else {
+        return Ok(HashMap::new());
+    };
+    if val.is_null() {
+        return Ok(HashMap::new());
+    }
+    let obj = val
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a JSON object")))?;
+    let mut map = HashMap::with_capacity(obj.len());
+    for (k, v) in obj {
+        let s = v.as_str().ok_or_else(|| {
+            RpcError::invalid_params(format!("value for '{field}.{k}' must be a string"))
+        })?;
+        map.insert(k.clone(), s.to_string());
+    }
+    Ok(map)
 }
 
 fn optional_pid(params: &Value, field: &str) -> Result<Option<u32>, RpcError> {
@@ -584,7 +1266,17 @@ mod tests {
         );
 
         let too_long = "a".repeat(kiln_core::MAX_APP_ID_LEN + 1);
-        for bad in ["", "..", "a..b", "a b", "-lead", "_lead", "a/b", "a\\b", too_long.as_str()] {
+        for bad in [
+            "",
+            "..",
+            "a..b",
+            "a b",
+            "-lead",
+            "_lead",
+            "a/b",
+            "a\\b",
+            too_long.as_str(),
+        ] {
             assert!(
                 validate_and_normalize_app_id(bad).is_err(),
                 "expected app_id {bad:?} to be rejected"
@@ -601,5 +1293,15 @@ mod tests {
         assert!(required_pid(&json!({}), "pid").is_err());
         assert!(required_pid(&json!({ "pid": "42" }), "pid").is_err());
         assert!(required_pid(&json!({ "pid": u64::from(u32::MAX) + 1 }), "pid").is_err());
+    }
+
+    #[test]
+    fn parse_runtime_kind_accepts_core_aliases() {
+        assert_eq!(parse_runtime_kind("uv").unwrap(), RuntimeKind::Uv);
+        assert_eq!(parse_runtime_kind("NODE").unwrap(), RuntimeKind::Node);
+        assert_eq!(parse_runtime_kind("pnpm").unwrap(), RuntimeKind::Pnpm);
+        assert_eq!(parse_runtime_kind("mingit").unwrap(), RuntimeKind::MinGit);
+        assert_eq!(parse_runtime_kind("git").unwrap(), RuntimeKind::MinGit);
+        assert!(parse_runtime_kind("ruby").is_err());
     }
 }

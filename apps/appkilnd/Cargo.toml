@@ -6,13 +6,17 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+kiln-agent = { path = "../../crates/kiln-agent" }
 kiln-core = { path = "../../crates/kiln-core" }
 kiln-gateway = { path = "../../crates/kiln-gateway" }
 kiln-ipc = { path = "../../crates/kiln-ipc" }
 kiln-sandbox = { path = "../../crates/kiln-sandbox" }
+kiln-snapshot = { path = "../../crates/kiln-snapshot" }
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
