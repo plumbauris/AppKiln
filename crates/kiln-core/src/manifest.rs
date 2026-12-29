@@ -1,0 +1,224 @@
+use crate::error::KilnCoreError;
+use crate::root::write_atomic;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+pub const MANIFEST_SCHEMA_URL: &str = "https://appkiln.dev/schemas/manifest-v1.json";
+pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppKind {
+    Web,
+    NativeGui,
+}
+
+impl AppKind {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::NativeGui => "native_gui",
+        }
+    }
+
+    pub(crate) fn from_db_str(raw: &str) -> Result<Self, KilnCoreError> {
+        match raw {
+            "web" => Ok(Self::Web),
+            "native_gui" => Ok(Self::NativeGui),
+            other => Err(KilnCoreError::InvalidManifest(format!(
+                "unknown app kind: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeSpec {
+    pub node: Option<String>,
+    pub python: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequirement {
+    pub env: String,
+    pub label: String,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub supports_byok_proxy: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ManifestCommand {
+    pub cmd: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildSpec {
+    pub cmd: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub static_dist: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReadinessSpec {
+    #[serde(rename_all = "camelCase")]
+    Http { url: String, timeout_sec: u32 },
+    #[serde(rename_all = "camelCase")]
+    Window { timeout_sec: u32 },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct WindowSpec {
+    pub width: u32,
+    pub height: u32,
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMeta {
+    #[serde(rename = "type")]
+    pub source_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub imported_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KilnManifest {
+    #[serde(rename = "$schema")]
+    pub schema: String,
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub kind: AppKind,
+    pub runtimes: RuntimeSpec,
+    #[serde(default)]
+    pub required_secrets: Vec<SecretRequirement>,
+    #[serde(default)]
+    pub setup: Vec<ManifestCommand>,
+    pub start: ManifestCommand,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildSpec>,
+    pub readiness: ReadinessSpec,
+    pub window: WindowSpec,
+    #[serde(default)]
+    pub userdata_paths: Vec<String>,
+    pub source: SourceMeta,
+}
+
+impl KilnManifest {
+    pub fn validate(&self) -> Result<(), KilnCoreError> {
+        if self.schema_version != MANIFEST_SCHEMA_VERSION {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "unsupported schemaVersion {}, expected {MANIFEST_SCHEMA_VERSION}",
+                self.schema_version
+            )));
+        }
+        if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "id must be non-empty ASCII alphanumeric, got {:?}",
+                self.id
+            )));
+        }
+        if self.name.trim().is_empty() {
+            return Err(KilnCoreError::InvalidManifest(
+                "name must not be empty".into(),
+            ));
+        }
+        if self.start.cmd.trim().is_empty() {
+            return Err(KilnCoreError::InvalidManifest(
+                "start.cmd must not be empty".into(),
+            ));
+        }
+        if let Some(build) = &self.build {
+            if build.cmd.trim().is_empty() || build.static_dist.trim().is_empty() {
+                return Err(KilnCoreError::InvalidManifest(
+                    "build.cmd and build.staticDist must not be empty".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Self, KilnCoreError> {
+        let raw = fs::read_to_string(path)?;
+        let manifest: Self = serde_json::from_str(&raw)?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), KilnCoreError> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        write_atomic(path, &bytes)?;
+        Ok(())
+    }
+
+    pub fn sample_web(id: &str, name: &str) -> Self {
+        Self {
+            schema: MANIFEST_SCHEMA_URL.into(),
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: id.into(),
+            name: name.into(),
+            kind: AppKind::Web,
+            runtimes: RuntimeSpec {
+                node: Some("22".into()),
+                python: None,
+            },
+            required_secrets: vec![],
+            setup: vec![ManifestCommand {
+                cmd: "pnpm".into(),
+                args: vec!["install".into(), "--frozen-lockfile".into()],
+                cwd: None,
+                env: BTreeMap::new(),
+            }],
+            start: ManifestCommand {
+                cmd: "pnpm".into(),
+                args: vec![
+                    "dev".into(),
+                    "--host".into(),
+                    "127.0.0.1".into(),
+                    "--port".into(),
+                    "{{PORT}}".into(),
+                ],
+                cwd: Some(".".into()),
+                env: BTreeMap::new(),
+            },
+            build: Some(BuildSpec {
+                cmd: "pnpm".into(),
+                args: vec!["build".into()],
+                static_dist: "dist".into(),
+            }),
+            readiness: ReadinessSpec::Http {
+                url: "http://127.0.0.1:{{PORT}}/".into(),
+                timeout_sec: 45,
+            },
+            window: WindowSpec {
+                width: 1180,
+                height: 780,
+                title: name.into(),
+            },
+            userdata_paths: vec!["data".into(), "*.sqlite".into(), "*.db".into()],
+            source: SourceMeta {
+                source_type: "template".into(),
+                url: None,
+                imported_at: "2026-12-30T00:00:00Z".into(),
+            },
+        }
+    }
+}
