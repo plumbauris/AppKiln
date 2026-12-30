@@ -83,6 +83,11 @@ struct InFlightOpen {
     rx: watch::Receiver<bool>,
 }
 
+struct ExitClosePlan {
+    active_close: Option<(String, u64, watch::Sender<bool>)>,
+    waiters: Vec<watch::Receiver<bool>>,
+}
+
 struct CompanionInner {
     open: bool,
     app_id: Option<String>,
@@ -90,6 +95,7 @@ struct CompanionInner {
     dock_side: Option<DockSide>,
     last_applied_rect: Option<RectPx>,
     hidden_with_target: bool,
+    shutting_down: bool,
     inflight_closes: HashMap<String, InFlightClose>,
     next_close_id: u64,
     inflight_open: Option<InFlightOpen>,
@@ -106,6 +112,7 @@ impl Default for CompanionInner {
             dock_side: None,
             last_applied_rect: None,
             hidden_with_target: false,
+            shutting_down: false,
             inflight_closes: HashMap::new(),
             next_close_id: 0,
             inflight_open: None,
@@ -173,7 +180,18 @@ impl CompanionWindowController {
     }
 
     pub fn shutdown_coordinator(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.mark_shutting_down();
+    }
+
+    fn mark_shutting_down(&self) {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.shutting_down = true;
+            self.shutdown.store(true, Ordering::SeqCst);
+        }
         self.shutdown_notify.notify_waiters();
     }
 
@@ -305,7 +323,7 @@ impl CompanionWindowController {
             (inner.app_id.clone(), inner.pinned)
         };
 
-        let _open_guard = self.begin_inflight_open();
+        let _open_guard = self.try_begin_inflight_open()?;
 
         // 1. Open/upgrade the backend session first so dev server is ready before UI mounts.
         rpc_call(
@@ -316,10 +334,10 @@ impl CompanionWindowController {
         .await?;
 
         // Abort immediately if Studio began exiting while open_companion_session was awaiting.
+        // Close unconditionally even if previous_app_id matched, because close_on_exit may have
+        // already cleared and closed the prior session before this RPC executed on appkilnd.
         if self.is_shutting_down() {
-            if previous_app_id.as_deref() != Some(app_id.as_str()) {
-                best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
-            }
+            best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
             return Err("Companion coordinator is shutting down".to_string());
         }
 
@@ -347,9 +365,7 @@ impl CompanionWindowController {
         };
 
         if self.is_shutting_down() {
-            if previous_app_id.as_deref() != Some(app_id.as_str()) {
-                best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
-            }
+            best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
             return Err("Companion coordinator is shutting down".to_string());
         }
 
@@ -397,11 +413,12 @@ impl CompanionWindowController {
             Ok(win) => win,
             Err(err) => {
                 // Avoid leaving an orphaned backend session when window build/navigation fails.
+                let shutting_down = self.is_shutting_down();
                 let is_different_app = previous_app_id.as_deref() != Some(app_id.as_str());
                 let no_window = app_handle
                     .get_webview_window(COMPANION_WINDOW_LABEL)
                     .is_none();
-                if is_different_app || no_window {
+                if shutting_down || is_different_app || no_window {
                     if !is_different_app {
                         let mut inner = self
                             .inner
@@ -416,48 +433,32 @@ impl CompanionWindowController {
                             inner.generation = inner.generation.wrapping_add(1);
                         }
                     }
-                    best_effort_close_session(studio_state, &app_id, CLEANUP_CLOSE_TIMEOUT).await;
+                    let timeout = if shutting_down {
+                        EXIT_CLOSE_TIMEOUT
+                    } else {
+                        CLEANUP_CLOSE_TIMEOUT
+                    };
+                    best_effort_close_session(studio_state, &app_id, timeout).await;
                 }
                 return Err(err);
             }
         };
 
-        if self.is_shutting_down() {
-            if previous_app_id.as_deref() != Some(app_id.as_str()) {
+        // Atomically check `inner.shutting_down`, commit `inner.app_id`, and register any
+        // app-switch background close under a single lock so neither close_on_exit nor a
+        // subsequent open_for_app(old_app_id) can race across the commit boundary.
+        let old_close_to_spawn = match self.try_commit_opened_session(
+            &app_id,
+            previous_app_id,
+            pinned,
+            placement,
+            has_target_bounds,
+        ) {
+            Ok(old_close) => old_close,
+            Err(err) => {
+                let _ = window.close();
                 best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
-            }
-            let _ = window.close();
-            return Err("Companion coordinator is shutting down".to_string());
-        }
-
-        // Register any app-switch background close atomically with switching `inner.app_id`
-        // so a subsequent open_for_app(old_app_id) cannot slip between state swap and spawn.
-        let old_close_to_spawn = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.open = true;
-            inner.app_id = Some(app_id.clone());
-            inner.dock_side = if pinned && has_target_bounds {
-                Some(placement.side)
-            } else {
-                None
-            };
-            inner.last_applied_rect = if pinned && has_target_bounds {
-                Some(placement.rect)
-            } else {
-                None
-            };
-            inner.hidden_with_target = false;
-            inner.generation = inner.generation.wrapping_add(1);
-            match previous_app_id {
-                Some(old_app_id) if old_app_id != app_id => {
-                    let (close_id, done_tx) =
-                        Self::register_inflight_close_locked(&mut inner, &old_app_id);
-                    Some((old_app_id, close_id, done_tx))
-                }
-                _ => None,
+                return Err(err);
             }
         };
 
@@ -602,39 +603,35 @@ impl CompanionWindowController {
     }
 
     pub async fn close_on_exit(self: &Arc<Self>, studio_state: &StudioState) {
-        self.shutdown_coordinator();
-        let inflight_open_rx = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .inflight_open
-            .as_ref()
-            .map(|o| o.rx.clone());
+        let plan = self.begin_exit_close();
+        let deadline = tokio::time::Instant::now() + EXIT_CLOSE_TIMEOUT;
 
-        match self.begin_close_session(None) {
-            CloseAction::Close {
-                app_id,
-                close_id,
-                done_tx,
-            } => {
+        let active_fut = async {
+            if let Some((app_id, close_id, done_tx)) = plan.active_close {
                 let _close_guard = InFlightCloseGuard {
                     controller: Arc::clone(self),
                     app_id: app_id.clone(),
                     close_id,
                     done_tx: Some(done_tx),
                 };
-                best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !remaining.is_zero() {
+                    best_effort_close_session(studio_state, &app_id, remaining).await;
+                }
             }
-            CloseAction::WaitInFlight(waiters) => {
-                wait_for_all(waiters, EXIT_CLOSE_TIMEOUT).await;
-            }
-            CloseAction::Nothing => {}
-        }
+        };
 
-        // Wait briefly for any in-flight open_for_app to notice shutdown and close its session.
-        if let Some(mut rx) = inflight_open_rx {
-            let _ = tokio::time::timeout(EXIT_CLOSE_TIMEOUT, rx.wait_for(|&done| done)).await;
-        }
+        let waiters_fut = async {
+            let mut waiters = plan.waiters;
+            for rx in &mut waiters {
+                let _ = tokio::time::timeout_at(deadline, rx.wait_for(|&done| done)).await;
+            }
+        };
+
+        let _ = tokio::time::timeout_at(deadline, async {
+            tokio::join!(active_fut, waiters_fut);
+        })
+        .await;
     }
 
     async fn sync_dock_once(
@@ -815,23 +812,102 @@ impl CompanionWindowController {
         Ok(())
     }
 
-    fn begin_inflight_open(self: &Arc<Self>) -> InFlightOpenGuard {
+    fn try_begin_inflight_open(self: &Arc<Self>) -> Result<InFlightOpenGuard, String> {
         let (done_tx, done_rx) = watch::channel(false);
         let open_id = {
             let mut inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inner.shutting_down {
+                return Err("Companion coordinator is shutting down".to_string());
+            }
             inner.next_open_id = inner.next_open_id.wrapping_add(1);
             let id = inner.next_open_id;
             inner.inflight_open = Some(InFlightOpen { id, rx: done_rx });
             id
         };
-        InFlightOpenGuard {
+        Ok(InFlightOpenGuard {
             controller: Arc::clone(self),
             open_id,
             done_tx: Some(done_tx),
+        })
+    }
+
+    fn try_commit_opened_session(
+        &self,
+        app_id: &str,
+        previous_app_id: Option<String>,
+        pinned: bool,
+        placement: DockPlacement,
+        has_target_bounds: bool,
+    ) -> Result<Option<(String, u64, watch::Sender<bool>)>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.shutting_down {
+            return Err("Companion coordinator is shutting down".to_string());
         }
+        inner.open = true;
+        inner.app_id = Some(app_id.to_string());
+        inner.dock_side = if pinned && has_target_bounds {
+            Some(placement.side)
+        } else {
+            None
+        };
+        inner.last_applied_rect = if pinned && has_target_bounds {
+            Some(placement.rect)
+        } else {
+            None
+        };
+        inner.hidden_with_target = false;
+        inner.generation = inner.generation.wrapping_add(1);
+        match previous_app_id {
+            Some(old_app_id) if old_app_id != app_id => {
+                let (close_id, done_tx) =
+                    Self::register_inflight_close_locked(&mut inner, &old_app_id);
+                Ok(Some((old_app_id, close_id, done_tx)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn begin_exit_close(&self) -> ExitClosePlan {
+        let plan = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.shutting_down = true;
+            self.shutdown.store(true, Ordering::SeqCst);
+
+            let mut waiters: Vec<watch::Receiver<bool>> = inner
+                .inflight_closes
+                .values()
+                .map(|entry| entry.rx.clone())
+                .collect();
+            if let Some(open) = inner.inflight_open.as_ref() {
+                waiters.push(open.rx.clone());
+            }
+
+            let active_close = inner.app_id.take().map(|app_id| {
+                inner.open = false;
+                inner.dock_side = None;
+                inner.last_applied_rect = None;
+                inner.hidden_with_target = false;
+                inner.generation = inner.generation.wrapping_add(1);
+                let (close_id, done_tx) = Self::register_inflight_close_locked(&mut inner, &app_id);
+                (app_id, close_id, done_tx)
+            });
+
+            ExitClosePlan {
+                active_close,
+                waiters,
+            }
+        };
+        self.shutdown_notify.notify_waiters();
+        plan
     }
 
     fn finish_inflight_open(&self, open_id: u64, done_tx: Option<watch::Sender<bool>>) {
@@ -1285,5 +1361,89 @@ mod tests {
         assert!(controller.ensure_not_shutting_down().is_ok());
         controller.shutdown_coordinator();
         assert!(controller.ensure_not_shutting_down().is_err());
+    }
+
+    #[test]
+    fn try_begin_inflight_open_rejects_atomically_when_shutting_down() {
+        let controller = Arc::new(CompanionWindowController::new());
+        {
+            let guard = controller
+                .try_begin_inflight_open()
+                .expect("open before shutdown should succeed");
+            assert!(controller.inner.lock().unwrap().inflight_open.is_some());
+            drop(guard);
+        }
+        assert!(controller.inner.lock().unwrap().inflight_open.is_none());
+
+        controller.mark_shutting_down();
+        assert!(controller.inner.lock().unwrap().shutting_down);
+        assert!(controller.try_begin_inflight_open().is_err());
+        assert!(controller.inner.lock().unwrap().inflight_open.is_none());
+    }
+
+    #[test]
+    fn try_commit_opened_session_rejects_when_shutting_down_flips_mid_open() {
+        let controller = Arc::new(CompanionWindowController::new());
+        let _open_guard = controller
+            .try_begin_inflight_open()
+            .expect("open should start before shutdown");
+
+        controller.mark_shutting_down();
+
+        let placement = DockPlacement {
+            rect: RectPx {
+                left: 908,
+                top: 100,
+                right: 1328,
+                bottom: 700,
+            },
+            side: DockSide::Right,
+        };
+        let err = controller.try_commit_opened_session(
+            "demoapp",
+            Some("prevapp".into()),
+            true,
+            placement,
+            true,
+        );
+        assert!(err.is_err());
+        assert_eq!(controller.state_snapshot().app_id, None);
+        assert!(!controller.state_snapshot().open);
+        assert!(controller.get_inflight_close_waiter("prevapp").is_none());
+    }
+
+    #[test]
+    fn begin_exit_close_collects_active_session_switch_close_and_inflight_open() {
+        let controller = Arc::new(CompanionWindowController::new());
+        let (_old_app, old_close_id, old_close_tx) = controller.register_inflight_close("app-a");
+        let _open_guard = controller
+            .try_begin_inflight_open()
+            .expect("open should register before exit");
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.open = true;
+            inner.app_id = Some("app-b".into());
+            inner.dock_side = Some(DockSide::Right);
+        }
+
+        let plan = controller.begin_exit_close();
+        assert!(controller.inner.lock().unwrap().shutting_down);
+        assert!(controller.is_shutting_down());
+
+        // Active session close for app-b must be returned.
+        let (active_app, active_close_id, active_done_tx) =
+            plan.active_close.expect("active session close expected");
+        assert_eq!(active_app, "app-b");
+        assert_eq!(controller.state_snapshot().app_id, None);
+        assert!(!controller.state_snapshot().open);
+
+        // Both pre-existing app-switch close (app-a) and inflight_open waiters must be collected.
+        assert_eq!(plan.waiters.len(), 2);
+        assert!(plan.waiters.iter().all(|rx| !*rx.borrow()));
+
+        controller.finish_inflight_close("app-a", old_close_id, Some(old_close_tx));
+        controller.finish_inflight_close("app-b", active_close_id, Some(active_done_tx));
+        drop(_open_guard);
+        assert!(plan.waiters.iter().all(|rx| *rx.borrow()));
     }
 }
