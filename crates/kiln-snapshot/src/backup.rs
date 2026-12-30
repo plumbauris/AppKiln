@@ -489,7 +489,7 @@ fn prune_old_backups(backups_root: &Path, keep: usize) -> Result<(), SnapshotErr
 
 fn read_backup_meta(backup_dir: &Path) -> Result<BackupMeta, SnapshotError> {
     let raw = fs::read_to_string(backup_dir.join(BACKUP_META_FILE))?;
-    Ok(serde_json::from_str(&raw)?)
+    Ok(serde_json::from_str(raw.trim_start_matches('\u{feff}'))?)
 }
 
 fn next_backup_seq(backups_root: &Path) -> Result<u64, SnapshotError> {

@@ -518,7 +518,7 @@ pub(crate) fn load_preserved_untracked(
         return Ok(BTreeSet::new());
     }
     let raw = fs::read_to_string(path)?;
-    let items: Vec<String> = serde_json::from_str(&raw)?;
+    let items: Vec<String> = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     Ok(items.into_iter().map(|s| normalize_rel_path(&s)).collect())
 }
 

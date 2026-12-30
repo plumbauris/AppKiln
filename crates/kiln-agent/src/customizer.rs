@@ -2,7 +2,7 @@ use crate::error::{redact_error_message, AgentError};
 use crate::policy::{ApprovalDecision, ApprovalPrompter, ApprovalRequest, ToolPolicyGate};
 use crate::provider::{
     ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmStreamEvent, Role, StreamSink,
-    ToolResult,
+    ToolCall, ToolResult,
 };
 use crate::tools::{BeforeFirstWriteHook, WorkspaceToolbox};
 use async_trait::async_trait;
@@ -297,13 +297,30 @@ impl CustomizerOrchestrator {
         for _turn in 0..max_turns {
             ensure_not_cancelled(cancel)?;
 
+            let stream_buf = Arc::new(Mutex::new(String::new()));
+            let stream_buf_sink = Arc::clone(&stream_buf);
             let sink_opt = self.deps.event_sink.clone();
             let sink_redactor = redactor.clone();
             let sink: StreamSink = Arc::new(move |ev| {
-                if let (Some(ref out), LlmStreamEvent::TextDelta(delta)) = (&sink_opt, ev) {
-                    out(CustomizerEvent::AiTextDelta {
-                        delta: sink_redactor.redact(&delta),
-                    });
+                let Some(ref out) = sink_opt else {
+                    return;
+                };
+                match ev {
+                    LlmStreamEvent::TextDelta(delta) => {
+                        let mut buf = stream_buf_sink.lock().unwrap_or_else(|p| p.into_inner());
+                        let safe = sink_redactor.redact_stream_chunk(&mut buf, &delta, false);
+                        if !safe.is_empty() {
+                            out(CustomizerEvent::AiTextDelta { delta: safe });
+                        }
+                    }
+                    LlmStreamEvent::Done => {
+                        let mut buf = stream_buf_sink.lock().unwrap_or_else(|p| p.into_inner());
+                        let tail = sink_redactor.redact_stream_chunk(&mut buf, "", true);
+                        if !tail.is_empty() {
+                            out(CustomizerEvent::AiTextDelta { delta: tail });
+                        }
+                    }
+                    _ => {}
                 }
             });
 
@@ -321,6 +338,13 @@ impl CustomizerOrchestrator {
                 .stream_chat(llm_req, sink, cancel.clone())
                 .await?;
             ensure_not_cancelled(cancel)?;
+            if let Some(ref out) = self.deps.event_sink {
+                let mut buf = stream_buf.lock().unwrap_or_else(|p| p.into_inner());
+                let tail = redactor.redact_stream_chunk(&mut buf, "", true);
+                if !tail.is_empty() {
+                    out(CustomizerEvent::AiTextDelta { delta: tail });
+                }
+            }
 
             let redacted_text = redactor.redact(&resp.text);
             if !redacted_text.is_empty() {
@@ -545,9 +569,14 @@ fn trim_and_redact_history(
                 .iter()
                 .map(|part| match part {
                     ContentPart::Text(t) => ContentPart::Text(redactor.redact(t)),
+                    ContentPart::ToolCall(call) => ContentPart::ToolCall(ToolCall {
+                        id: redactor.redact(&call.id),
+                        name: redactor.redact(&call.name),
+                        arguments: redact_json_value(&call.arguments, redactor),
+                    }),
                     ContentPart::ToolResult(r) => ContentPart::ToolResult(ToolResult {
-                        call_id: r.call_id.clone(),
-                        name: r.name.clone(),
+                        call_id: redactor.redact(&r.call_id),
+                        name: redactor.redact(&r.name),
                         content: redactor.redact(&r.content),
                         is_error: r.is_error,
                     }),
@@ -556,6 +585,21 @@ fn trim_and_redact_history(
                 .collect(),
         })
         .collect()
+}
+
+fn redact_json_value(value: &serde_json::Value, redactor: &SecretRedactor) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(s) => serde_json::Value::String(redactor.redact(s)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|v| redact_json_value(v, redactor)).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (redactor.redact(k), redact_json_value(v, redactor)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn build_user_message(

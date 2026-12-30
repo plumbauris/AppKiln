@@ -814,3 +814,43 @@ fn backup_runtime_data_skips_exclusively_locked_webview2_lock_sentinel() {
         .join("webview2/EBWebView/Default/Local Storage/leveldb/LOG.old")
         .exists());
 }
+
+#[test]
+fn backup_meta_and_preserved_untracked_with_utf8_bom_parse_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    let userdata = sandbox.join("userdata");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&userdata).unwrap();
+    std::fs::write(ws.join("app.js"), "v1").unwrap();
+    std::fs::write(userdata.join("state.json"), "{}").unwrap();
+
+    let manifest = KilnManifest::sample_web("bom12345", "BomApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let v1 = engine.commit_snapshot("v1").unwrap();
+    std::fs::write(ws.join("untracked.txt"), "keep").unwrap();
+    let backup = engine
+        .backup_runtime_data(&v1.rev, &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(backup.created);
+
+    // Prepend UTF-8 BOM to both backup-meta.json and preserved-untracked.json
+    let meta_path = backup.backup_dir.join("backup-meta.json");
+    let meta_raw = std::fs::read_to_string(&meta_path).unwrap();
+    std::fs::write(&meta_path, format!("\u{feff}{meta_raw}")).unwrap();
+
+    let preserved_path = sandbox.join(".kiln/preserved-untracked.json");
+    let preserved_raw = std::fs::read_to_string(&preserved_path).unwrap();
+    std::fs::write(&preserved_path, format!("\u{feff}{preserved_raw}")).unwrap();
+
+    assert!(engine.has_data_backup(&v1.rev).unwrap());
+    let snaps = engine.list_snapshots().unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert!(snaps[0].has_data_backup);
+
+    std::fs::write(ws.join("app.js"), "v2").unwrap();
+    let v2 = engine.commit_snapshot("v2").unwrap();
+    assert!(!v2.has_data_backup);
+}

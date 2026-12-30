@@ -40,7 +40,7 @@ pub struct WorkspaceToolbox {
     current_manifest: Mutex<KilnManifest>,
     redactor: SecretRedactor,
     before_first_write: Option<BeforeFirstWriteHook>,
-    before_write_ran: Mutex<bool>,
+    before_write_ran: tokio::sync::Mutex<bool>,
     created_paths: Mutex<BTreeSet<PathBuf>>,
     modified_paths: Mutex<BTreeSet<PathBuf>>,
     has_written_files: AtomicBool,
@@ -62,7 +62,7 @@ impl WorkspaceToolbox {
             current_manifest: Mutex::new(manifest),
             redactor,
             before_first_write: None,
-            before_write_ran: Mutex::new(false),
+            before_write_ran: tokio::sync::Mutex::new(false),
             created_paths: Mutex::new(BTreeSet::new()),
             modified_paths: Mutex::new(BTreeSet::new()),
             has_written_files: AtomicBool::new(false),
@@ -108,18 +108,18 @@ impl WorkspaceToolbox {
             .clone()
     }
 
-    fn ensure_before_first_write(&self) -> Result<(), AgentError> {
+    async fn ensure_before_first_write(&self) -> Result<(), AgentError> {
         let Some(ref hook) = self.before_first_write else {
             return Ok(());
         };
-        let mut ran = self
-            .before_write_ran
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut ran = self.before_write_ran.lock().await;
         if *ran {
             return Ok(());
         }
-        hook()?;
+        let hook = Arc::clone(hook);
+        tokio::task::spawn_blocking(move || hook())
+            .await
+            .map_err(|e| AgentError::ToolExecution(format!("pre-write hook task failed: {e}")))??;
         *ran = true;
         Ok(())
     }
@@ -244,11 +244,11 @@ impl WorkspaceToolbox {
             "list_files" => self.list_files(&args),
             "read_file" => self.read_file(&args),
             "search_text" => self.search_text(&args),
-            "write_file" => self.write_file(&args),
-            "patch_file" => self.patch_file(&args),
+            "write_file" => self.write_file(&args).await,
+            "patch_file" => self.patch_file(&args).await,
             "delete_file" => self.delete_file(&args).await,
             "run_command" => self.run_command(&args).await,
-            "write_manifest" => self.write_manifest(&args),
+            "write_manifest" => self.write_manifest(&args).await,
             other => Err(AgentError::ToolExecution(format!("unknown tool: {other}"))),
         }
     }
@@ -425,7 +425,7 @@ impl WorkspaceToolbox {
         Ok(self.redactor.redact(&output))
     }
 
-    fn write_file(&self, args: &Value) -> Result<String, AgentError> {
+    async fn write_file(&self, args: &Value) -> Result<String, AgentError> {
         let path_arg = required_str(args, "path")?;
         let content = args
             .get("content")
@@ -461,7 +461,7 @@ impl WorkspaceToolbox {
             }
         };
 
-        self.ensure_before_first_write()?;
+        self.ensure_before_first_write().await?;
 
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent).map_err(|e| {
@@ -489,7 +489,7 @@ impl WorkspaceToolbox {
         ))
     }
 
-    fn patch_file(&self, args: &Value) -> Result<String, AgentError> {
+    async fn patch_file(&self, args: &Value) -> Result<String, AgentError> {
         let path_arg = required_str(args, "path")?;
         let find = required_str(args, "find")?;
         if find.is_empty() {
@@ -552,7 +552,7 @@ impl WorkspaceToolbox {
             )));
         }
 
-        self.ensure_before_first_write()?;
+        self.ensure_before_first_write().await?;
 
         write_file_atomic(&abs, updated.as_bytes())?;
         self.modified_paths
@@ -649,7 +649,7 @@ impl WorkspaceToolbox {
             self.policy.request_approval(req).await?;
         }
 
-        self.ensure_before_first_write()?;
+        self.ensure_before_first_write().await?;
 
         let mut deleted = Vec::with_capacity(targets.len());
         let mut created = self.created_paths.lock().unwrap_or_else(|p| p.into_inner());
@@ -739,7 +739,7 @@ impl WorkspaceToolbox {
             .map_err(|e| AgentError::ToolExecution(format!("json encode failed: {e}")))
     }
 
-    fn write_manifest(&self, args: &Value) -> Result<String, AgentError> {
+    async fn write_manifest(&self, args: &Value) -> Result<String, AgentError> {
         let manifest_val = args
             .get("manifest")
             .ok_or_else(|| AgentError::ToolExecution("missing object field 'manifest'".into()))?;
@@ -854,7 +854,7 @@ impl WorkspaceToolbox {
             }
         }
 
-        self.ensure_before_first_write()?;
+        self.ensure_before_first_write().await?;
 
         manifest
             .save(&manifest_path)

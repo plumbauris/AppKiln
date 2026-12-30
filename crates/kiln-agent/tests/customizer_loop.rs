@@ -3,9 +3,9 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use kiln_agent::{
     touches_dependency_manifest, AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
-    ContentPart, CustomizationTurnRequest, CustomizerConfig, CustomizerDeps, CustomizerEvent,
-    CustomizerOrchestrator, LlmProvider, LlmRequest, LlmResponse, StreamSink, TokenUsage, ToolCall,
-    MAX_DATA_BACKUP_BYTES, MAX_SCREENSHOT_PNG_BYTES,
+    ChatMessage, ContentPart, CustomizationTurnRequest, CustomizerConfig, CustomizerDeps,
+    CustomizerEvent, CustomizerOrchestrator, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent,
+    Role, StreamSink, TokenUsage, ToolCall, MAX_DATA_BACKUP_BYTES, MAX_SCREENSHOT_PNG_BYTES,
 };
 use kiln_core::{AiProviderKind, KilnManifest, SecretRedactor, Settings, REDACTED_PLACEHOLDER};
 use kiln_sandbox::{
@@ -108,7 +108,7 @@ impl ApprovalPrompter for RecordingPrompter {
     }
 }
 
-type LlmStepFn = Box<dyn FnOnce(&LlmRequest, &CancellationToken) -> Result<LlmResponse, AgentError> + Send>;
+type LlmStepFn = Box<dyn FnOnce(&LlmRequest, &StreamSink, &CancellationToken) -> Result<LlmResponse, AgentError> + Send>;
 
 struct ScriptedProvider {
     recorded_requests: Mutex<Vec<LlmRequest>>,
@@ -125,7 +125,7 @@ impl ScriptedProvider {
     fn from_responses(responses: Vec<LlmResponse>) -> Arc<Self> {
         let steps = responses
             .into_iter()
-            .map(|resp| -> LlmStepFn { Box::new(move |_req, _cancel| Ok(resp)) })
+            .map(|resp| -> LlmStepFn { Box::new(move |_req, _sink, _cancel| Ok(resp)) })
             .collect();
         Arc::new(Self {
             recorded_requests: Mutex::new(Vec::new()),
@@ -154,7 +154,7 @@ impl LlmProvider for ScriptedProvider {
     async fn stream_chat(
         &self,
         req: LlmRequest,
-        _sink: StreamSink,
+        sink: StreamSink,
         cancel: CancellationToken,
     ) -> Result<LlmResponse, AgentError> {
         if cancel.is_cancelled() {
@@ -167,7 +167,7 @@ impl LlmProvider for ScriptedProvider {
             .unwrap()
             .pop_front()
             .expect("ScriptedProvider ran out of steps");
-        step(&req, &cancel)
+        step(&req, &sink, &cancel)
     }
 }
 
@@ -473,7 +473,7 @@ async fn cancelled_mid_edit_preserves_created_paths_for_safe_rollback() {
     let cancel = CancellationToken::new();
     let cancel_in_step = cancel.clone();
     let provider = ScriptedProvider::from_steps(vec![
-        Box::new(|_req, _cancel| {
+        Box::new(|_req, _sink, _cancel| {
             Ok(tool_response(vec![ToolCall {
                 id: "call_write".into(),
                 name: "write_file".into(),
@@ -483,7 +483,7 @@ async fn cancelled_mid_edit_preserves_created_paths_for_safe_rollback() {
                 }),
             }]))
         }),
-        Box::new(move |_req, _cancel| {
+        Box::new(move |_req, _sink, _cancel| {
             cancel_in_step.cancel();
             Err(AgentError::Cancelled)
         }),
@@ -733,4 +733,120 @@ async fn edit_manifest_sets_manifest_changed_and_commits_snapshot() {
     assert!(outcome.data_backup.is_some());
     assert!(outcome.snapshot.is_some());
     assert_eq!(engine.list_snapshots().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn history_redacts_secrets_inside_tool_call_arguments() {
+    let (_tmp, sandbox_dir, _ws, manifest, _engine) = setup_sandbox("hist0001");
+    let secret = "sk-history-toolcall-secret-556677";
+
+    let provider = ScriptedProvider::from_responses(vec![text_response("Done.")]);
+    let orchestrator = CustomizerOrchestrator::new(CustomizerDeps {
+        app_id: manifest.id.clone(),
+        sandbox_dir,
+        manifest,
+        settings: Settings::default(),
+        extra_env: HashMap::new(),
+        driver: Arc::new(FakeSandboxDriver),
+        git_exe: PathBuf::from("git"),
+        provider: provider.clone(),
+        approval_prompter: RecordingPrompter::new(ApprovalDecision::Deny),
+        redactor: SecretRedactor::new([secret.to_string()]),
+        config: CustomizerConfig::default(),
+        event_sink: None,
+    });
+
+    let mut req = base_request("Continue");
+    req.conversation_history = vec![ChatMessage {
+        role: Role::Assistant,
+        parts: vec![ContentPart::ToolCall(ToolCall {
+            id: format!("call_{secret}"),
+            name: "write_file".into(),
+            arguments: json!({
+                "path": "src/App.tsx",
+                "content": format!("const token = '{secret}';"),
+                "nested": [format!("bearer {secret}")],
+                format!("key_{secret}"): "val"
+            }),
+        })],
+    }];
+
+    orchestrator
+        .run_turn(req, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let sent_req = &provider.requests()[0];
+    let serialized = serde_json::to_string(&sent_req.messages[0]).unwrap();
+    assert!(!serialized.contains(secret));
+    assert!(serialized.contains(REDACTED_PLACEHOLDER));
+    let ContentPart::ToolCall(call) = &sent_req.messages[0].parts[0] else {
+        panic!("expected ToolCall part");
+    };
+    assert_eq!(call.id, format!("call_{REDACTED_PLACEHOLDER}"));
+    assert_eq!(
+        call.arguments.get("content").and_then(|v| v.as_str()),
+        Some(format!("const token = '{REDACTED_PLACEHOLDER}';").as_str())
+    );
+    assert_eq!(
+        call.arguments["nested"][0].as_str(),
+        Some(format!("bearer {REDACTED_PLACEHOLDER}").as_str())
+    );
+    assert!(call.arguments.get(format!("key_{REDACTED_PLACEHOLDER}")).is_some());
+}
+
+#[tokio::test]
+async fn streaming_ai_text_delta_redacts_secret_split_across_chunks() {
+    let (_tmp, sandbox_dir, _ws, manifest, _engine) = setup_sandbox("splt0001");
+    let secret = "sk-split-secret-12345";
+    let events = Arc::new(Mutex::new(Vec::<CustomizerEvent>::new()));
+    let events_sink = Arc::clone(&events);
+
+    let provider = ScriptedProvider::from_steps(vec![Box::new(move |_req, sink, _cancel| {
+        sink(LlmStreamEvent::TextDelta("token=".into()));
+        sink(LlmStreamEvent::TextDelta("sk-split-".into()));
+        sink(LlmStreamEvent::TextDelta("secret-12345".into()));
+        sink(LlmStreamEvent::TextDelta(" done".into()));
+        sink(LlmStreamEvent::Done);
+        Ok(text_response(&format!("token={secret} done")))
+    })]);
+
+    let orchestrator = CustomizerOrchestrator::new(CustomizerDeps {
+        app_id: manifest.id.clone(),
+        sandbox_dir,
+        manifest,
+        settings: Settings::default(),
+        extra_env: HashMap::new(),
+        driver: Arc::new(FakeSandboxDriver),
+        git_exe: PathBuf::from("git"),
+        provider,
+        approval_prompter: RecordingPrompter::new(ApprovalDecision::Deny),
+        redactor: SecretRedactor::new([secret.to_string()]),
+        config: CustomizerConfig::default(),
+        event_sink: Some(Arc::new(move |ev| {
+            events_sink.lock().unwrap().push(ev);
+        })),
+    });
+
+    let outcome = orchestrator
+        .run_turn(base_request("Show status"), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let deltas: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|ev| match ev {
+            CustomizerEvent::AiTextDelta { delta } => Some(delta.clone()),
+            _ => None,
+        })
+        .collect();
+    for delta in &deltas {
+        assert!(!delta.contains("sk-split-"), "leaked fragment in {delta:?}");
+        assert!(!delta.contains("secret-12345"), "leaked fragment in {delta:?}");
+        assert!(!delta.contains(secret), "leaked full secret in {delta:?}");
+    }
+    assert_eq!(deltas.concat(), format!("token={REDACTED_PLACEHOLDER} done"));
+    assert_eq!(outcome.assistant_text, format!("token={REDACTED_PLACEHOLDER} done"));
 }
