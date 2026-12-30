@@ -700,20 +700,19 @@ mod tests {
     use std::time::Instant;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
-    use tokio::sync::Notify;
     use uuid::Uuid;
 
     async fn spawn_stalled_daemon(
         stall_on_method: &'static str,
-    ) -> (String, Arc<Notify>, CancellationToken) {
+    ) -> (String, oneshot::Receiver<()>, CancellationToken) {
         let pipe = format!(r"\\.\pipe\appkilnd-stall-test-{}", Uuid::new_v4());
         let server = ServerOptions::new()
             .first_pipe_instance(true)
             .reject_remote_clients(true)
             .create(&pipe)
             .unwrap();
-        let reached_stall = Arc::new(Notify::new());
-        let reached_clone = Arc::clone(&reached_stall);
+        let (reached_tx, reached_rx) = oneshot::channel::<()>();
+        let mut reached_tx = Some(reached_tx);
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
 
@@ -744,7 +743,9 @@ mod tests {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 let method = req["method"].as_str().unwrap_or("");
                 if method == stall_on_method {
-                    reached_clone.notify_waiters();
+                    if let Some(tx) = reached_tx.take() {
+                        let _ = tx.send(());
+                    }
                     cancel_clone.cancelled().await;
                     break;
                 }
@@ -756,7 +757,7 @@ mod tests {
             }
         });
 
-        (pipe, reached_stall, cancel)
+        (pipe, reached_rx, cancel)
     }
 
     #[tokio::test]
@@ -780,9 +781,10 @@ mod tests {
         .await
         .unwrap();
 
-        tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+        tokio::time::timeout(Duration::from_secs(2), stalled)
             .await
-            .expect("daemon never received register_runner_control");
+            .expect("daemon never received register_runner_control")
+            .expect("stalled daemon task exited unexpectedly");
 
         let start = Instant::now();
         tokio::task::spawn_blocking(move || handle.finish())
@@ -819,9 +821,10 @@ mod tests {
         .unwrap();
 
         handle.emit_event(RunnerEventPayload::EarTabClicked);
-        tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+        tokio::time::timeout(Duration::from_secs(2), stalled)
             .await
-            .expect("daemon never received report_runner_event");
+            .expect("daemon never received report_runner_event")
+            .expect("stalled daemon task exited unexpectedly");
 
         let start = Instant::now();
         tokio::task::spawn_blocking(move || handle.finish())
