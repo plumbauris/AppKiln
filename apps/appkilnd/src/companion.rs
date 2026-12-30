@@ -276,6 +276,13 @@ impl CompanionSessionManager {
             .is_empty()
     }
 
+    pub fn has_session(&self, app_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(app_id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn open_session_under_guard(
         &self,

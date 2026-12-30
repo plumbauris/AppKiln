@@ -120,6 +120,7 @@ dependencies = [
  "kiln-agent",
  "kiln-core",
  "kiln-gateway",
+ "kiln-host",
  "kiln-ipc",
  "kiln-sandbox",
  "kiln-snapshot",

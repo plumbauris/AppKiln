@@ -15,6 +15,10 @@ use kiln_core::{
     RegistryDb, SecretRequirement, SecretStore, Settings, UiLanguage,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
+use kiln_host::{
+    create_app_shortcuts, ensure_app_icon, inspect_storage_usage, prune_disk_saver,
+    remove_shortcuts, IconSource, ShortcutOptions, ShortcutRequest, ShortcutRoots,
+};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandbox};
 use kiln_snapshot::{RollbackReport, SnapshotEngine};
@@ -34,6 +38,7 @@ const DEFAULT_IDLE_EXIT_SECS: u64 = 10;
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SHUTDOWN_FLUSH_DELAY: Duration = Duration::from_millis(25);
 const SHUTDOWN_IMPORT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_HOST_OP_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -49,6 +54,7 @@ pub struct DaemonConfig {
     pub explicit_kiln_root: Option<PathBuf>,
     pub bootstrap_path: Option<PathBuf>,
     pub idle_secs_override: Option<u64>,
+    pub shortcut_roots_override: Option<ShortcutRoots>,
 }
 
 struct KilnContext {
@@ -108,6 +114,7 @@ impl DaemonState {
         has_active_jobs: bool,
         has_managed_apps: bool,
         has_active_imports: bool,
+        has_active_host_ops: bool,
         has_companion_sessions: bool,
     ) -> bool {
         self.active_clients.is_empty()
@@ -115,6 +122,7 @@ impl DaemonState {
             && !has_active_jobs
             && !has_managed_apps
             && !has_active_imports
+            && !has_active_host_ops
             && !has_companion_sessions
             && !self.tray_keep_alive()
     }
@@ -170,11 +178,11 @@ impl DaemonState {
     }
 }
 
-struct InFlightImportGuard {
+struct InFlightGuard {
     counter: Arc<AtomicUsize>,
 }
 
-impl Drop for InFlightImportGuard {
+impl Drop for InFlightGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::SeqCst);
     }
@@ -188,6 +196,32 @@ struct RollbackAppResult {
     rebuild_warning: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct InstallAppResult {
+    app: AppRecord,
+    installed_tag: String,
+    tag_created: bool,
+    icon_path: String,
+    icon_source: IconSource,
+    shortcut_paths: Vec<String>,
+    static_built: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct UpdateShortcutsResult {
+    app: AppRecord,
+    shortcut_paths: Vec<String>,
+    removed_shortcuts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct UninstallAppResult {
+    ok: bool,
+    app_id: String,
+    removed_shortcuts: Vec<String>,
+    reclaimed_bytes: u64,
+}
+
 struct DaemonHandler {
     gateway: Arc<GatewayHolder>,
     supervisor: Arc<ManagedAppSupervisor>,
@@ -195,6 +229,9 @@ struct DaemonHandler {
     window_hub: WindowHub,
     companion: CompanionSessionManager,
     in_flight_imports: Arc<AtomicUsize>,
+    in_flight_host_ops: Arc<AtomicUsize>,
+    shortcut_roots_override: Option<ShortcutRoots>,
+    disk_saver_lock: Mutex<()>,
     settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
@@ -203,6 +240,51 @@ struct DaemonHandler {
 impl DaemonHandler {
     fn has_active_imports(&self) -> bool {
         self.in_flight_imports.load(Ordering::SeqCst) > 0
+    }
+
+    fn has_active_host_ops(&self) -> bool {
+        self.in_flight_host_ops.load(Ordering::SeqCst) > 0
+    }
+
+    async fn begin_host_op(
+        &self,
+    ) -> Result<
+        (
+            KilnRoot,
+            Settings,
+            RuntimeManager,
+            Arc<StdMutex<RegistryDb>>,
+            InFlightGuard,
+        ),
+        RpcError,
+    > {
+        let mut state = self.state.lock().await;
+        if self.supervisor.is_shutting_down() {
+            return Err(RpcError::invalid_request("daemon is shutting down"));
+        }
+        state.touch_activity();
+        let ctx = require_context(&state)?;
+        self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+        let guard = InFlightGuard {
+            counter: Arc::clone(&self.in_flight_host_ops),
+        };
+        Ok((
+            ctx.root.clone(),
+            ctx.settings.clone(),
+            ctx.runtime_manager.clone(),
+            Arc::clone(&ctx.registry),
+            guard,
+        ))
+    }
+
+    async fn resolve_shortcut_roots(&self) -> Result<ShortcutRoots, RpcError> {
+        if let Some(ref override_roots) = self.shortcut_roots_override {
+            return Ok(override_roots.clone());
+        }
+        tokio::task::spawn_blocking(ShortcutRoots::system_default)
+            .await
+            .map_err(|e| RpcError::internal(format!("resolve shortcut roots task failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("failed to resolve shortcut roots: {e}")))
     }
     fn status_value(&self, state: &DaemonState) -> Result<Value, RpcError> {
         let managed = self.supervisor.running_app_ids();
@@ -257,7 +339,7 @@ impl DaemonHandler {
             state.touch_activity();
             let ctx = require_context(&state)?;
             self.in_flight_imports.fetch_add(1, Ordering::SeqCst);
-            let guard = InFlightImportGuard {
+            let guard = InFlightGuard {
                 counter: Arc::clone(&self.in_flight_imports),
             };
             (
@@ -460,6 +542,11 @@ impl DaemonHandler {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.get_app(&app_id).ok().flatten().map(|r| r.state)
         };
+        if app_state == Some(AppState::Uninstalling) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being uninstalled"
+            )));
+        }
 
         let outcome = self
             .supervisor
@@ -1059,6 +1146,11 @@ impl DaemonHandler {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.get_app(&app_id).ok().flatten().map(|r| r.state)
         };
+        if app_state == Some(AppState::Uninstalling) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being uninstalled"
+            )));
+        }
 
         // Block concurrent Companion open/send/close/delete calls across rollback Steps 1-5.
         let _maintenance_guard = self
@@ -1256,9 +1348,479 @@ impl DaemonHandler {
         Ok(json!({ "ok": true }))
     }
 
-    async fn handle_delete_app(&self, params: Value) -> Result<Value, RpcError> {
+    async fn handle_install_app(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        let (root, _, _, registry) = self.snapshot_context().await?;
+        let create_desktop_shortcut =
+            optional_bool(&params, "create_desktop_shortcut")?.unwrap_or(true);
+        let create_start_menu_shortcut =
+            optional_bool(&params, "create_start_menu_shortcut")?.unwrap_or(true);
+        let custom_icon_rel = optional_trimmed_str(&params, "custom_icon_rel")?;
+
+        let (root, settings, runtime_manager, registry, _host_guard) =
+            self.begin_host_op().await?;
+        let _maint_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(RpcError::invalid_request)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
+        if self.companion.is_rebuilding(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is currently rebuilding"
+            )));
+        }
+
+        let app_record = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?
+        };
+        match app_record.state {
+            AppState::Importing => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is still importing"
+                )));
+            }
+            AppState::Uninstalling => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is being uninstalled"
+                )));
+            }
+            AppState::Draft | AppState::Installed => {}
+        }
+
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        let is_real_sandbox = fs::symlink_metadata(&sandbox_dir)
+            .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+            .unwrap_or(false);
+        if !is_real_sandbox {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, &app_id).map_err(RpcError::invalid_request)?;
+
+        let want_shortcuts = create_desktop_shortcut || create_start_menu_shortcut;
+        let launcher_exe = if want_shortcuts {
+            Some(resolve_launcher_exe()?)
+        } else {
+            None
+        };
+        let shortcut_roots = if want_shortcuts || !app_record.shortcut_paths.is_empty() {
+            Some(self.resolve_shortcut_roots().await?)
+        } else {
+            None
+        };
+
+        let mut static_built = false;
+        let mut built_dist_dir = None;
+        if manifest.kind == AppKind::Web && manifest.build.is_some() {
+            match self
+                .supervisor
+                .run_static_build(&root, &settings, &app_id, &manifest)
+                .await
+            {
+                Ok(Ok(dist_dir)) => {
+                    static_built = true;
+                    built_dist_dir = Some(dist_dir);
+                }
+                Ok(Err(build_err)) => {
+                    let scrubbed = self.supervisor.redact_text(&root, &app_id, &build_err);
+                    return Err(RpcError::invalid_request(format!(
+                        "static build failed: {scrubbed}"
+                    )));
+                }
+                Err(err) => {
+                    let scrubbed = self.supervisor.redact_text(&root, &app_id, &err);
+                    return Err(RpcError::internal(format!(
+                        "static build failed: {scrubbed}"
+                    )));
+                }
+            }
+        }
+
+        let display_name = if app_record.name.trim().is_empty() {
+            manifest.name.clone()
+        } else {
+            app_record.name.clone()
+        };
+
+        let icon_sandbox = sandbox_dir.clone();
+        let icon_app_id = app_id.clone();
+        let icon_name = display_name.clone();
+        let icon_rel = custom_icon_rel.clone();
+        let icon_result = tokio::task::spawn_blocking(move || {
+            ensure_app_icon(&icon_sandbox, &icon_app_id, &icon_name, icon_rel.as_deref())
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("icon task failed: {e}")))?
+        .map_err(|e| RpcError::invalid_request(format!("failed to prepare app icon: {e}")))?;
+
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let snap_sandbox = sandbox_dir.clone();
+        let snap_manifest = manifest.clone();
+        let tag_created = tokio::task::spawn_blocking(move || {
+            let engine = SnapshotEngine::new(snap_sandbox, git_exe);
+            engine.init_or_sync(&snap_manifest)?;
+            if engine.list_snapshots()?.is_empty() {
+                engine.commit_snapshot("Install milestone v1")?;
+            }
+            engine.ensure_milestone_tag("v1")
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("snapshot milestone task failed: {e}")))?
+        .map_err(|e| {
+            RpcError::internal(
+                self.supervisor
+                    .redact_text(&root, &app_id, &format!("failed to tag milestone v1: {e}")),
+            )
+        })?;
+
+        let created_paths: Vec<PathBuf> = if want_shortcuts {
+            let req = ShortcutRequest {
+                app_id: app_id.clone(),
+                app_name: display_name.clone(),
+                launcher_exe: launcher_exe.expect("resolved above when want_shortcuts is true"),
+                icon_path: icon_result.icon_path.clone(),
+                options: ShortcutOptions {
+                    create_desktop: create_desktop_shortcut,
+                    create_start_menu: create_start_menu_shortcut,
+                },
+            };
+            let roots_for_create = shortcut_roots
+                .clone()
+                .expect("resolved above when want_shortcuts is true");
+            tokio::task::spawn_blocking(move || create_app_shortcuts(&req, &roots_for_create))
+                .await
+                .map_err(|e| RpcError::internal(format!("create shortcuts task failed: {e}")))?
+                .map_err(|e| RpcError::internal(format!("failed to create shortcuts: {e}")))?
+        } else {
+            Vec::new()
+        };
+
+        let old_paths: Vec<PathBuf> = app_record
+            .shortcut_paths
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let new_paths_str: Vec<String> = created_paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let updated_record = AppRecord {
+            id: app_record.id.clone(),
+            name: display_name,
+            state: AppState::Installed,
+            kind: manifest.kind,
+            sandbox_path: sandbox_dir.clone(),
+            shortcut_paths: new_paths_str.clone(),
+            installed_tag: Some("v1".to_string()),
+            created_at: app_record.created_at.clone(),
+            updated_at: current_utc_rfc3339(),
+        };
+
+        let upsert_res = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.upsert_app(&updated_record)
+        };
+        if let Err(err) = upsert_res {
+            if let Some(roots_for_rollback) = shortcut_roots.clone() {
+                let rollback_paths = diff_paths_not_in(&created_paths, &old_paths);
+                if !rollback_paths.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        remove_shortcuts(&rollback_paths, &roots_for_rollback)
+                    })
+                    .await;
+                }
+            }
+            return Err(RpcError::internal(format!(
+                "failed to persist installed app record: {err}"
+            )));
+        }
+
+        if let Some(roots_for_cleanup) = shortcut_roots {
+            let stale_paths = diff_paths_not_in(&old_paths, &created_paths);
+            if !stale_paths.is_empty() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_shortcuts(&stale_paths, &roots_for_cleanup)
+                })
+                .await;
+            }
+        }
+
+        if let Some(dist_dir) = built_dist_dir {
+            if !self.companion.has_session(&app_id)
+                && self.supervisor.current_serve_mode(&app_id) == Some(ServeMode::DevServer)
+            {
+                match self
+                    .supervisor
+                    .switch_running_to_static_dir(&app_id, dist_dir)
+                    .await
+                {
+                    Ok(true) => {
+                        self.window_hub.reload_page(&app_id).await;
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "appkilnd: failed to switch '{app_id}' from dev_server to static_dist: {}",
+                            self.supervisor.redact_text(&root, &app_id, &err)
+                        );
+                    }
+                }
+            }
+        }
+
+        self.touch_activity().await;
+        let result = InstallAppResult {
+            app: updated_record,
+            installed_tag: "v1".to_string(),
+            tag_created,
+            icon_path: icon_result.icon_path.to_string_lossy().into_owned(),
+            icon_source: icon_result.source,
+            shortcut_paths: new_paths_str,
+            static_built,
+        };
+        serde_json::to_value(result)
+            .map_err(|e| RpcError::internal(format!("failed to serialize install result: {e}")))
+    }
+
+    async fn handle_update_app_shortcuts(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let create_desktop_shortcut = optional_bool(&params, "create_desktop_shortcut")?
+            .ok_or_else(|| RpcError::invalid_params("missing boolean field 'create_desktop_shortcut'"))?;
+        let create_start_menu_shortcut = optional_bool(&params, "create_start_menu_shortcut")?
+            .ok_or_else(|| {
+                RpcError::invalid_params("missing boolean field 'create_start_menu_shortcut'")
+            })?;
+
+        let (root, _, _, registry, _host_guard) = self.begin_host_op().await?;
+        let _maint_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(RpcError::invalid_request)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
+
+        let app_record = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?
+        };
+        match app_record.state {
+            AppState::Uninstalling => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is being uninstalled"
+                )));
+            }
+            AppState::Importing => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is still importing"
+                )));
+            }
+            AppState::Draft => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' must be installed before updating shortcuts"
+                )));
+            }
+            AppState::Installed => {}
+        }
+
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        let want_shortcuts = create_desktop_shortcut || create_start_menu_shortcut;
+        let old_paths: Vec<PathBuf> = app_record
+            .shortcut_paths
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let shortcut_roots = if want_shortcuts || !old_paths.is_empty() {
+            Some(self.resolve_shortcut_roots().await?)
+        } else {
+            None
+        };
+
+        let created_paths: Vec<PathBuf> = if want_shortcuts {
+            let is_real_sandbox = fs::symlink_metadata(&sandbox_dir)
+                .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+                .unwrap_or(false);
+            if !is_real_sandbox {
+                return Err(RpcError::invalid_request(format!(
+                    "sandbox not found for app '{app_id}'"
+                )));
+            }
+            let launcher_exe = resolve_launcher_exe()?;
+            let existing_icon = sandbox_dir.join(".kiln").join("icon.ico");
+            let icon_path = if is_safe_file_within(&sandbox_dir, &existing_icon) {
+                existing_icon
+            } else {
+                let icon_sandbox = sandbox_dir.clone();
+                let icon_app_id = app_id.clone();
+                let icon_name = app_record.name.clone();
+                tokio::task::spawn_blocking(move || {
+                    ensure_app_icon(&icon_sandbox, &icon_app_id, &icon_name, None)
+                })
+                .await
+                .map_err(|e| RpcError::internal(format!("icon task failed: {e}")))?
+                .map_err(|e| RpcError::internal(format!("failed to prepare app icon: {e}")))?
+                .icon_path
+            };
+            let req = ShortcutRequest {
+                app_id: app_id.clone(),
+                app_name: app_record.name.clone(),
+                launcher_exe,
+                icon_path,
+                options: ShortcutOptions {
+                    create_desktop: create_desktop_shortcut,
+                    create_start_menu: create_start_menu_shortcut,
+                },
+            };
+            let roots_for_create = shortcut_roots
+                .clone()
+                .expect("resolved above when want_shortcuts is true");
+            tokio::task::spawn_blocking(move || create_app_shortcuts(&req, &roots_for_create))
+                .await
+                .map_err(|e| RpcError::internal(format!("update shortcuts task failed: {e}")))?
+                .map_err(|e| RpcError::internal(format!("failed to update shortcuts: {e}")))?
+        } else {
+            Vec::new()
+        };
+
+        let new_paths_str: Vec<String> = created_paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let mut updated_record = app_record.clone();
+        updated_record.shortcut_paths = new_paths_str.clone();
+        updated_record.updated_at = current_utc_rfc3339();
+
+        let upsert_res = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.upsert_app(&updated_record)
+        };
+        if let Err(err) = upsert_res {
+            if let Some(roots_for_rollback) = shortcut_roots.clone() {
+                let rollback_paths = diff_paths_not_in(&created_paths, &old_paths);
+                if !rollback_paths.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        remove_shortcuts(&rollback_paths, &roots_for_rollback)
+                    })
+                    .await;
+                }
+            }
+            return Err(RpcError::internal(format!(
+                "failed to persist updated shortcuts: {err}"
+            )));
+        }
+
+        let stale_paths = diff_paths_not_in(&old_paths, &created_paths);
+        let removed_shortcuts = if !stale_paths.is_empty() {
+            if let Some(roots_for_cleanup) = shortcut_roots {
+                tokio::task::spawn_blocking(move || {
+                    remove_shortcuts(&stale_paths, &roots_for_cleanup)
+                })
+                .await
+                .map_err(|e| RpcError::internal(format!("remove shortcuts task failed: {e}")))?
+                .map_err(|e| RpcError::internal(format!("failed to remove shortcuts: {e}")))?
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        self.touch_activity().await;
+        let result = UpdateShortcutsResult {
+            app: updated_record,
+            shortcut_paths: new_paths_str,
+            removed_shortcuts,
+        };
+        serde_json::to_value(result)
+            .map_err(|e| RpcError::internal(format!("failed to serialize shortcut result: {e}")))
+    }
+
+    async fn handle_uninstall_app(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let result = self.teardown_and_uninstall_app(app_id).await?;
+        serde_json::to_value(result)
+            .map_err(|e| RpcError::internal(format!("failed to serialize uninstall result: {e}")))
+    }
+
+    async fn handle_get_storage_usage(&self) -> Result<Value, RpcError> {
+        let (root, _, _, _, _host_guard) = self.begin_host_op().await?;
+        let breakdown = tokio::task::spawn_blocking(move || inspect_storage_usage(&root))
+            .await
+            .map_err(|e| RpcError::internal(format!("storage inspection task failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("failed to inspect storage usage: {e}")))?;
+        self.touch_activity().await;
+        serde_json::to_value(breakdown)
+            .map_err(|e| RpcError::internal(format!("failed to serialize storage usage: {e}")))
+    }
+
+    async fn handle_run_disk_saver(&self) -> Result<Value, RpcError> {
+        let (root, settings, runtime_manager, _, _host_guard) = self.begin_host_op().await?;
+        let _prune_guard = self
+            .disk_saver_lock
+            .try_lock()
+            .map_err(|_| RpcError::invalid_request("Disk Saver cleanup is already running"))?;
+
+        let mut running_set: HashSet<String> =
+            self.supervisor.running_app_ids().into_iter().collect();
+        {
+            let state = self.state.lock().await;
+            running_set.extend(state.running_apps.keys().cloned());
+        }
+        let mut running_app_ids: Vec<String> = running_set.into_iter().collect();
+        running_app_ids.sort();
+
+        let mut report = tokio::task::spawn_blocking(move || {
+            prune_disk_saver(&root, &runtime_manager, &settings, &running_app_ids)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("disk saver task failed: {e}")))?
+        .map_err(|e| RpcError::internal(format!("failed to run Disk Saver: {e}")))?;
+
+        for warning in &mut report.warnings {
+            *warning = redact_byok_token_patterns(warning);
+        }
+
+        self.touch_activity().await;
+        serde_json::to_value(report)
+            .map_err(|e| RpcError::internal(format!("failed to serialize disk saver report: {e}")))
+    }
+
+    async fn teardown_and_uninstall_app(
+        &self,
+        app_id: String,
+    ) -> Result<UninstallAppResult, RpcError> {
+        let (root, _, _, registry, _host_guard) = self.begin_host_op().await?;
         let sandbox_dir = root
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -1274,7 +1836,7 @@ impl DaemonHandler {
             .await
         {
             return Err(RpcError::internal(
-                "onboarding job is still cancelling; retry delete_app shortly",
+                "onboarding job is still cancelling; retry uninstall_app shortly",
             ));
         }
         if !self
@@ -1283,17 +1845,43 @@ impl DaemonHandler {
             .await
         {
             return Err(RpcError::internal(
-                "Companion turn is still cancelling; retry delete_app shortly",
+                "Companion turn is still cancelling; retry uninstall_app shortly",
             ));
         }
 
         let _maintenance_guard = self
             .companion
             .begin_maintenance(&app_id)
-            .map_err(|err| RpcError::invalid_request(format!("{err}; retry delete_app shortly")))?;
+            .map_err(|err| {
+                RpcError::invalid_request(format!("{err}; retry uninstall_app shortly"))
+            })?;
 
         let launch_lock = self.supervisor.app_launch_lock(&app_id);
         let _launch_guard = launch_lock.lock().await;
+
+        // Persist `Uninstalling` BEFORE destructive teardown so a crash mid-uninstall
+        // leaves the app blocked from launching/installing and cleanly recoverable.
+        let stored_shortcut_paths: Vec<PathBuf> = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(mut rec) = guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+            {
+                let paths = rec.shortcut_paths.iter().map(PathBuf::from).collect();
+                if rec.state != AppState::Uninstalling {
+                    rec.state = AppState::Uninstalling;
+                    rec.updated_at = current_utc_rfc3339();
+                    guard.upsert_app(&rec).map_err(|e| {
+                        RpcError::internal(format!("failed to mark app uninstalling: {e}"))
+                    })?;
+                }
+                paths
+            } else {
+                Vec::new()
+            }
+        };
 
         self.supervisor
             .stop_app_locked(&app_id)
@@ -1304,18 +1892,39 @@ impl DaemonHandler {
         self.supervisor.revoke_byok_proxy(&root, &app_id);
         self.supervisor.clear_app_data(&app_id);
 
-        if sandbox_dir.exists() {
+        let removed_shortcuts: Vec<String> = if !stored_shortcut_paths.is_empty() {
+            let shortcut_roots = self.resolve_shortcut_roots().await?;
+            tokio::task::spawn_blocking(move || {
+                remove_shortcuts(&stored_shortcut_paths, &shortcut_roots)
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("remove shortcuts task failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("failed to remove shortcuts: {e}")))?
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+        } else {
+            Vec::new()
+        };
+
+        let reclaimed_bytes = if sandbox_dir.exists() {
             let dir_to_remove = sandbox_dir.clone();
-            tokio::task::spawn_blocking(move || remove_dir_all_with_retry(&dir_to_remove))
-                .await
-                .map_err(|e| RpcError::internal(format!("delete cleanup task failed: {e}")))?
-                .map_err(|e| {
-                    RpcError::internal(format!(
-                        "failed to remove sandbox directory {}: {e}",
-                        sandbox_dir.display()
-                    ))
-                })?;
-        }
+            tokio::task::spawn_blocking(move || {
+                let bytes = dir_size_no_follow(&dir_to_remove);
+                remove_dir_all_with_retry(&dir_to_remove)?;
+                Ok::<u64, std::io::Error>(bytes)
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("delete cleanup task failed: {e}")))?
+            .map_err(|e| {
+                RpcError::internal(format!(
+                    "failed to remove sandbox directory {}: {e}",
+                    sandbox_dir.display()
+                ))
+            })?
+        } else {
+            0
+        };
 
         {
             let guard = registry
@@ -1331,6 +1940,17 @@ impl DaemonHandler {
             state.touch_activity();
         }
 
+        Ok(UninstallAppResult {
+            ok: true,
+            app_id,
+            removed_shortcuts,
+            reclaimed_bytes,
+        })
+    }
+
+    async fn handle_delete_app(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.teardown_and_uninstall_app(app_id).await?;
         Ok(json!({ "ok": true }))
     }
 
@@ -1384,10 +2004,11 @@ impl DaemonHandler {
                 if self.jobs.has_active_jobs()
                     || self.supervisor.has_running_apps()
                     || self.has_active_imports()
+                    || self.has_active_host_ops()
                     || self.companion.has_active_sessions()
                 {
                     return Err(RpcError::invalid_request(
-                        "cannot switch kiln_root while imports, onboarding jobs, Companion sessions, or managed apps are active",
+                        "cannot switch kiln_root while imports, host operations, onboarding jobs, Companion sessions, or managed apps are active",
                     ));
                 }
                 let root_str = required_non_empty_str(&params, "root")?;
@@ -1566,6 +2187,11 @@ impl RpcHandler for DaemonHandler {
             "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
             "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
             "delete_app" => self.handle_delete_app(params).await,
+            "install_app" => self.handle_install_app(params).await,
+            "update_app_shortcuts" => self.handle_update_app_shortcuts(params).await,
+            "uninstall_app" => self.handle_uninstall_app(params).await,
+            "get_storage_usage" => self.handle_get_storage_usage().await,
+            "run_disk_saver" => self.handle_run_disk_saver().await,
             "ensure_runtime" => self.handle_ensure_runtime(params).await,
             "register_runner_control" => self.handle_register_runner_control(params).await,
             "unregister_runner_control" => self.handle_unregister_runner_control(params).await,
@@ -1630,6 +2256,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let window_hub = WindowHub::new();
     let companion = CompanionSessionManager::new();
     let in_flight_imports = Arc::new(AtomicUsize::new(0));
+    let in_flight_host_ops = Arc::new(AtomicUsize::new(0));
 
     let handler = Arc::new(DaemonHandler {
         gateway: Arc::clone(&gateway),
@@ -1638,6 +2265,9 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         window_hub: window_hub.clone(),
         companion: companion.clone(),
         in_flight_imports: Arc::clone(&in_flight_imports),
+        in_flight_host_ops: Arc::clone(&in_flight_host_ops),
+        shortcut_roots_override: config.shortcut_roots_override,
+        disk_saver_lock: Mutex::new(()),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
@@ -1664,9 +2294,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                     let has_jobs = watchdog_handler.jobs.has_active_jobs();
                     let has_managed = watchdog_handler.supervisor.has_running_apps();
                     let has_imports = watchdog_handler.has_active_imports();
+                    let has_host_ops = watchdog_handler.has_active_host_ops();
                     let has_companion = watchdog_handler.companion.has_active_sessions();
                     state.prune_dead_pids();
-                    if !state.is_idle(has_jobs, has_managed, has_imports, has_companion) {
+                    if !state.is_idle(has_jobs, has_managed, has_imports, has_host_ops, has_companion) {
                         state.touch_activity();
                         continue;
                     }
@@ -1685,10 +2316,11 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let _ = watchdog.await;
 
     // Prevent any in-flight import or finishing onboarding job from starting/adopting
-    // new resources, drain active imports briefly, cancel all active jobs/Companion turns cleanly,
+    // new resources, drain active imports and host ops briefly, cancel all active jobs/Companion turns cleanly,
     // then terminate every managed app tree and runner child.
     supervisor.begin_shutdown();
-    wait_for_imports_to_drain(&in_flight_imports, SHUTDOWN_IMPORT_WAIT_TIMEOUT).await;
+    wait_for_counter_to_drain(&in_flight_imports, SHUTDOWN_IMPORT_WAIT_TIMEOUT).await;
+    wait_for_counter_to_drain(&in_flight_host_ops, SHUTDOWN_HOST_OP_WAIT_TIMEOUT).await;
     jobs.cancel_all_and_wait(SHUTDOWN_JOB_WAIT_TIMEOUT).await;
     companion
         .cancel_all_and_wait(SHUTDOWN_COMPANION_WAIT_TIMEOUT)
@@ -1836,11 +2468,83 @@ fn remove_dir_all_with_retry(dir: &Path) -> std::io::Result<()> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove sandbox directory")))
 }
 
-async fn wait_for_imports_to_drain(counter: &AtomicUsize, timeout: Duration) {
+async fn wait_for_counter_to_drain(counter: &AtomicUsize, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while counter.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+fn resolve_launcher_exe() -> Result<PathBuf, RpcError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| RpcError::internal(format!("failed to locate appkilnd executable: {e}")))?
+        .with_file_name("appkiln-launcher.exe");
+    if !exe.is_file() {
+        return Err(RpcError::internal(format!(
+            "appkiln-launcher.exe not found next to appkilnd ({})",
+            exe.display()
+        )));
+    }
+    Ok(exe)
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    };
+    stripped.to_lowercase()
+}
+
+fn diff_paths_not_in(candidates: &[PathBuf], keep: &[PathBuf]) -> Vec<PathBuf> {
+    let keep_keys: HashSet<String> = keep.iter().map(|p| normalize_path_key(p)).collect();
+    candidates
+        .iter()
+        .filter(|p| !keep_keys.contains(&normalize_path_key(p)))
+        .cloned()
+        .collect()
+}
+
+fn dir_size_no_follow(root: &Path) -> u64 {
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if is_reparse_or_symlink(&root_meta) {
+        return 0;
+    }
+    if root_meta.is_file() {
+        return root_meta.len();
+    }
+    if !root_meta.is_dir() {
+        return 0;
+    }
+
+    let mut total = 0u64;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
 }
 
 fn read_manifest_if_present(sandbox_dir: &Path) -> Option<KilnManifest> {

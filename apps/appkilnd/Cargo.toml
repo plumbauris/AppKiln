@@ -10,6 +10,7 @@ base64 = "0.22"
 kiln-agent = { path = "../../crates/kiln-agent" }
 kiln-core = { path = "../../crates/kiln-core" }
 kiln-gateway = { path = "../../crates/kiln-gateway" }
+kiln-host = { path = "../../crates/kiln-host" }
 kiln-ipc = { path = "../../crates/kiln-ipc" }
 kiln-sandbox = { path = "../../crates/kiln-sandbox" }
 kiln-snapshot = { path = "../../crates/kiln-snapshot" }

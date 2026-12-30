@@ -5,6 +5,7 @@ mod jobs;
 mod window_hub;
 
 use daemon::DaemonConfig;
+use kiln_host::ShortcutRoots;
 use kiln_ipc::default_pipe_name;
 use std::path::PathBuf;
 
@@ -12,6 +13,8 @@ struct CliArgs {
     pipe: Option<String>,
     kiln_root: Option<PathBuf>,
     idle_secs: Option<u64>,
+    shortcut_desktop_dir: Option<PathBuf>,
+    shortcut_start_menu_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
@@ -19,6 +22,8 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
     let mut pipe = None;
     let mut kiln_root = None;
     let mut idle_secs = None;
+    let mut shortcut_desktop_dir = None;
+    let mut shortcut_start_menu_dir = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,8 +48,22 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                     .map_err(|_| format!("invalid --idle-secs value: {val}"))?;
                 idle_secs = Some(parsed);
             }
+            "--shortcut-desktop-dir" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --shortcut-desktop-dir".to_string())?;
+                shortcut_desktop_dir = Some(PathBuf::from(val));
+            }
+            "--shortcut-start-menu-dir" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --shortcut-start-menu-dir".to_string())?;
+                shortcut_start_menu_dir = Some(PathBuf::from(val));
+            }
             "--help" | "-h" => {
-                println!("Usage: appkilnd [--pipe <name>] [--kiln-root <dir>] [--idle-secs <n>]");
+                println!(
+                    "Usage: appkilnd [--pipe <name>] [--kiln-root <dir>] [--idle-secs <n>] [--shortcut-desktop-dir <dir>] [--shortcut-start-menu-dir <dir>]"
+                );
                 return Ok(None);
             }
             other => {
@@ -57,6 +76,8 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         pipe,
         kiln_root,
         idle_secs,
+        shortcut_desktop_dir,
+        shortcut_start_menu_dir,
     }))
 }
 
@@ -88,11 +109,22 @@ async fn main() {
         },
     };
 
+    let shortcut_roots_override =
+        if cli.shortcut_desktop_dir.is_some() || cli.shortcut_start_menu_dir.is_some() {
+            Some(ShortcutRoots {
+                desktop_dir: cli.shortcut_desktop_dir,
+                start_menu_app_dir: cli.shortcut_start_menu_dir,
+            })
+        } else {
+            None
+        };
+
     let config = DaemonConfig {
         pipe_name,
         explicit_kiln_root: cli.kiln_root,
         bootstrap_path: default_bootstrap_path(),
         idle_secs_override: cli.idle_secs,
+        shortcut_roots_override,
     };
 
     if let Err(err) = daemon::run(config).await {

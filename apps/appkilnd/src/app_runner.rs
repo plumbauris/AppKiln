@@ -1466,6 +1466,69 @@ impl ManagedAppSupervisor {
         }
     }
 
+    /// Atomically switches an already-running `DevServer` web app to `StaticDist`
+    /// and terminates its dev server tree without re-running the build.
+    /// Returns `Ok(true)` when a live `DevServer` was switched, `Ok(false)` otherwise.
+    pub async fn switch_running_to_static_dir(
+        &self,
+        app_id: &str,
+        dist_dir: PathBuf,
+    ) -> Result<bool, String> {
+        let launch_lock = self.app_launch_lock(app_id);
+        let _guard = launch_lock.lock().await;
+
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".to_string());
+        }
+        if self.is_deleting(app_id) {
+            return Err(format!("app '{app_id}' is being deleted"));
+        }
+
+        let driver = self
+            .driver()
+            .ok_or_else(|| "kiln_root is not configured".to_string())?;
+
+        let detached = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.is_shutting_down() || self.is_deleting(app_id) {
+                None
+            } else if let Some(entry) = apps.get_mut(app_id) {
+                if entry.kind == AppKind::Web && entry.serve_mode == ServeMode::DevServer {
+                    self.gateway
+                        .set_route(app_id, UpstreamTarget::StaticDir { path: dist_dir })?;
+                    let old_handle = entry.handle_id.take();
+                    let old_watch_stop =
+                        std::mem::replace(&mut entry.backend_watch_stop, CancellationToken::new());
+                    let old_watch_task = entry.backend_watch_task.take();
+                    entry.root_pid = 0;
+                    entry.serve_mode = ServeMode::StaticDist;
+                    Some((old_handle, old_watch_stop, old_watch_task))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((old_handle, old_watch_stop, old_watch_task)) = detached {
+            old_watch_stop.cancel();
+            if let Some(handle_id) = old_handle {
+                let _ = driver.terminate_tree(&handle_id).await;
+            }
+            if let Some(task) = old_watch_task {
+                task.abort();
+                let _ = task.await;
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     pub async fn rebuild_and_switch_to_static(
         self: &Arc<Self>,
         root: &KilnRoot,
