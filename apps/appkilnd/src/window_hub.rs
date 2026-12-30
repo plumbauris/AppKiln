@@ -298,12 +298,12 @@ impl WindowHub {
     }
 
     pub async fn focus_window(&self, app_id: &str) -> Result<bool, String> {
-        let Some(control_hwnd) = ({
+        let Some((expected_pid, control_hwnd)) = ({
             let inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.controls.get(app_id).map(|e| e.hwnd)
+            inner.controls.get(app_id).map(|e| (e.pid, e.hwnd))
         }) else {
             return Ok(false);
         };
@@ -311,9 +311,11 @@ impl WindowHub {
         match self.call_runner_control(app_id, "focus_window", json!({})).await {
             Ok(_) => Ok(true),
             Err(rpc_err) => {
-                if control_hwnd != 0 {
-                    if let Ok(true) =
-                        tokio::task::spawn_blocking(move || focus_hwnd(control_hwnd)).await
+                if control_hwnd != 0 && expected_pid != 0 {
+                    if let Ok(true) = tokio::task::spawn_blocking(move || {
+                        focus_hwnd(control_hwnd, expected_pid)
+                    })
+                    .await
                     {
                         return Ok(true);
                     }
@@ -517,27 +519,35 @@ fn query_window_visibility(_hwnd: usize) -> (bool, bool) {
 }
 
 #[cfg(windows)]
-fn focus_hwnd(hwnd: usize) -> bool {
+fn focus_hwnd(hwnd: usize, expected_pid: u32) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindow, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
+        GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindowAsync,
+        SW_RESTORE,
     };
+    if hwnd == 0 || expected_pid == 0 {
+        return false;
+    }
     let handle = HWND(hwnd as *mut core::ffi::c_void);
     // SAFETY: Win32 window queries and activation APIs tolerate invalid/stale HWNDs.
     unsafe {
         if !IsWindow(handle).as_bool() {
             return false;
         }
+        let mut actual_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(handle, Some(&mut actual_pid));
+        if actual_pid == 0 || actual_pid != expected_pid {
+            return false;
+        }
         if IsIconic(handle).as_bool() {
             let _ = ShowWindowAsync(handle, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(handle);
-        true
+        SetForegroundWindow(handle).as_bool()
     }
 }
 
 #[cfg(not(windows))]
-fn focus_hwnd(_hwnd: usize) -> bool {
+fn focus_hwnd(_hwnd: usize, _expected_pid: u32) -> bool {
     false
 }
 
@@ -598,8 +608,68 @@ mod tests {
     }
 
     #[test]
-    fn focus_hwnd_returns_false_for_zero() {
-        assert!(!focus_hwnd(0));
+    fn focus_hwnd_returns_false_for_zero_or_zero_pid() {
+        assert!(!focus_hwnd(0, 1234));
+        assert!(!focus_hwnd(1234, 0));
+        assert!(!focus_hwnd(0, 0));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn focus_hwnd_and_focus_window_reject_mismatched_pid_on_live_hwnd() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+
+        let hwnd = tokio::task::spawn_blocking(|| unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("appkiln-focus-pid-test"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                16,
+                16,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("create temporary STATIC window");
+            hwnd.0 as usize
+        })
+        .await
+        .unwrap();
+
+        let wrong_pid = std::process::id().wrapping_add(1).max(1);
+        let hwnd_for_direct = hwnd;
+        let direct_focused =
+            tokio::task::spawn_blocking(move || focus_hwnd(hwnd_for_direct, wrong_pid))
+                .await
+                .unwrap();
+        assert!(
+            !direct_focused,
+            "focus_hwnd must reject a live HWND owned by a different PID"
+        );
+
+        let hub = WindowHub::new();
+        let dead_pipe = format!(r"\\.\pipe\appkiln-runner-mismatch-{}", uuid::Uuid::new_v4());
+        hub.register_control("mismatch-demo", wrong_pid, hwnd, dead_pipe, WindowMode::Web);
+        assert!(
+            hub.focus_window("mismatch-demo").await.is_err(),
+            "focus_window must not report success when fallback HWND PID mismatches"
+        );
+
+        let hwnd_for_destroy = hwnd;
+        tokio::task::spawn_blocking(move || unsafe {
+            let _ = DestroyWindow(windows::Win32::Foundation::HWND(
+                hwnd_for_destroy as *mut core::ffi::c_void,
+            ));
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

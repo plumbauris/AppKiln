@@ -371,45 +371,53 @@ fn is_disconnect_error(err: &IpcError) -> bool {
     }
 }
 
-async fn call_daemon_rpc(
-    cli: &CliArgs,
+enum WarmCallOutcome {
+    Ok,
+    SpawnAndRetry,
+    RetryWithoutSpawn,
+    Err(String),
+}
+
+async fn try_warm_call(
+    pipe_name: &str,
+    method: &str,
+    params: &serde_json::Value,
+    rpc_timeout: Duration,
+) -> WarmCallOutcome {
+    match IpcClient::connect_once(pipe_name).await {
+        Ok(mut client) => {
+            match tokio::time::timeout(rpc_timeout, client.call(method, params.clone())).await {
+                Ok(Ok(_)) => WarmCallOutcome::Ok,
+                Ok(Err(err)) if is_disconnect_error(&err) => WarmCallOutcome::SpawnAndRetry,
+                Ok(Err(IpcError::Rpc(rpc_err))) => {
+                    WarmCallOutcome::Err(format!("daemon RPC '{method}' failed: {rpc_err}"))
+                }
+                Ok(Err(err)) => {
+                    WarmCallOutcome::Err(format!("daemon RPC '{method}' failed: {err}"))
+                }
+                Err(_) => WarmCallOutcome::Err(format!(
+                    "daemon RPC '{method}' timed out after {}s",
+                    rpc_timeout.as_secs()
+                )),
+            }
+        }
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
+            WarmCallOutcome::SpawnAndRetry
+        }
+        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
+            WarmCallOutcome::RetryWithoutSpawn
+        }
+        Err(err) => WarmCallOutcome::Err(format!("failed to connect to pipe {pipe_name}: {err}")),
+    }
+}
+
+async fn connect_and_call(
+    pipe_name: &str,
     method: &str,
     params: serde_json::Value,
     rpc_timeout: Duration,
 ) -> Result<(), String> {
-    let pipe_name = match &cli.pipe {
-        Some(name) => name.clone(),
-        None => default_pipe_name()
-            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
-    };
-
-    let should_spawn = match IpcClient::connect_once(&pipe_name).await {
-        Ok(mut client) => match tokio::time::timeout(rpc_timeout, client.call(method, params.clone())).await {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(err)) if is_disconnect_error(&err) => true,
-            Ok(Err(IpcError::Rpc(rpc_err))) => {
-                return Err(format!("daemon RPC '{method}' failed: {rpc_err}"));
-            }
-            Ok(Err(err)) => {
-                return Err(format!("daemon RPC '{method}' failed: {err}"));
-            }
-            Err(_) => {
-                return Err(format!(
-                    "daemon RPC '{method}' timed out after {}s",
-                    rpc_timeout.as_secs()
-                ));
-            }
-        },
-        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => true,
-        Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => false,
-        Err(err) => return Err(format!("failed to connect to pipe {pipe_name}: {err}")),
-    };
-
-    if should_spawn {
-        spawn_daemon_detached(cli, &pipe_name)?;
-    }
-
-    let mut client = IpcClient::connect_with_retry(&pipe_name, CONNECT_TIMEOUT)
+    let mut client = IpcClient::connect_with_retry(pipe_name, CONNECT_TIMEOUT)
         .await
         .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
     match tokio::time::timeout(rpc_timeout, client.call(method, params)).await {
@@ -422,9 +430,41 @@ async fn call_daemon_rpc(
     }
 }
 
-async fn run(cli: &CliArgs) -> Result<(), String> {
+fn call_daemon_rpc(
+    cli: &CliArgs,
+    method: &str,
+    params: serde_json::Value,
+    rpc_timeout: Duration,
+) -> Result<(), String> {
+    let pipe_name = match &cli.pipe {
+        Some(name) => name.clone(),
+        None => default_pipe_name()
+            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("failed to initialize async runtime: {e}"))?;
+
+    let should_spawn = match rt.block_on(try_warm_call(&pipe_name, method, &params, rpc_timeout)) {
+        WarmCallOutcome::Ok => return Ok(()),
+        WarmCallOutcome::Err(err) => return Err(err),
+        WarmCallOutcome::SpawnAndRetry => true,
+        WarmCallOutcome::RetryWithoutSpawn => false,
+    };
+
+    // Spawn outside `rt.block_on` so blocking Win32 CreateProcessW never runs on a Tokio thread.
+    if should_spawn {
+        spawn_daemon_detached(cli, &pipe_name)?;
+    }
+
+    rt.block_on(connect_and_call(&pipe_name, method, params, rpc_timeout))
+}
+
+fn run(cli: &CliArgs) -> Result<(), String> {
     match &cli.mode {
-        LaunchMode::PingOnly => call_daemon_rpc(cli, "ping", json!({}), PING_RPC_TIMEOUT).await,
+        LaunchMode::PingOnly => call_daemon_rpc(cli, "ping", json!({}), PING_RPC_TIMEOUT),
         LaunchMode::App(raw_app_id) => {
             let app_id = normalize_and_validate_app_id(raw_app_id)?;
             call_daemon_rpc(
@@ -436,7 +476,6 @@ async fn run(cli: &CliArgs) -> Result<(), String> {
                 }),
                 LAUNCH_RPC_TIMEOUT,
             )
-            .await
         }
         LaunchMode::Studio => launch_or_focus_studio(),
     }
@@ -467,8 +506,7 @@ fn show_error_dialog(title: &str, message: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let cli = match parse_args() {
         Ok(Some(cli)) => cli,
         Ok(None) => return,
@@ -478,7 +516,7 @@ async fn main() {
         }
     };
 
-    if let Err(err) = run(&cli).await {
+    if let Err(err) = run(&cli) {
         eprintln!("appkiln-launcher: {err}");
         if !cli.no_ui {
             let dialog_msg = match &cli.mode {
