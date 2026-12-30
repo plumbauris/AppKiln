@@ -256,35 +256,47 @@ pub fn create_app_shortcuts(
     }
 
     let mut created = Vec::new();
-    for dir in targets {
-        if let Ok(meta) = fs::symlink_metadata(&dir) {
-            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
-                return Err(HostError::PathEscape(dir));
+    let mut newly_created = Vec::new();
+    let result: Result<Vec<PathBuf>, HostError> = (|| {
+        for dir in targets {
+            if let Ok(meta) = fs::symlink_metadata(&dir) {
+                if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                    return Err(HostError::PathEscape(dir));
+                }
+            } else {
+                fs::create_dir_all(&dir)?;
             }
-        } else {
-            fs::create_dir_all(&dir)?;
+
+            let lnk_path = resolve_shortcut_target_path(&dir, &stem, &req.app_id, &args)?;
+            let existed_before = fs::symlink_metadata(&lnk_path).is_ok();
+            let working_dir = req
+                .launcher_exe
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(&dir);
+
+            write_shortcut_com(
+                &lnk_path,
+                &req.launcher_exe,
+                &args,
+                working_dir,
+                &req.icon_path,
+                &description,
+                &aumid,
+            )?;
+            if !existed_before {
+                newly_created.push(lnk_path.clone());
+            }
+            created.push(lnk_path);
         }
+        Ok(created)
+    })();
 
-        let lnk_path = resolve_shortcut_target_path(&dir, &stem, &req.app_id, &args)?;
-        let working_dir = req
-            .launcher_exe
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(&dir);
-
-        write_shortcut_com(
-            &lnk_path,
-            &req.launcher_exe,
-            &args,
-            working_dir,
-            &req.icon_path,
-            &description,
-            &aumid,
-        )?;
-        created.push(lnk_path);
+    if result.is_err() && !newly_created.is_empty() {
+        let _ = remove_shortcuts(&newly_created, roots);
     }
 
-    Ok(created)
+    result
 }
 
 fn resolve_shortcut_target_path(
@@ -496,4 +508,66 @@ pub fn remove_shortcuts(
     }
 
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_app_shortcuts_rolls_back_only_newly_created_on_partial_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_dir = tmp.path().join("Desktop");
+        fs::create_dir_all(&desktop_dir).unwrap();
+        // Force Start Menu creation to fail with PathEscape because target is a regular file.
+        let bad_start_menu = tmp.path().join("StartMenuNotADir");
+        fs::write(&bad_start_menu, b"block-dir").unwrap();
+
+        let launcher_exe = tmp.path().join("appkiln-launcher.exe");
+        let icon_path = tmp.path().join("icon.ico");
+        fs::write(&launcher_exe, b"exe").unwrap();
+        fs::write(&icon_path, b"ico").unwrap();
+
+        let roots = ShortcutRoots {
+            desktop_dir: Some(desktop_dir.clone()),
+            start_menu_app_dir: Some(bad_start_menu.clone()),
+        };
+
+        // Case 1: Desktop shortcut is brand new; failure on Start Menu must remove it.
+        let req = ShortcutRequest {
+            app_id: "partial-app".to_string(),
+            app_name: "Partial App".to_string(),
+            launcher_exe: launcher_exe.clone(),
+            icon_path: icon_path.clone(),
+            options: ShortcutOptions {
+                create_desktop: true,
+                create_start_menu: true,
+            },
+        };
+        let err = create_app_shortcuts(&req, &roots).unwrap_err();
+        assert!(matches!(err, HostError::PathEscape(_)), "got {err:?}");
+        assert!(
+            fs::read_dir(&desktop_dir).unwrap().next().is_none(),
+            "orphaned desktop shortcut survived partial failure"
+        );
+
+        // Case 2: Desktop shortcut already existed; failure on Start Menu must preserve it.
+        let desktop_only_req = ShortcutRequest {
+            options: ShortcutOptions {
+                create_desktop: true,
+                create_start_menu: false,
+            },
+            ..req.clone()
+        };
+        let existing = create_app_shortcuts(&desktop_only_req, &roots).unwrap();
+        assert_eq!(existing.len(), 1);
+        assert!(existing[0].is_file());
+
+        let err2 = create_app_shortcuts(&req, &roots).unwrap_err();
+        assert!(matches!(err2, HostError::PathEscape(_)), "got {err2:?}");
+        assert!(
+            existing[0].is_file(),
+            "pre-existing desktop shortcut was wrongly deleted on partial failure"
+        );
+    }
 }

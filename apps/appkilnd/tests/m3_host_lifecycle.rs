@@ -785,3 +785,196 @@ async fn storage_usage_and_disk_saver_report_and_prune_safely_skipping_running_a
     assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
     daemon.wait_and_cleanup();
 }
+
+fn read_git_blob_at_rev(sandbox_dir: &Path, rev: &str, rel_path: &str) -> String {
+    let out = Command::new("git")
+        .args([
+            format!("--git-dir={}", sandbox_dir.join(".kiln/history.git").display()),
+            "show".to_string(),
+            format!("{rev}:{rel_path}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git show {rev}:{rel_path} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[tokio::test]
+async fn install_app_commits_uncommitted_edits_into_v1_and_reinstall_preserves_original_v1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let tmp_desktop = tmp.path().join("Desktop");
+    let tmp_start_menu = tmp.path().join("StartMenuAppKiln");
+    fs::create_dir_all(&tmp_desktop).unwrap();
+    fs::create_dir_all(&tmp_start_menu).unwrap();
+
+    let (sandbox_dir, workspace_dir, _manifest) =
+        seed_web_app(&root, "dirtyweb", "Dirty Web", AppState::Draft, None, true);
+    let engine = SnapshotEngine::new(sandbox_dir.clone(), PathBuf::from("git"));
+    let initial_rev = engine.list_snapshots().unwrap()[0].rev.clone();
+
+    // Dirty edit AFTER initial commit and BEFORE first install_app.
+    fs::write(workspace_dir.join("version.txt"), "v1-dirty").unwrap();
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m3-dirty-{}", uuid::Uuid::new_v4());
+    let daemon = spawn_daemon(&pipe, &root, &tmp_desktop, &tmp_start_menu, 3);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let first = client
+        .call(
+            "install_app",
+            json!({
+                "app_id": "dirtyweb",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["tag_created"], true);
+    assert_eq!(first["installed_tag"], "v1");
+
+    let snaps_after_first = engine.list_snapshots().unwrap();
+    let v1_snap = snaps_after_first
+        .iter()
+        .find(|s| s.tags.contains(&"v1".to_string()))
+        .expect("v1 tag must exist after first install_app");
+    assert_ne!(v1_snap.rev, initial_rev, "v1 must capture the uncommitted edit commit");
+    assert_eq!(
+        read_git_blob_at_rev(&sandbox_dir, &v1_snap.rev, "version.txt"),
+        "v1-dirty"
+    );
+
+    // Subsequent dirty edit + second install_app must preserve the original v1 tag.
+    fs::write(workspace_dir.join("version.txt"), "v2-later").unwrap();
+    let second = client
+        .call(
+            "install_app",
+            json!({
+                "app_id": "dirtyweb",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second["tag_created"], false);
+
+    let snaps_after_second = engine.list_snapshots().unwrap();
+    let v1_after_second = snaps_after_second
+        .iter()
+        .find(|s| s.tags.contains(&"v1".to_string()))
+        .expect("v1 tag must remain after second install_app");
+    assert_eq!(v1_after_second.rev, v1_snap.rev, "v1 tag must not move on reinstall");
+    assert_eq!(
+        read_git_blob_at_rev(&sandbox_dir, &v1_after_second.rev, "version.txt"),
+        "v1-dirty"
+    );
+    assert_eq!(
+        read_git_blob_at_rev(&sandbox_dir, "HEAD", "version.txt"),
+        "v2-later"
+    );
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
+    daemon.wait_and_cleanup();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn uninstall_app_unlinks_junction_sandbox_without_touching_external_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let tmp_desktop = tmp.path().join("Desktop");
+    let tmp_start_menu = tmp.path().join("StartMenuAppKiln");
+    let external = tmp.path().join("external-target");
+    fs::create_dir_all(&tmp_desktop).unwrap();
+    fs::create_dir_all(&tmp_start_menu).unwrap();
+    fs::create_dir_all(&external).unwrap();
+
+    let external_file = external.join("protected.txt");
+    fs::write(&external_file, b"do-not-touch").unwrap();
+    let mut perms = fs::metadata(&external_file).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&external_file, perms).unwrap();
+
+    let kiln_root = KilnRoot::new(root.clone()).unwrap();
+    kiln_root.ensure_layout().unwrap();
+    let sandbox_dir = kiln_root.try_sandbox_dir("junc-app").unwrap();
+
+    let status = Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &sandbox_dir.to_string_lossy(),
+            &external.to_string_lossy(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+
+    let db = RegistryDb::open(&kiln_root.registry_path()).unwrap();
+    let now = "2026-12-30T00:00:00Z".to_string();
+    db.upsert_app(&AppRecord {
+        id: "junc-app".to_string(),
+        name: "Junction App".to_string(),
+        state: AppState::Installed,
+        kind: kiln_core::AppKind::Web,
+        sandbox_path: sandbox_dir.clone(),
+        shortcut_paths: vec![],
+        installed_tag: Some("v1".to_string()),
+        created_at: now.clone(),
+        updated_at: now,
+    })
+    .unwrap();
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m3-junc-{}", uuid::Uuid::new_v4());
+    let daemon = spawn_daemon(&pipe, &root, &tmp_desktop, &tmp_start_menu, 3);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let res = client
+        .call("uninstall_app", json!({ "app_id": "junc-app" }))
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["reclaimed_bytes"], 0);
+    assert!(
+        fs::symlink_metadata(&sandbox_dir).is_err(),
+        "junction link should be unlinked"
+    );
+    assert!(external_file.is_file(), "external target file was deleted!");
+    assert_eq!(fs::read(&external_file).unwrap(), b"do-not-touch");
+    assert!(
+        fs::metadata(&external_file).unwrap().permissions().readonly(),
+        "readonly attribute on external target file was cleared!"
+    );
+
+    // Clear readonly so tempdir cleanup succeeds cleanly.
+    let mut cleanup_perms = fs::metadata(&external_file).unwrap().permissions();
+    cleanup_perms.set_readonly(false);
+    let _ = fs::set_permissions(&external_file, cleanup_perms);
+
+    let apps = client.call("list_apps", json!({})).await.unwrap();
+    assert!(apps["apps"].as_array().unwrap().is_empty());
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
+    daemon.wait_and_cleanup();
+}

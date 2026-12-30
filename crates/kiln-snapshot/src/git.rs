@@ -376,6 +376,28 @@ pub(crate) fn commit_snapshot(
     runner.commit_with_message(trimmed, true)
 }
 
+pub(crate) fn commit_if_dirty(
+    engine: &SnapshotEngine,
+    message: &str,
+    manifest: &KilnManifest,
+) -> Result<Option<String>, SnapshotError> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err(SnapshotError::InvalidInput(
+            "snapshot summary must not be empty".into(),
+        ));
+    }
+    init_or_sync(engine, manifest)?;
+    let runner = engine.git();
+    let had_head = runner.has_head()?;
+    runner.stage_workspace_changes(engine)?;
+    if had_head && !runner.has_staged_changes()? {
+        return Ok(None);
+    }
+    let info = runner.commit_with_message(trimmed, !had_head)?;
+    Ok(Some(info.rev))
+}
+
 fn validate_milestone_tag(tag: &str) -> Result<&str, SnapshotError> {
     let trimmed = tag.trim();
     if trimmed.is_empty()

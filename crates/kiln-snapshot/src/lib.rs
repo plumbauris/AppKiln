@@ -93,6 +93,17 @@ impl SnapshotEngine {
         git::commit_snapshot(self, summary)
     }
 
+    /// Initializes/syncs excludes, stages workspace changes, and commits only if
+    /// there is no `HEAD` yet or staged changes differ from `HEAD`.
+    /// Returns `Ok(Some(rev))` when a commit was created, or `Ok(None)` when clean.
+    pub fn commit_if_dirty(
+        &self,
+        message: &str,
+        manifest: &KilnManifest,
+    ) -> Result<Option<String>, SnapshotError> {
+        git::commit_if_dirty(self, message, manifest)
+    }
+
     pub fn tag_milestone(&self, tag: &str) -> Result<(), SnapshotError> {
         git::tag_milestone(self, tag)
     }

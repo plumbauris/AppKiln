@@ -1474,9 +1474,7 @@ impl DaemonHandler {
         let tag_created = tokio::task::spawn_blocking(move || {
             let engine = SnapshotEngine::new(snap_sandbox, git_exe);
             engine.init_or_sync(&snap_manifest)?;
-            if engine.list_snapshots()?.is_empty() {
-                engine.commit_snapshot("Install milestone v1")?;
-            }
+            engine.commit_if_dirty("Install milestone v1", &snap_manifest)?;
             engine.ensure_milestone_tag("v1")
         })
         .await
@@ -1531,36 +1529,15 @@ impl DaemonHandler {
             updated_at: current_utc_rfc3339(),
         };
 
-        let upsert_res = {
-            let guard = registry
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.upsert_app(&updated_record)
-        };
-        if let Err(err) = upsert_res {
-            if let Some(roots_for_rollback) = shortcut_roots.clone() {
-                let rollback_paths = diff_paths_not_in(&created_paths, &old_paths);
-                if !rollback_paths.is_empty() {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        remove_shortcuts(&rollback_paths, &roots_for_rollback)
-                    })
-                    .await;
-                }
-            }
-            return Err(RpcError::internal(format!(
-                "failed to persist installed app record: {err}"
-            )));
-        }
-
-        if let Some(roots_for_cleanup) = shortcut_roots {
-            let stale_paths = diff_paths_not_in(&old_paths, &created_paths);
-            if !stale_paths.is_empty() {
-                let _ = tokio::task::spawn_blocking(move || {
-                    remove_shortcuts(&stale_paths, &roots_for_cleanup)
-                })
-                .await;
-            }
-        }
+        commit_shortcut_registry_update(
+            &registry,
+            &updated_record,
+            &old_paths,
+            &created_paths,
+            shortcut_roots.as_ref(),
+            "failed to persist installed app record",
+        )
+        .await?;
 
         if let Some(dist_dir) = built_dist_dir {
             if !self.companion.has_session(&app_id)
@@ -1716,45 +1693,15 @@ impl DaemonHandler {
         updated_record.shortcut_paths = new_paths_str.clone();
         updated_record.updated_at = current_utc_rfc3339();
 
-        let upsert_res = {
-            let guard = registry
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.upsert_app(&updated_record)
-        };
-        if let Err(err) = upsert_res {
-            if let Some(roots_for_rollback) = shortcut_roots.clone() {
-                let rollback_paths = diff_paths_not_in(&created_paths, &old_paths);
-                if !rollback_paths.is_empty() {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        remove_shortcuts(&rollback_paths, &roots_for_rollback)
-                    })
-                    .await;
-                }
-            }
-            return Err(RpcError::internal(format!(
-                "failed to persist updated shortcuts: {err}"
-            )));
-        }
-
-        let stale_paths = diff_paths_not_in(&old_paths, &created_paths);
-        let removed_shortcuts = if !stale_paths.is_empty() {
-            if let Some(roots_for_cleanup) = shortcut_roots {
-                tokio::task::spawn_blocking(move || {
-                    remove_shortcuts(&stale_paths, &roots_for_cleanup)
-                })
-                .await
-                .map_err(|e| RpcError::internal(format!("remove shortcuts task failed: {e}")))?
-                .map_err(|e| RpcError::internal(format!("failed to remove shortcuts: {e}")))?
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
+        let removed_shortcuts = commit_shortcut_registry_update(
+            &registry,
+            &updated_record,
+            &old_paths,
+            &created_paths,
+            shortcut_roots.as_ref(),
+            "failed to persist updated shortcuts",
+        )
+        .await?;
 
         self.touch_activity().await;
         let result = UpdateShortcutsResult {
@@ -1907,23 +1854,30 @@ impl DaemonHandler {
             Vec::new()
         };
 
-        let reclaimed_bytes = if sandbox_dir.exists() {
-            let dir_to_remove = sandbox_dir.clone();
-            tokio::task::spawn_blocking(move || {
-                let bytes = dir_size_no_follow(&dir_to_remove);
-                remove_dir_all_with_retry(&dir_to_remove)?;
-                Ok::<u64, std::io::Error>(bytes)
-            })
-            .await
-            .map_err(|e| RpcError::internal(format!("delete cleanup task failed: {e}")))?
-            .map_err(|e| {
-                RpcError::internal(format!(
-                    "failed to remove sandbox directory {}: {e}",
+        let reclaimed_bytes = match fs::symlink_metadata(&sandbox_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(err) => {
+                return Err(RpcError::internal(format!(
+                    "failed to inspect sandbox directory {}: {err}",
                     sandbox_dir.display()
-                ))
-            })?
-        } else {
-            0
+                )));
+            }
+            Ok(_) => {
+                let dir_to_remove = sandbox_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let bytes = dir_size_no_follow(&dir_to_remove);
+                    remove_dir_all_with_retry(&dir_to_remove)?;
+                    Ok::<u64, std::io::Error>(bytes)
+                })
+                .await
+                .map_err(|e| RpcError::internal(format!("delete cleanup task failed: {e}")))?
+                .map_err(|e| {
+                    RpcError::internal(format!(
+                        "failed to remove sandbox directory {}: {e}",
+                        sandbox_dir.display()
+                    ))
+                })?
+            }
         };
 
         {
@@ -2447,14 +2401,44 @@ fn parse_runtime_kind(raw: &str) -> Result<RuntimeKind, RpcError> {
     }
 }
 
+fn remove_reparse_point_only(path: &Path, meta: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+        if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return fs::remove_dir(path);
+        }
+        fs::remove_file(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        fs::remove_file(path)
+    }
+}
+
 fn remove_dir_all_with_retry(dir: &Path) -> std::io::Result<()> {
     let mut last_err = None;
     for attempt in 0..DELETE_DIR_MAX_RETRIES {
-        if !dir.exists() {
-            return Ok(());
-        }
-        clear_readonly_recursive(dir);
-        match fs::remove_dir_all(dir) {
+        let meta = match fs::symlink_metadata(dir) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < DELETE_DIR_MAX_RETRIES {
+                    std::thread::sleep(DELETE_DIR_RETRY_DELAY);
+                }
+                continue;
+            }
+        };
+        let remove_res = if is_reparse_or_symlink(&meta) {
+            remove_reparse_point_only(dir, &meta)
+        } else {
+            clear_readonly_recursive(dir);
+            fs::remove_dir_all(dir)
+        };
+        match remove_res {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => {
@@ -2466,6 +2450,75 @@ fn remove_dir_all_with_retry(dir: &Path) -> std::io::Result<()> {
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove sandbox directory")))
+}
+
+async fn rollback_new_shortcuts(
+    newly_created: Vec<PathBuf>,
+    shortcut_roots: Option<&ShortcutRoots>,
+) {
+    if newly_created.is_empty() {
+        return;
+    }
+    if let Some(roots) = shortcut_roots.cloned() {
+        let _ = tokio::task::spawn_blocking(move || remove_shortcuts(&newly_created, &roots)).await;
+    }
+}
+
+async fn commit_shortcut_registry_update(
+    registry: &Arc<StdMutex<RegistryDb>>,
+    updated_record: &AppRecord,
+    old_paths: &[PathBuf],
+    created_paths: &[PathBuf],
+    shortcut_roots: Option<&ShortcutRoots>,
+    persist_err_label: &str,
+) -> Result<Vec<String>, RpcError> {
+    let stale_paths = diff_paths_not_in(old_paths, created_paths);
+    let newly_created = diff_paths_not_in(created_paths, old_paths);
+
+    // Remove stale shortcuts BEFORE committing registry.db so a removal failure
+    // rolls back newly created shortcuts and leaves registry.db tracking all surviving links.
+    let removed_shortcuts: Vec<String> = if !stale_paths.is_empty() {
+        if let Some(roots_for_cleanup) = shortcut_roots.cloned() {
+            let remove_res = tokio::task::spawn_blocking(move || {
+                remove_shortcuts(&stale_paths, &roots_for_cleanup)
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("remove shortcuts task failed: {e}")));
+            match remove_res {
+                Ok(Ok(removed)) => removed
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                Ok(Err(err)) => {
+                    rollback_new_shortcuts(newly_created, shortcut_roots).await;
+                    return Err(RpcError::internal(format!(
+                        "failed to remove stale shortcuts: {err}"
+                    )));
+                }
+                Err(rpc_err) => {
+                    rollback_new_shortcuts(newly_created, shortcut_roots).await;
+                    return Err(rpc_err);
+                }
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let upsert_res = {
+        let guard = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.upsert_app(updated_record)
+    };
+    if let Err(err) = upsert_res {
+        rollback_new_shortcuts(newly_created, shortcut_roots).await;
+        return Err(RpcError::internal(format!("{persist_err_label}: {err}")));
+    }
+
+    Ok(removed_shortcuts)
 }
 
 async fn wait_for_counter_to_drain(counter: &AtomicUsize, timeout: Duration) {
@@ -2562,6 +2615,12 @@ fn read_manifest_if_present(sandbox_dir: &Path) -> Option<KilnManifest> {
 }
 
 fn clear_readonly_recursive(dir: &Path) {
+    let Ok(root_meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if is_reparse_or_symlink(&root_meta) || !root_meta.is_dir() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

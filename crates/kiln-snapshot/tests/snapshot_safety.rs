@@ -882,3 +882,38 @@ fn ensure_milestone_tag_is_idempotent_and_preserves_original_v1() {
     assert!(snap_v1.tags.contains(&"v1".to_string()));
     assert!(!snap_v2.tags.contains(&"v1".to_string()));
 }
+
+#[test]
+fn commit_if_dirty_commits_unborn_and_dirty_trees_and_skips_clean_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("app.js"), "console.log('initial');").unwrap();
+
+    let manifest = KilnManifest::sample_web("dirty123", "DirtyApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+
+    // Unborn repository -> commits initial snapshot.
+    let rev1 = engine
+        .commit_if_dirty("Initial commit", &manifest)
+        .unwrap()
+        .expect("unborn repo should create a commit");
+    assert_eq!(engine.list_snapshots().unwrap().len(), 1);
+
+    // Clean working tree -> returns None without adding an empty commit.
+    assert!(engine
+        .commit_if_dirty("No-op commit", &manifest)
+        .unwrap()
+        .is_none());
+    assert_eq!(engine.list_snapshots().unwrap().len(), 1);
+
+    // Dirty working tree -> commits changes and returns new revision.
+    std::fs::write(ws.join("app.js"), "console.log('dirty-edit');").unwrap();
+    let rev2 = engine
+        .commit_if_dirty("Install milestone v1", &manifest)
+        .unwrap()
+        .expect("dirty tree should create a commit");
+    assert_ne!(rev1, rev2);
+    assert_eq!(engine.list_snapshots().unwrap().len(), 2);
+}
