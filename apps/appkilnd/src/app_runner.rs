@@ -1145,6 +1145,13 @@ impl ManagedAppSupervisor {
         let launch_lock = self.app_launch_lock(app_id);
         let _guard = launch_lock.lock().await;
 
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+        if self.is_deleting(app_id) {
+            return Err(format!("app '{app_id}' is being deleted"));
+        }
+
         let sandbox_dir = root
             .try_sandbox_dir(app_id)
             .map_err(|e| format!("invalid app_id: {e}"))?;
@@ -1154,6 +1161,13 @@ impl ManagedAppSupervisor {
         let manifest = load_and_normalize_manifest(&sandbox_dir, app_id)?;
         if manifest.kind == AppKind::NativeGui {
             return Ok((ServeMode::NativeGui, false));
+        }
+
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+        if self.is_deleting(app_id) {
+            return Err(format!("app '{app_id}' is being deleted"));
         }
 
         let snapshot = {

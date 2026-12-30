@@ -505,6 +505,7 @@ mod tests {
         assert!(validate_local_pipe_name(r"\\.\pipe\a\b").is_err());
         assert!(validate_local_pipe_name("€€€€").is_err());
         assert!(validate_local_pipe_name("€€€€€").is_err());
+        assert!(validate_local_pipe_name("a€€€€").is_err());
         assert!(validate_local_pipe_name("").is_err());
     }
 }

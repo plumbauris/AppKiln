@@ -657,14 +657,18 @@ impl DaemonHandler {
 
     async fn handle_open_companion_session(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let maint_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(RpcError::invalid_request)?;
         if self.supervisor.is_deleting(&app_id) {
             return Err(RpcError::invalid_request(format!(
                 "app '{app_id}' is being deleted"
             )));
         }
-        if self.companion.is_in_maintenance(&app_id) || self.companion.is_rebuilding(&app_id) {
+        if self.companion.is_rebuilding(&app_id) {
             return Err(RpcError::invalid_request(format!(
-                "app '{app_id}' is currently rebuilding or rolling back"
+                "app '{app_id}' is currently closing or rebuilding"
             )));
         }
         let (root, settings, _, registry) = self.snapshot_context().await?;
@@ -708,7 +712,9 @@ impl DaemonHandler {
         let latest_picked = self.window_hub.get_picked_element(&app_id);
         let snapshot = self
             .companion
-            .open_session(
+            .open_session_under_guard(
+                &maint_guard,
+                &self.supervisor,
                 &app_id,
                 &app_name,
                 manifest.kind,
@@ -725,7 +731,7 @@ impl DaemonHandler {
 
     async fn handle_close_companion_session(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        let Some(plan) = self
+        let Some((plan, _maint_guard)) = self
             .companion
             .begin_close(&app_id)
             .map_err(RpcError::invalid_request)?
@@ -1034,11 +1040,16 @@ impl DaemonHandler {
             guard.get_app(&app_id).ok().flatten().map(|r| r.state)
         };
 
-        // Block concurrent Companion open/send/close calls across rollback Steps 1-5.
+        // Block concurrent Companion open/send/close/delete calls across rollback Steps 1-5.
         let _maintenance_guard = self
             .companion
             .begin_maintenance(&app_id)
             .map_err(RpcError::invalid_request)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
 
         // Step 1: cancel active Companion turn, wait, capture running/window state & uncommitted AI paths.
         if !self
@@ -1254,6 +1265,11 @@ impl DaemonHandler {
                 "Companion turn is still cancelling; retry delete_app shortly",
             ));
         }
+
+        let _maintenance_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(|err| RpcError::invalid_request(format!("{err}; retry delete_app shortly")))?;
 
         let launch_lock = self.supervisor.app_launch_lock(&app_id);
         let _launch_guard = launch_lock.lock().await;

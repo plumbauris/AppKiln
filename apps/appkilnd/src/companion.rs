@@ -211,6 +211,12 @@ pub struct MaintenanceGuard {
     app_id: String,
 }
 
+impl MaintenanceGuard {
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+}
+
 impl Drop for MaintenanceGuard {
     fn drop(&mut self) {
         self.maintenance_apps
@@ -271,8 +277,10 @@ impl CompanionSessionManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn open_session(
+    pub fn open_session_under_guard(
         &self,
+        guard: &MaintenanceGuard,
+        supervisor: &ManagedAppSupervisor,
         app_id: &str,
         app_name: &str,
         kind: AppKind,
@@ -281,19 +289,21 @@ impl CompanionSessionManager {
         browser_errors: Vec<BrowserErrorEntry>,
         latest_picked: Option<PickedElementInfo>,
     ) -> Result<CompanionSessionSnapshot, String> {
-        let maint = self
-            .maintenance_apps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if maint.contains(app_id) {
+        if guard.app_id() != app_id {
             return Err(format!(
-                "cannot open Companion session while app '{app_id}' is rolling back"
+                "maintenance guard mismatch: expected '{}', got '{app_id}'",
+                guard.app_id()
             ));
         }
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if supervisor.is_deleting(app_id) {
+            return Err(format!(
+                "cannot open Companion session while app '{app_id}' is being deleted"
+            ));
+        }
         if matches!(sessions.get(app_id), Some(e) if e.status == CompanionStatus::Rebuilding) {
             return Err(format!(
                 "cannot open Companion session while app '{app_id}' is closing or rebuilding"
@@ -385,16 +395,11 @@ impl CompanionSessionManager {
         }
     }
 
-    pub fn begin_close(&self, app_id: &str) -> Result<Option<CloseSessionPlan>, String> {
-        let maint = self
-            .maintenance_apps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if maint.contains(app_id) {
-            return Err(format!(
-                "cannot close Companion session while app '{app_id}' is rolling back"
-            ));
-        }
+    pub fn begin_close(
+        &self,
+        app_id: &str,
+    ) -> Result<Option<(CloseSessionPlan, MaintenanceGuard)>, String> {
+        let guard = self.begin_maintenance(app_id)?;
         let mut sessions = self
             .sessions
             .lock()
@@ -412,10 +417,13 @@ impl CompanionSessionManager {
         entry.pending_approval = None;
         entry.approval_tx.take();
         let active_done_rx = entry.active_done_rx.clone();
-        Ok(Some(CloseSessionPlan {
-            should_rebuild,
-            active_done_rx,
-        }))
+        Ok(Some((
+            CloseSessionPlan {
+                should_rebuild,
+                active_done_rx,
+            },
+            guard,
+        )))
     }
 
     pub fn finish_close(&self, app_id: &str) {
@@ -1029,7 +1037,7 @@ mod tests {
                 driver,
                 git_exe: PathBuf::from("git"),
                 provider: Arc::new(DummyProvider),
-                supervisor,
+                supervisor: Arc::clone(&supervisor),
                 app_id: "demo".into(),
                 app_name: "Demo".into(),
                 serve_mode: ServeMode::DevServer,
@@ -1047,19 +1055,55 @@ mod tests {
         );
 
         let guard = manager.begin_maintenance("demo").unwrap();
-        assert!(manager
-            .open_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, false, vec![], None)
-            .is_err());
+        assert!(manager.begin_maintenance("demo").is_err());
         assert!(manager.begin_close("demo").is_err());
         drop(guard);
 
         let _ = done_tx.send(true);
-        let plan = manager.begin_close("demo").unwrap().unwrap();
+        let (plan, close_guard) = manager.begin_close("demo").unwrap().unwrap();
         assert!(plan.active_done_rx.is_some());
+        // Holding close_guard keeps maintenance exclusive against overlapping open/rollback/delete.
+        assert!(manager.begin_maintenance("demo").is_err());
         assert!(manager
-            .open_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, false, vec![], None)
+            .open_session_under_guard(
+                &close_guard,
+                &supervisor,
+                "demo",
+                "Demo",
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                vec![],
+                None,
+            )
             .is_err());
         manager.finish_close("demo");
+        drop(close_guard);
+
+        // open_session_under_guard must reject when supervisor.is_deleting(app_id) is true
+        // and must NOT insert an orphaned session.
+        let del_guard = supervisor.begin_delete("orphan");
+        let open_guard = manager.begin_maintenance("orphan").unwrap();
+        let err = manager
+            .open_session_under_guard(
+                &open_guard,
+                &supervisor,
+                "orphan",
+                "Orphan",
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                vec![],
+                None,
+            )
+            .unwrap_err();
+        assert!(err.contains("being deleted"), "unexpected error: {err}");
+        assert!(!manager.has_active_sessions());
+        drop(open_guard);
+        drop(del_guard);
+
+        // Once close_guard and delete_guard are released, maintenance is available again.
+        assert!(manager.begin_maintenance("demo").is_ok());
 
         if let Some(server) = gateway.take() {
             server.shutdown().await;
