@@ -88,8 +88,14 @@ export function ScreenshotAnnotator({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const exportingRef = useRef(false);
+  const openRef = useRef(open);
+  const onCloseRef = useRef(onClose);
   const activePointerIdRef = useRef<number | null>(null);
   const dragStartRef = useRef<Point | null>(null);
+  const draftStrokeRef = useRef<AnnotationStroke | null>(null);
+
+  openRef.current = open;
+  onCloseRef.current = onClose;
 
   const [tool, setTool] = useState<AnnotationTool>("box");
   const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
@@ -125,10 +131,13 @@ export function ScreenshotAnnotator({
       }
       setTool("box");
       setStrokes([]);
+      draftStrokeRef.current = null;
       setDraftStroke(null);
       setExportError(null);
       setExporting(false);
     } else if (dialog.open) {
+      draftStrokeRef.current = null;
+      setDraftStroke(null);
       dialog.close();
     }
   }, [open, screenshotBase64]);
@@ -138,8 +147,8 @@ export function ScreenshotAnnotator({
     if (!dialog) return;
     const onDialogClose = () => {
       dialog.returnValue = "";
-      if (open) {
-        onClose();
+      if (openRef.current) {
+        onCloseRef.current();
       }
     };
     const onDialogCancel = (event: Event) => {
@@ -159,7 +168,7 @@ export function ScreenshotAnnotator({
       dialog.removeEventListener("cancel", onDialogCancel);
       cleanup?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   // Load base screenshot image.
   useEffect(() => {
@@ -312,17 +321,18 @@ export function ScreenshotAnnotator({
     activePointerIdRef.current = event.pointerId;
     dragStartRef.current = pt;
 
-    if (tool === "box") {
-      setDraftStroke({
-        kind: "box",
-        box: { x: pt.x, y: pt.y, width: 0, height: 0 },
-      });
-    } else {
-      setDraftStroke({
-        kind: "brush",
-        points: [pt],
-      });
-    }
+    const nextDraft: AnnotationStroke =
+      tool === "box"
+        ? {
+            kind: "box",
+            box: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          }
+        : {
+            kind: "brush",
+            points: [pt],
+          };
+    draftStrokeRef.current = nextDraft;
+    setDraftStroke(nextDraft);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -333,7 +343,7 @@ export function ScreenshotAnnotator({
     if (tool === "box") {
       const start = dragStartRef.current;
       if (!start) return;
-      setDraftStroke({
+      const nextDraft: AnnotationStroke = {
         kind: "box",
         box: {
           x: Math.min(start.x, pt.x),
@@ -341,13 +351,17 @@ export function ScreenshotAnnotator({
           width: Math.abs(pt.x - start.x),
           height: Math.abs(pt.y - start.y),
         },
-      });
+      };
+      draftStrokeRef.current = nextDraft;
+      setDraftStroke(nextDraft);
     } else {
-      setDraftStroke((prev) =>
-        prev && prev.kind === "brush"
-          ? { kind: "brush", points: [...prev.points, pt] }
-          : { kind: "brush", points: [pt] },
-      );
+      const current = draftStrokeRef.current;
+      const nextDraft: AnnotationStroke =
+        current && current.kind === "brush"
+          ? { kind: "brush", points: [...current.points, pt] }
+          : { kind: "brush", points: [pt] };
+      draftStrokeRef.current = nextDraft;
+      setDraftStroke(nextDraft);
     }
   }
 
@@ -357,30 +371,31 @@ export function ScreenshotAnnotator({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     const start = dragStartRef.current;
+    const finished = draftStrokeRef.current;
     activePointerIdRef.current = null;
     dragStartRef.current = null;
+    draftStrokeRef.current = null;
+    setDraftStroke(null);
 
     if (!commit) {
-      setDraftStroke(null);
       return;
     }
 
-    const pt = toImagePoint(event);
-    if (tool === "box" && start && pt) {
-      const normalized = normalizeAnnotationBox(start, pt, imageSize);
-      if (normalized) {
-        setStrokes((prev) => [...prev, { kind: "box", box: normalized }]);
-      }
-      setDraftStroke(null);
-    } else if (tool === "brush") {
-      setDraftStroke((current) => {
-        if (current && current.kind === "brush" && current.points.length > 0) {
-          setStrokes((prev) => [...prev, current]);
+    if (tool === "box" && start) {
+      const pt = toImagePoint(event);
+      if (pt) {
+        const normalized = normalizeAnnotationBox(start, pt, imageSize);
+        if (normalized) {
+          setStrokes((prev) => [...prev, { kind: "box", box: normalized }]);
         }
-        return null;
-      });
-    } else {
-      setDraftStroke(null);
+      }
+    } else if (
+      tool === "brush" &&
+      finished &&
+      finished.kind === "brush" &&
+      finished.points.length > 0
+    ) {
+      setStrokes((prev) => [...prev, finished]);
     }
   }
 
@@ -528,6 +543,7 @@ export function ScreenshotAnnotator({
             disabled={strokes.length === 0 || exporting}
             onClick={() => {
               setStrokes([]);
+              draftStrokeRef.current = null;
               setDraftStroke(null);
             }}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50"

@@ -66,34 +66,64 @@ export function SnapshotTimeline({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const mountedRef = useRef(true);
+  const activeAppIdRef = useRef(appId);
+  const loadSeqRef = useRef(0);
+  const rollbackSeqRef = useRef(0);
   const rollingBackRef = useRef(false);
   const onCountRef = useRef(onSnapshotCountChange);
+  const onRollbackCompleteRef = useRef(onRollbackComplete);
+
+  activeAppIdRef.current = appId;
   onCountRef.current = onSnapshotCountChange;
+  onRollbackCompleteRef.current = onRollbackComplete;
 
   const titleId = useId();
   const restoreId = useId();
   const restoreDescId = useId();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     rollingBackRef.current = rollingBack;
   }, [rollingBack]);
 
   const loadSnapshots = useCallback(async () => {
+    const reqAppId = appId;
+    const seq = ++loadSeqRef.current;
+    const isStale = () =>
+      !mountedRef.current ||
+      activeAppIdRef.current !== reqAppId ||
+      loadSeqRef.current !== seq;
     setLoading(true);
     setError(null);
     try {
-      const list = await listAppSnapshots(appId);
+      const list = await listAppSnapshots(reqAppId);
+      if (isStale()) return;
       setSnapshots(list);
       onCountRef.current?.(list.length);
     } catch (err) {
+      if (isStale()) return;
       setError(extractErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (!isStale()) {
+        setLoading(false);
+      }
     }
   }, [appId]);
 
   useEffect(() => {
+    activeAppIdRef.current = appId;
+    loadSeqRef.current += 1;
+    rollbackSeqRef.current += 1;
     setSnapshots([]);
+    setLoading(false);
+    setRollingBack(false);
     setResultBanner(null);
     setError(null);
     setTarget(null);
@@ -159,19 +189,29 @@ export function SnapshotTimeline({
 
   async function handleConfirmRollback() {
     if (!target || rollingBack) return;
+    const reqAppId = appId;
+    const seq = ++rollbackSeqRef.current;
+    const isStale = () =>
+      !mountedRef.current ||
+      activeAppIdRef.current !== reqAppId ||
+      rollbackSeqRef.current !== seq;
     setRollingBack(true);
     setDialogError(null);
     const shouldRestoreData = target.hasDataBackup && restoreData;
     try {
-      const res = await rollbackAppSnapshot(appId, target.rev, shouldRestoreData);
+      const res = await rollbackAppSnapshot(reqAppId, target.rev, shouldRestoreData);
+      if (isStale()) return;
       setResultBanner(res);
       dialogRef.current?.close();
-      onRollbackComplete?.(res);
+      onRollbackCompleteRef.current?.(res);
       await loadSnapshots();
     } catch (err) {
+      if (isStale()) return;
       setDialogError(extractErrorMessage(err));
     } finally {
-      setRollingBack(false);
+      if (!isStale()) {
+        setRollingBack(false);
+      }
     }
   }
 

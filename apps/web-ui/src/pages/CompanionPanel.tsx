@@ -95,6 +95,10 @@ export function CompanionPanel({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const activeAppIdRef = useRef(appId);
+  const sessionSeqRef = useRef(0);
+  const snapshotSeqRef = useRef(0);
+  const errorsClearSeqRef = useRef(0);
   const dismissedElementKeyRef = useRef<string | null>(null);
   const lastSeenElementKeyRef = useRef<string | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -103,6 +107,8 @@ export function CompanionPanel({
   const timelineTabRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const prevStatusRef = useRef<string | null>(null);
+
+  activeAppIdRef.current = appId;
 
   const chatTabId = useId();
   const timelineTabId = useId();
@@ -117,8 +123,12 @@ export function CompanionPanel({
     };
   }, []);
 
-  // Reset per-app state if appId changes in standalone window reuse.
+  // Reset per-app state and invalidate in-flight requests if appId changes in standalone window reuse.
   useEffect(() => {
+    activeAppIdRef.current = appId;
+    sessionSeqRef.current += 1;
+    snapshotSeqRef.current += 1;
+    errorsClearSeqRef.current += 1;
     setSession(null);
     setBaseCapture(null);
     setAnnotatedBase64(null);
@@ -138,9 +148,15 @@ export function CompanionPanel({
   }, [appId]);
 
   const syncSession = useCallback(async (): Promise<CompanionSessionSnapshot | null> => {
+    const reqAppId = appId;
+    const seq = ++sessionSeqRef.current;
+    const isStale = () =>
+      !mountedRef.current ||
+      activeAppIdRef.current !== reqAppId ||
+      sessionSeqRef.current !== seq;
     try {
-      const snap = await getCompanionSession(appId);
-      if (!mountedRef.current) return null;
+      const snap = await getCompanionSession(reqAppId);
+      if (isStale()) return null;
       setSession(snap);
       if (snap.kind === "native_gui") {
         setPickSupported(false);
@@ -173,7 +189,7 @@ export function CompanionPanel({
 
       return snap;
     } catch (err) {
-      if (!mountedRef.current) return null;
+      if (isStale()) return null;
       setActionError((prev) => prev ?? `${t("companion.chat.sessionLoadFailed")}: ${extractErrorMessage(err)}`);
       return null;
     }
@@ -181,41 +197,45 @@ export function CompanionPanel({
 
   // Initial window pin state + snapshot count.
   useEffect(() => {
+    let cancelled = false;
     if (standalone) {
       void getCompanionWindowState()
         .then((winState) => {
-          if (mountedRef.current) {
+          if (!cancelled && mountedRef.current) {
             setPinned(winState.pinned);
           }
         })
         .catch(() => {});
     }
-    void listAppSnapshots(appId)
+    const reqAppId = appId;
+    const seq = ++snapshotSeqRef.current;
+    void listAppSnapshots(reqAppId)
       .then((list) => {
-        if (mountedRef.current) {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          activeAppIdRef.current === reqAppId &&
+          snapshotSeqRef.current === seq
+        ) {
           setSnapshotCount(list.length);
         }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [appId, standalone]);
 
   // Adaptive polling for live streaming chat, approvals, picked elements, and browser errors.
+  // `get_companion_session` is the single source of truth for polled `browser_errors`.
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
+    const reqAppId = appId;
 
     const tick = async () => {
       const snap = await syncSession();
-      if (cancelled) return;
-      if (snap && snap.kind !== "native_gui") {
-        void getAppBrowserErrors(appId, false)
-          .then((errs) => {
-            if (!cancelled && mountedRef.current) {
-              setBrowserErrors(errs);
-            }
-          })
-          .catch(() => {});
-      }
+      if (cancelled || activeAppIdRef.current !== reqAppId) return;
       const busyStatus =
         snap?.status === "running" ||
         snap?.status === "awaiting_approval" ||
@@ -318,18 +338,41 @@ export function CompanionPanel({
   }
 
   async function handleClearErrors() {
+    const reqAppId = appId;
+    const clearSeq = ++errorsClearSeqRef.current;
+    // Invalidate any in-flight syncSession started before clearing errors.
+    sessionSeqRef.current += 1;
     setActionError(null);
     try {
-      await getAppBrowserErrors(appId, true);
-      if (mountedRef.current) {
-        setBrowserErrors([]);
+      await getAppBrowserErrors(reqAppId, true);
+      if (
+        !mountedRef.current ||
+        activeAppIdRef.current !== reqAppId ||
+        errorsClearSeqRef.current !== clearSeq
+      ) {
+        return;
       }
+      // Also invalidate polls that began while the clear IPC was in flight.
+      sessionSeqRef.current += 1;
+      setBrowserErrors([]);
     } catch (err) {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        activeAppIdRef.current === reqAppId &&
+        errorsClearSeqRef.current === clearSeq
+      ) {
         setActionError(extractErrorMessage(err));
       }
     }
   }
+
+  const handleCloseAnnotator = useCallback(() => {
+    setAnnotatorOpen(false);
+  }, []);
+
+  const handleApplyAnnotation = useCallback((resultBase64: string) => {
+    setAnnotatedBase64(stripDataUrlPrefix(resultBase64));
+  }, []);
 
   async function submitPrompt(textToSend: string) {
     const trimmed = textToSend.trim();
@@ -1341,10 +1384,8 @@ export function CompanionPanel({
           screenshotBase64={baseCapture.png_base64}
           width={baseCapture.width}
           height={baseCapture.height}
-          onClose={() => setAnnotatorOpen(false)}
-          onApply={(resultBase64) => {
-            setAnnotatedBase64(stripDataUrlPrefix(resultBase64));
-          }}
+          onClose={handleCloseAnnotator}
+          onApply={handleApplyAnnotation}
         />
       )}
     </div>
