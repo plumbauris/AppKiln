@@ -8,12 +8,13 @@ use commands::{
     configure_kiln_root, delete_app, ensure_daemon_running, ensure_runtime,
     get_app_browser_errors, get_app_logs, get_app_secret_status, get_companion_session,
     get_companion_window_state, get_daemon_status, get_onboarding_job, get_settings,
-    import_source, launch_app, launch_m0_demo_window, list_app_snapshots, list_apps,
-    list_runtime_status, list_secret_keys, list_templates, open_companion_window,
-    respond_approval, respond_companion_approval, revoke_byok_proxy, rollback_app_snapshot,
-    save_byok_secret, save_settings, send_companion_message, set_companion_pinned,
-    set_element_pick_mode, stop_app, submit_app_secrets, suggest_kiln_root, trigger_app_rebuild,
-    unregister_client_best_effort, validate_kiln_root, StudioState,
+    get_storage_usage, import_source, install_app, launch_app, launch_m0_demo_window,
+    list_app_snapshots, list_apps, list_runtime_status, list_secret_keys, list_templates,
+    open_companion_window, respond_approval, respond_companion_approval, revoke_byok_proxy,
+    rollback_app_snapshot, run_disk_saver, save_byok_secret, save_settings,
+    send_companion_message, set_companion_pinned, set_element_pick_mode, stop_app,
+    submit_app_secrets, suggest_kiln_root, trigger_app_rebuild, uninstall_app,
+    unregister_client_best_effort, update_app_shortcuts, validate_kiln_root, StudioState,
 };
 use companion::{CompanionWindowController, COMPANION_WINDOW_LABEL};
 use kiln_ipc::default_pipe_name;
@@ -95,6 +96,11 @@ fn main() {
             trigger_app_rebuild,
             list_app_snapshots,
             rollback_app_snapshot,
+            install_app,
+            update_app_shortcuts,
+            uninstall_app,
+            get_storage_usage,
+            run_disk_saver,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AppKiln Studio");

@@ -727,6 +727,39 @@ fn build_rollback_params(
     }))
 }
 
+fn build_shortcut_params(
+    app_id: &str,
+    create_desktop_shortcut: bool,
+    create_start_menu_shortcut: bool,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(app_id)?;
+    Ok(json!({
+        "app_id": aid,
+        "create_desktop_shortcut": create_desktop_shortcut,
+        "create_start_menu_shortcut": create_start_menu_shortcut,
+    }))
+}
+
+fn build_install_app_params(
+    app_id: &str,
+    create_desktop_shortcut: Option<bool>,
+    create_start_menu_shortcut: Option<bool>,
+) -> Result<Value, String> {
+    build_shortcut_params(
+        app_id,
+        create_desktop_shortcut.unwrap_or(true),
+        create_start_menu_shortcut.unwrap_or(true),
+    )
+}
+
+fn build_update_shortcuts_params(
+    app_id: &str,
+    create_desktop_shortcut: bool,
+    create_start_menu_shortcut: bool,
+) -> Result<Value, String> {
+    build_shortcut_params(app_id, create_desktop_shortcut, create_start_menu_shortcut)
+}
+
 #[tauri::command]
 pub async fn list_templates(state: State<'_, StudioState>) -> Result<Value, String> {
     let val = rpc_call(&state, "list_templates", json!({})).await?;
@@ -1072,6 +1105,57 @@ pub async fn rollback_app_snapshot(
     rpc_call(&state, "rollback_app_snapshot", params).await
 }
 
+// --- M3 Host Install, Shortcuts, Uninstall & Disk Saver Commands ---
+
+#[tauri::command]
+pub async fn install_app(
+    state: State<'_, StudioState>,
+    app_id: String,
+    create_desktop_shortcut: Option<bool>,
+    create_start_menu_shortcut: Option<bool>,
+) -> Result<Value, String> {
+    let params = build_install_app_params(
+        &app_id,
+        create_desktop_shortcut,
+        create_start_menu_shortcut,
+    )?;
+    rpc_call(&state, "install_app", params).await
+}
+
+#[tauri::command]
+pub async fn update_app_shortcuts(
+    state: State<'_, StudioState>,
+    app_id: String,
+    create_desktop_shortcut: bool,
+    create_start_menu_shortcut: bool,
+) -> Result<Value, String> {
+    let params = build_update_shortcuts_params(
+        &app_id,
+        create_desktop_shortcut,
+        create_start_menu_shortcut,
+    )?;
+    rpc_call(&state, "update_app_shortcuts", params).await
+}
+
+#[tauri::command]
+pub async fn uninstall_app(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "uninstall_app", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn get_storage_usage(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "get_storage_usage", json!({})).await
+}
+
+#[tauri::command]
+pub async fn run_disk_saver(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "run_disk_saver", json!({})).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,5 +1262,67 @@ mod tests {
         assert!(build_companion_message_params("", "hi", None, None, None).is_err());
         assert!(build_companion_message_params("bad/id", "hi", None, None, None).is_err());
         assert!(build_companion_message_params("demo_app", "  ", None, None, None).is_err());
+    }
+
+    #[test]
+    fn build_install_app_params_normalizes_app_id_and_defaults_both_shortcuts_true() {
+        let defaulted = build_install_app_params("Demo01", None, None).unwrap();
+        assert_eq!(
+            defaulted,
+            json!({
+                "app_id": "demo01",
+                "create_desktop_shortcut": true,
+                "create_start_menu_shortcut": true,
+            })
+        );
+
+        let explicit = build_install_app_params("  Demo01 ", Some(false), Some(false)).unwrap();
+        assert_eq!(
+            explicit,
+            json!({
+                "app_id": "demo01",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": false,
+            })
+        );
+
+        let mixed = build_install_app_params("Demo01", Some(false), None).unwrap();
+        assert_eq!(
+            mixed,
+            json!({
+                "app_id": "demo01",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": true,
+            })
+        );
+
+        assert!(build_install_app_params("", None, None).is_err());
+        assert!(build_install_app_params("bad/id", None, None).is_err());
+    }
+
+    #[test]
+    fn build_update_shortcuts_params_passes_explicit_booleans() {
+        let params = build_update_shortcuts_params("Demo01", false, true).unwrap();
+        assert_eq!(
+            params,
+            json!({
+                "app_id": "demo01",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": true,
+            })
+        );
+
+        let both_false = build_update_shortcuts_params("  Demo01 ", false, false).unwrap();
+        assert_eq!(
+            both_false,
+            json!({
+                "app_id": "demo01",
+                "create_desktop_shortcut": false,
+                "create_start_menu_shortcut": false,
+            })
+        );
+
+        assert!(build_update_shortcuts_params("", false, true).is_err());
+        assert!(build_update_shortcuts_params("bad/id", false, true).is_err());
     }
 }
