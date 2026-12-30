@@ -1,3 +1,4 @@
+use crate::companion::{CompanionWindowController, CompanionWindowState};
 use kiln_core::{KilnRoot, Settings};
 use kiln_ipc::{DaemonStatus, IpcClient, IpcError};
 use kiln_sandbox::RuntimeStatus;
@@ -9,8 +10,9 @@ use std::io::ErrorKind;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::State;
+use tauri::{AppHandle, State};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
@@ -227,7 +229,20 @@ pub async fn unregister_client_best_effort(state: &StudioState) {
     .await;
 }
 
-async fn rpc_call(state: &StudioState, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) async fn rpc_call_no_spawn(
+    state: &StudioState,
+    method: &str,
+    params: Value,
+) -> Result<Value, IpcError> {
+    let mut client = IpcClient::connect_once(&state.pipe_name).await?;
+    client.call(method, params).await
+}
+
+pub(crate) async fn rpc_call(
+    state: &StudioState,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     let mut client = match IpcClient::connect_once(&state.pipe_name).await {
         Ok(client) => client,
         Err(IpcError::Io(err))
@@ -665,6 +680,53 @@ fn require_non_empty<'a>(val: &'a str, field: &str) -> Result<&'a str, String> {
     Ok(trimmed)
 }
 
+fn require_valid_app_id<'a>(app_id: &'a str) -> Result<&'a str, String> {
+    let trimmed = require_non_empty(app_id, "app_id")?;
+    kiln_core::validate_app_id(trimmed).map_err(|e| e.to_string())?;
+    Ok(trimmed)
+}
+
+fn build_companion_message_params(
+    app_id: &str,
+    prompt: &str,
+    screenshot_png_base64: Option<&str>,
+    picked_element: Option<Value>,
+    include_logs: Option<bool>,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(app_id)?;
+    let text = require_non_empty(prompt, "prompt")?;
+    let mut map = serde_json::Map::new();
+    map.insert("app_id".into(), json!(aid));
+    map.insert("prompt".into(), json!(text));
+    if let Some(shot) = screenshot_png_base64
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("screenshot_png_base64".into(), json!(shot));
+    }
+    if let Some(elem) = picked_element.filter(|v| !v.is_null()) {
+        map.insert("picked_element".into(), elem);
+    }
+    if let Some(flag) = include_logs {
+        map.insert("include_logs".into(), json!(flag));
+    }
+    Ok(Value::Object(map))
+}
+
+fn build_rollback_params(
+    app_id: &str,
+    target_rev: &str,
+    restore_data: bool,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(app_id)?;
+    let rev = require_non_empty(target_rev, "target_rev")?;
+    Ok(json!({
+        "app_id": aid,
+        "target_rev": rev,
+        "restore_data": restore_data,
+    }))
+}
+
 #[tauri::command]
 pub async fn list_templates(state: State<'_, StudioState>) -> Result<Value, String> {
     let val = rpc_call(&state, "list_templates", json!({})).await?;
@@ -840,6 +902,176 @@ pub async fn list_secret_keys(state: State<'_, StudioState>) -> Result<Value, St
         .ok_or_else(|| "missing 'keys' field in list_secret_keys response".to_string())
 }
 
+// --- M2 Companion Window & Live Editing Commands ---
+
+#[tauri::command]
+pub async fn open_companion_window(
+    app_handle: AppHandle,
+    studio_state: State<'_, StudioState>,
+    companion: State<'_, Arc<CompanionWindowController>>,
+    app_id: String,
+) -> Result<CompanionWindowState, String> {
+    companion
+        .open_for_app(&app_handle, &studio_state, &app_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn close_companion_window(
+    app_handle: AppHandle,
+    studio_state: State<'_, StudioState>,
+    companion: State<'_, Arc<CompanionWindowController>>,
+) -> Result<Value, String> {
+    companion.close_window(&app_handle, &studio_state).await
+}
+
+#[tauri::command]
+pub async fn set_companion_pinned(
+    app_handle: AppHandle,
+    studio_state: State<'_, StudioState>,
+    companion: State<'_, Arc<CompanionWindowController>>,
+    pinned: bool,
+) -> Result<CompanionWindowState, String> {
+    companion
+        .set_pinned(&app_handle, &studio_state, pinned)
+        .await
+}
+
+#[tauri::command]
+pub fn get_companion_window_state(
+    companion: State<'_, Arc<CompanionWindowController>>,
+) -> CompanionWindowState {
+    companion.state_snapshot()
+}
+
+#[tauri::command]
+pub async fn capture_app_screenshot(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "capture_app_screenshot", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn set_element_pick_mode(
+    state: State<'_, StudioState>,
+    app_id: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(
+        &state,
+        "set_element_pick_mode",
+        json!({ "app_id": id, "enabled": enabled }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_app_browser_errors(
+    state: State<'_, StudioState>,
+    app_id: String,
+    clear: Option<bool>,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(
+        &state,
+        "get_app_browser_errors",
+        json!({ "app_id": id, "clear": clear.unwrap_or(false) }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_companion_session(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "get_companion_session", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn send_companion_message(
+    state: State<'_, StudioState>,
+    app_id: String,
+    prompt: String,
+    screenshot_png_base64: Option<String>,
+    picked_element: Option<Value>,
+    include_logs: Option<bool>,
+) -> Result<Value, String> {
+    // Never log prompts or screenshot payloads.
+    let params = build_companion_message_params(
+        &app_id,
+        &prompt,
+        screenshot_png_base64.as_deref(),
+        picked_element,
+        include_logs,
+    )?;
+    rpc_call(&state, "send_companion_message", params).await
+}
+
+#[tauri::command]
+pub async fn respond_companion_approval(
+    state: State<'_, StudioState>,
+    app_id: String,
+    approval_id: String,
+    decision: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    let aid = require_non_empty(&approval_id, "approval_id")?;
+    let valid_decision = validate_approval_decision(&decision)?;
+    rpc_call(
+        &state,
+        "respond_companion_approval",
+        json!({
+            "app_id": id,
+            "approval_id": aid,
+            "decision": valid_decision,
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_companion_turn(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "cancel_companion_turn", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn trigger_app_rebuild(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "trigger_app_rebuild", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn list_app_snapshots(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "list_app_snapshots", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn rollback_app_snapshot(
+    state: State<'_, StudioState>,
+    app_id: String,
+    target_rev: String,
+    restore_data: bool,
+) -> Result<Value, String> {
+    let params = build_rollback_params(&app_id, &target_rev, restore_data)?;
+    rpc_call(&state, "rollback_app_snapshot", params).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,5 +1125,50 @@ mod tests {
         assert_eq!(validate_approval_decision(" trust_session ").unwrap(), "trust_session");
         assert_eq!(validate_approval_decision("deny").unwrap(), "deny");
         assert!(validate_approval_decision("allow_always").is_err());
+    }
+
+    #[test]
+    fn rollback_params_pass_restore_data_explicitly() {
+        let keep_data = build_rollback_params("demo-app_1", "abc123", false).unwrap();
+        assert_eq!(keep_data["app_id"], "demo-app_1");
+        assert_eq!(keep_data["target_rev"], "abc123");
+        assert_eq!(keep_data.get("restore_data"), Some(&json!(false)));
+
+        let restore = build_rollback_params("demo-app_1", "def456", true).unwrap();
+        assert_eq!(restore.get("restore_data"), Some(&json!(true)));
+
+        assert!(build_rollback_params("", "abc123", false).is_err());
+        assert!(build_rollback_params("   ", "abc123", false).is_err());
+        assert!(build_rollback_params("bad/id", "abc123", false).is_err());
+        assert!(build_rollback_params("demo-app_1", "", false).is_err());
+        assert!(build_rollback_params("demo-app_1", "   ", false).is_err());
+    }
+
+    #[test]
+    fn build_companion_message_params_validates_and_filters_optional_fields() {
+        let minimal =
+            build_companion_message_params("demo_app", " make it warmer ", Some("  "), Some(Value::Null), None)
+                .unwrap();
+        assert_eq!(minimal["app_id"], "demo_app");
+        assert_eq!(minimal["prompt"], "make it warmer");
+        assert!(minimal.get("screenshot_png_base64").is_none());
+        assert!(minimal.get("picked_element").is_none());
+        assert!(minimal.get("include_logs").is_none());
+
+        let full = build_companion_message_params(
+            "demo_app",
+            "fix button",
+            Some("iVBORw0KGgo="),
+            Some(json!({ "selector": "#save" })),
+            Some(false),
+        )
+        .unwrap();
+        assert_eq!(full["screenshot_png_base64"], "iVBORw0KGgo=");
+        assert_eq!(full["picked_element"]["selector"], "#save");
+        assert_eq!(full["include_logs"], false);
+
+        assert!(build_companion_message_params("", "hi", None, None, None).is_err());
+        assert!(build_companion_message_params("bad/id", "hi", None, None, None).is_err());
+        assert!(build_companion_message_params("demo_app", "  ", None, None, None).is_err());
     }
 }
