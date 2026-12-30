@@ -657,6 +657,16 @@ impl DaemonHandler {
 
     async fn handle_open_companion_session(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
+        if self.companion.is_in_maintenance(&app_id) || self.companion.is_rebuilding(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is currently rebuilding or rolling back"
+            )));
+        }
         let (root, settings, _, registry) = self.snapshot_context().await?;
         let sandbox_dir = root
             .try_sandbox_dir(&app_id)
@@ -696,15 +706,18 @@ impl DaemonHandler {
         }
         let browser_errors = self.window_hub.get_browser_errors(&app_id, false);
         let latest_picked = self.window_hub.get_picked_element(&app_id);
-        let snapshot = self.companion.open_session(
-            &app_id,
-            &app_name,
-            manifest.kind,
-            serve_mode,
-            upgraded,
-            browser_errors,
-            latest_picked,
-        );
+        let snapshot = self
+            .companion
+            .open_session(
+                &app_id,
+                &app_name,
+                manifest.kind,
+                serve_mode,
+                upgraded,
+                browser_errors,
+                latest_picked,
+            )
+            .map_err(RpcError::invalid_request)?;
         self.touch_activity().await;
         serde_json::to_value(snapshot)
             .map_err(|e| RpcError::internal(format!("failed to serialize session: {e}")))
@@ -712,7 +725,11 @@ impl DaemonHandler {
 
     async fn handle_close_companion_session(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        let Some(plan) = self.companion.begin_close(&app_id) else {
+        let Some(plan) = self
+            .companion
+            .begin_close(&app_id)
+            .map_err(RpcError::invalid_request)?
+        else {
             return Ok(json!({
                 "ok": true,
                 "rebuild": RebuildOutcome::NotApplicable,
@@ -720,7 +737,14 @@ impl DaemonHandler {
         };
 
         if let Some(mut rx) = plan.active_done_rx {
-            let _ = tokio::time::timeout(CLOSE_COMPANION_WAIT_TIMEOUT, rx.wait_for(|&d| d)).await;
+            if tokio::time::timeout(CLOSE_COMPANION_WAIT_TIMEOUT, rx.wait_for(|&d| d))
+                .await
+                .is_err()
+            {
+                return Err(RpcError::internal(
+                    "Companion turn is still cancelling; retry close_companion_session shortly",
+                ));
+            }
         }
 
         let rebuild = if plan.should_rebuild {
@@ -801,6 +825,16 @@ impl DaemonHandler {
 
     async fn handle_send_companion_message(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
+        if self.companion.is_in_maintenance(&app_id) || self.companion.is_rebuilding(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is currently rebuilding or rolling back"
+            )));
+        }
         let prompt = required_non_empty_str(&params, "prompt")?.to_string();
         let screenshot_png_base64 = optional_trimmed_str(&params, "screenshot_png_base64")?;
         let include_logs = optional_bool(&params, "include_logs")?.unwrap_or(true);
@@ -1000,6 +1034,12 @@ impl DaemonHandler {
             guard.get_app(&app_id).ok().flatten().map(|r| r.state)
         };
 
+        // Block concurrent Companion open/send/close calls across rollback Steps 1-5.
+        let _maintenance_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(RpcError::invalid_request)?;
+
         // Step 1: cancel active Companion turn, wait, capture running/window state & uncommitted AI paths.
         if !self
             .companion
@@ -1022,7 +1062,8 @@ impl DaemonHandler {
             .map_err(RpcError::internal)?;
         self.window_hub.remove_control(&app_id);
 
-        // Step 3: compute changed files and run safe rollback inside spawn_blocking.
+        // Step 3: run safe rollback inside spawn_blocking, then diff from `safety_rev`
+        // (which captured any uncommitted dirty edits, e.g. dirty package.json) to `target_rev`.
         let git_exe = runtime_manager
             .resolve_installed(RuntimeKind::MinGit)
             .unwrap_or_else(|| PathBuf::from("git"));
@@ -1032,8 +1073,11 @@ impl DaemonHandler {
         let rb_uncommitted = uncommitted_paths.clone();
         let (report, mut changed_files) = tokio::task::spawn_blocking(move || {
             let engine = SnapshotEngine::new(rb_sandbox, git_exe);
-            let changed = engine.changed_files_between("HEAD", &rb_target)?;
             let report = engine.rollback(&rb_target, &rb_manifest, restore_data, &rb_uncommitted)?;
+            let changed = match report.safety_rev.as_deref() {
+                Some(safety_rev) => engine.changed_files_between(safety_rev, &report.target_rev)?,
+                None => Vec::new(),
+            };
             Ok::<_, kiln_snapshot::SnapshotError>((report, changed))
         })
         .await
@@ -1187,6 +1231,10 @@ impl DaemonHandler {
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
 
+        // Mark deleting and cancel any in-flight launch FIRST so racing opens/sends/launches
+        // are rejected while active onboarding jobs and Companion turns cancel.
+        let _delete_guard = self.supervisor.begin_delete(&app_id);
+
         // Cancel active onboarding jobs and Companion turns first so nothing writes to <sandbox> during deletion.
         if !self
             .jobs
@@ -1207,9 +1255,6 @@ impl DaemonHandler {
             ));
         }
 
-        // Mark deleting and cancel any in-flight launch before holding the per-app launch lock
-        // across stop -> revoke -> sandbox deletion -> registry deletion.
-        let _delete_guard = self.supervisor.begin_delete(&app_id);
         let launch_lock = self.supervisor.app_launch_lock(&app_id);
         let _launch_guard = launch_lock.lock().await;
 

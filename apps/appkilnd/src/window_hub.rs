@@ -443,12 +443,23 @@ pub fn validate_local_pipe_name(raw: &str) -> Result<String, String> {
         return Err("control_pipe must be a non-empty local Named Pipe path".into());
     }
     const PREFIX: &str = r"\\.\pipe\";
-    if trimmed.len() <= PREFIX.len() || !trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+    const RUNNER_PREFIX: &str = "appkiln-runner-";
+    if !trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+    {
         return Err(r"control_pipe must start with \\.\pipe\".into());
     }
     let tail = &trimmed[PREFIX.len()..];
-    if tail.contains(['\\', '/']) {
-        return Err("control_pipe name must not contain path separators".into());
+    if !tail.starts_with(RUNNER_PREFIX) || tail.len() <= RUNNER_PREFIX.len() {
+        return Err("control_pipe must target an appkiln-runner-* pipe".into());
+    }
+    if tail.contains("..")
+        || !tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("control_pipe name contains invalid characters".into());
     }
     Ok(trimmed.to_string())
 }
@@ -486,9 +497,14 @@ mod tests {
     #[test]
     fn validate_local_pipe_name_rejects_remote_or_malformed_pipes() {
         assert!(validate_local_pipe_name(r"\\.\pipe\appkiln-runner-demo-123").is_ok());
-        assert!(validate_local_pipe_name(r"\\evil\pipe\appkiln-runner").is_err());
+        assert!(validate_local_pipe_name(r"\\evil\pipe\appkiln-runner-demo-123").is_err());
         assert!(validate_local_pipe_name(r"\\.\pipe\").is_err());
+        assert!(validate_local_pipe_name(r"\\.\pipe\appkiln-runner-").is_err());
+        assert!(validate_local_pipe_name(r"\\.\pipe\other-service").is_err());
+        assert!(validate_local_pipe_name(r"\\.\pipe\appkiln-runner-a..b").is_err());
         assert!(validate_local_pipe_name(r"\\.\pipe\a\b").is_err());
+        assert!(validate_local_pipe_name("€€€€").is_err());
+        assert!(validate_local_pipe_name("€€€€€").is_err());
         assert!(validate_local_pipe_name("").is_err());
     }
 }

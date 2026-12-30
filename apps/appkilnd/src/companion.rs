@@ -1,4 +1,4 @@
-use crate::app_runner::{ManagedAppSupervisor, ServeMode};
+use crate::app_runner::{redact_byok_token_patterns, ManagedAppSupervisor, ServeMode};
 use crate::window_hub::current_unix_ms;
 use async_trait::async_trait;
 use kiln_agent::{
@@ -6,12 +6,12 @@ use kiln_agent::{
     CustomizationTurnRequest, CustomizerConfig, CustomizerDeps, CustomizerEvent,
     CustomizerEventSink, CustomizerOrchestrator, LlmProvider, Role,
 };
-use kiln_core::{AppKind, KilnManifest, KilnRoot, Settings};
+use kiln_core::{AppKind, KilnManifest, KilnRoot, SecretRedactor, Settings};
 use kiln_sandbox::{SandboxDriver, WinUserlandSandbox};
 use kiln_snapshot::{DataBackupResult, SnapshotInfo};
 use kiln_window::{BrowserErrorEntry, PickedElementInfo};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -118,6 +118,7 @@ struct CompanionSessionEntry {
     rebuild_warning: Option<String>,
     error: Option<String>,
     uncommitted_created_paths: Vec<PathBuf>,
+    has_uncommitted_writes: bool,
     was_upgraded_from_static: bool,
     has_modifications_in_session: bool,
 }
@@ -152,6 +153,7 @@ impl CompanionSessionEntry {
             rebuild_warning: None,
             error: None,
             uncommitted_created_paths: Vec::new(),
+            has_uncommitted_writes: false,
             was_upgraded_from_static: upgraded_from_static,
             has_modifications_in_session: false,
         }
@@ -174,7 +176,8 @@ impl CompanionSessionEntry {
             last_snapshot: self.last_snapshot.clone(),
             rebuild_warning: self.rebuild_warning.clone(),
             error: self.error.clone(),
-            has_uncommitted_edits: !self.uncommitted_created_paths.is_empty(),
+            has_uncommitted_edits: self.has_uncommitted_writes
+                || !self.uncommitted_created_paths.is_empty(),
         }
     }
 
@@ -203,14 +206,60 @@ impl CompanionSessionEntry {
     }
 }
 
+pub struct MaintenanceGuard {
+    maintenance_apps: Arc<StdMutex<HashSet<String>>>,
+    app_id: String,
+}
+
+impl Drop for MaintenanceGuard {
+    fn drop(&mut self) {
+        self.maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.app_id);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct CompanionSessionManager {
     sessions: Arc<StdMutex<HashMap<String, CompanionSessionEntry>>>,
+    maintenance_apps: Arc<StdMutex<HashSet<String>>>,
 }
 
 impl CompanionSessionManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn begin_maintenance(&self, app_id: &str) -> Result<MaintenanceGuard, String> {
+        let mut maint = self
+            .maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !maint.insert(app_id.to_string()) {
+            return Err(format!(
+                "app '{app_id}' is already undergoing maintenance or rollback"
+            ));
+        }
+        Ok(MaintenanceGuard {
+            maintenance_apps: Arc::clone(&self.maintenance_apps),
+            app_id: app_id.to_string(),
+        })
+    }
+
+    pub fn is_in_maintenance(&self, app_id: &str) -> bool {
+        self.maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(app_id)
+    }
+
+    pub fn is_rebuilding(&self, app_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(app_id)
+            .is_some_and(|e| e.status == CompanionStatus::Rebuilding)
     }
 
     pub fn has_active_sessions(&self) -> bool {
@@ -231,11 +280,25 @@ impl CompanionSessionManager {
         upgraded_from_static: bool,
         browser_errors: Vec<BrowserErrorEntry>,
         latest_picked: Option<PickedElementInfo>,
-    ) -> CompanionSessionSnapshot {
+    ) -> Result<CompanionSessionSnapshot, String> {
+        let maint = self
+            .maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if maint.contains(app_id) {
+            return Err(format!(
+                "cannot open Companion session while app '{app_id}' is rolling back"
+            ));
+        }
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(sessions.get(app_id), Some(e) if e.status == CompanionStatus::Rebuilding) {
+            return Err(format!(
+                "cannot open Companion session while app '{app_id}' is closing or rebuilding"
+            ));
+        }
         let entry = sessions.entry(app_id.to_string()).or_insert_with(|| {
             CompanionSessionEntry::new(
                 app_id.to_string(),
@@ -253,7 +316,7 @@ impl CompanionSessionManager {
         if entry.picked_element.is_none() {
             entry.picked_element = latest_picked;
         }
-        entry.snapshot(browser_errors)
+        Ok(entry.snapshot(browser_errors))
     }
 
     pub fn get_session(
@@ -322,24 +385,37 @@ impl CompanionSessionManager {
         }
     }
 
-    pub fn begin_close(&self, app_id: &str) -> Option<CloseSessionPlan> {
+    pub fn begin_close(&self, app_id: &str) -> Result<Option<CloseSessionPlan>, String> {
+        let maint = self
+            .maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if maint.contains(app_id) {
+            return Err(format!(
+                "cannot close Companion session while app '{app_id}' is rolling back"
+            ));
+        }
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = sessions.get_mut(app_id)?;
+        let Some(entry) = sessions.get_mut(app_id) else {
+            return Ok(None);
+        };
         let should_rebuild = entry.was_upgraded_from_static || entry.has_modifications_in_session;
         entry.status = CompanionStatus::Rebuilding;
-        if let Some(cancel) = entry.active_cancel.take() {
+        // Cancel in place without clearing `active_cancel` / `active_turn_id` / `active_done_rx`
+        // until the spawned turn task finishes unwinding.
+        if let Some(cancel) = entry.active_cancel.as_ref() {
             cancel.cancel();
         }
         entry.pending_approval = None;
         entry.approval_tx.take();
         let active_done_rx = entry.active_done_rx.clone();
-        Some(CloseSessionPlan {
+        Ok(Some(CloseSessionPlan {
             should_rebuild,
             active_done_rx,
-        })
+        }))
     }
 
     pub fn finish_close(&self, app_id: &str) {
@@ -373,6 +449,7 @@ impl CompanionSessionManager {
             .get_mut(app_id)
         {
             entry.uncommitted_created_paths.clear();
+            entry.has_uncommitted_writes = false;
             entry.has_modifications_in_session = false;
             entry.error = None;
             entry.rebuild_warning = None;
@@ -388,15 +465,31 @@ impl CompanionSessionManager {
         let cancel = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(false);
 
-        let safe_prompt = params
-            .supervisor
-            .redact_text(&params.root, &params.app_id, &params.prompt);
+        let redactor = Arc::new(
+            params
+                .supervisor
+                .build_redactor_for_app(&params.root, &params.app_id),
+        );
+        let safe_prompt = redact_text_with(&redactor, &params.prompt);
         let has_screenshot = params
             .screenshot_png_base64
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
 
         let conversation_history = {
+            let maint = self
+                .maintenance_apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if maint.contains(&params.app_id) {
+                return Err(format!(
+                    "app '{}' is currently rolling back; retry shortly",
+                    params.app_id
+                ));
+            }
+            if params.supervisor.is_deleting(&params.app_id) {
+                return Err(format!("app '{}' is being deleted", params.app_id));
+            }
             let mut sessions = self
                 .sessions
                 .lock()
@@ -413,9 +506,15 @@ impl CompanionSessionManager {
                         params.picked_element.clone(),
                     )
                 });
-            if entry.active_cancel.is_some() {
+            if entry.status == CompanionStatus::Rebuilding {
                 return Err(format!(
-                    "a Companion turn is already running for app '{}'",
+                    "Companion session for '{}' is closing or rebuilding",
+                    params.app_id
+                ));
+            }
+            if entry.active_turn_id.is_some() || entry.active_cancel.is_some() {
+                return Err(format!(
+                    "a Companion turn is already running or cancelling for app '{}'",
                     params.app_id
                 ));
             }
@@ -449,9 +548,7 @@ impl CompanionSessionManager {
         let task_app_id = params.app_id.clone();
         let task_turn_id = turn_id.clone();
         let task_cancel = cancel.clone();
-        let redactor = params
-            .supervisor
-            .build_redactor_for_app(&params.root, &params.app_id);
+        let task_redactor = Arc::clone(&redactor);
 
         tokio::spawn(async move {
             let approval_prompter = Arc::new(CompanionApprovalPrompter {
@@ -464,15 +561,13 @@ impl CompanionSessionManager {
             let sink_manager = manager.clone();
             let sink_app_id = task_app_id.clone();
             let sink_turn_id = task_turn_id.clone();
-            let sink_supervisor = Arc::clone(&params.supervisor);
-            let sink_root = params.root.clone();
+            let sink_redactor = Arc::clone(&redactor);
             let event_sink: CustomizerEventSink = Arc::new(move |event| {
                 handle_customizer_event(
                     &sink_manager,
                     &sink_app_id,
                     &sink_turn_id,
-                    &sink_supervisor,
-                    &sink_root,
+                    &sink_redactor,
                     event,
                 );
             });
@@ -488,7 +583,7 @@ impl CompanionSessionManager {
                 git_exe: params.git_exe,
                 provider: params.provider,
                 approval_prompter,
-                redactor,
+                redactor: (*redactor).clone(),
                 config: CustomizerConfig::default(),
                 event_sink: Some(event_sink),
             });
@@ -504,12 +599,25 @@ impl CompanionSessionManager {
             };
 
             let result = orchestrator.run_turn(turn_req, task_cancel).await;
+            // Pre-redact outside `sessions.lock()` so no heavy work runs under the mutex.
+            let scrubbed_ok_text = result
+                .as_ref()
+                .ok()
+                .map(|o| redact_text_with(&task_redactor, &o.assistant_text));
+            let scrubbed_err_text = result
+                .as_ref()
+                .err()
+                .filter(|e| !matches!(e.error, AgentError::Cancelled))
+                .map(|e| redact_text_with(&task_redactor, &e.error.to_string()));
+
             let mut sessions = manager
                 .sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(entry) = sessions.get_mut(&task_app_id) {
-                if entry.active_turn_id.as_deref() == Some(task_turn_id.as_str()) {
+                let is_current_turn =
+                    entry.active_turn_id.as_deref() == Some(task_turn_id.as_str());
+                if is_current_turn {
                     entry.active_cancel = None;
                     entry.active_turn_id = None;
                     entry.active_done_rx = None;
@@ -518,67 +626,65 @@ impl CompanionSessionManager {
                 }
                 match result {
                     Ok(outcome) => {
-                        let assistant_text = params.supervisor.redact_text(
-                            &params.root,
-                            &task_app_id,
-                            &outcome.assistant_text,
-                        );
-                        entry.history.push(ChatMessage {
-                            role: Role::User,
-                            parts: vec![ContentPart::Text(safe_prompt)],
-                        });
-                        if !assistant_text.is_empty() {
+                        if is_current_turn {
+                            let assistant_text = scrubbed_ok_text.unwrap_or_default();
                             entry.history.push(ChatMessage {
-                                role: Role::Assistant,
-                                parts: vec![ContentPart::Text(assistant_text.clone())],
+                                role: Role::User,
+                                parts: vec![ContentPart::Text(safe_prompt)],
                             });
-                            entry.push_message(CompanionChatMessage {
-                                id: Uuid::new_v4().to_string(),
-                                role: "assistant".into(),
-                                text: assistant_text,
-                                picked_element: None,
-                                has_screenshot: false,
-                                timestamp_ms: current_unix_ms(),
-                            });
-                        }
-                        if outcome.snapshot.is_some() {
-                            entry.has_modifications_in_session = true;
-                            entry.last_snapshot = outcome.snapshot;
-                            entry.uncommitted_created_paths.clear();
-                        }
-                        if outcome.data_backup.is_some() {
-                            entry.last_backup = outcome.data_backup;
-                        }
-                        entry.streaming_text.clear();
-                        entry.error = None;
-                        if entry.status != CompanionStatus::Rebuilding {
-                            entry.status = CompanionStatus::Idle;
-                        }
-                    }
-                    Err(turn_err) => {
-                        entry.merge_uncommitted_paths(turn_err.created_paths);
-                        if turn_err.has_written_files {
-                            entry.has_modifications_in_session = true;
-                        }
-                        entry.streaming_text.clear();
-                        if matches!(turn_err.error, AgentError::Cancelled) {
+                            if !assistant_text.is_empty() {
+                                entry.history.push(ChatMessage {
+                                    role: Role::Assistant,
+                                    parts: vec![ContentPart::Text(assistant_text.clone())],
+                                });
+                                entry.push_message(CompanionChatMessage {
+                                    id: Uuid::new_v4().to_string(),
+                                    role: "assistant".into(),
+                                    text: assistant_text,
+                                    picked_element: None,
+                                    has_screenshot: false,
+                                    timestamp_ms: current_unix_ms(),
+                                });
+                            }
+                            if outcome.snapshot.is_some() {
+                                entry.has_modifications_in_session = true;
+                                entry.has_uncommitted_writes = false;
+                                entry.last_snapshot = outcome.snapshot;
+                                entry.uncommitted_created_paths.clear();
+                            }
+                            if outcome.data_backup.is_some() {
+                                entry.last_backup = outcome.data_backup;
+                            }
+                            entry.streaming_text.clear();
+                            entry.error = None;
                             if entry.status != CompanionStatus::Rebuilding {
                                 entry.status = CompanionStatus::Idle;
                             }
-                        } else {
-                            let scrubbed = params.supervisor.redact_text(
-                                &params.root,
-                                &task_app_id,
-                                &turn_err.error.to_string(),
-                            );
-                            entry.error = Some(scrubbed);
-                            if entry.status != CompanionStatus::Rebuilding {
-                                entry.status = CompanionStatus::Error;
+                        }
+                    }
+                    Err(turn_err) => {
+                        if turn_err.has_written_files || !turn_err.created_paths.is_empty() {
+                            entry.has_uncommitted_writes = true;
+                            entry.has_modifications_in_session = true;
+                        }
+                        entry.merge_uncommitted_paths(turn_err.created_paths);
+                        if is_current_turn {
+                            entry.streaming_text.clear();
+                            if matches!(turn_err.error, AgentError::Cancelled) {
+                                if entry.status != CompanionStatus::Rebuilding {
+                                    entry.status = CompanionStatus::Idle;
+                                }
+                            } else {
+                                entry.error = scrubbed_err_text;
+                                if entry.status != CompanionStatus::Rebuilding {
+                                    entry.status = CompanionStatus::Error;
+                                }
                             }
                         }
                     }
                 }
             }
+            drop(sessions);
             let _ = done_tx.send(true);
         });
 
@@ -628,7 +734,7 @@ impl CompanionSessionManager {
         let Some(entry) = sessions.get_mut(app_id) else {
             return Ok(());
         };
-        if let Some(cancel) = entry.active_cancel.take() {
+        if let Some(cancel) = entry.active_cancel.as_ref() {
             cancel.cancel();
         }
         entry.pending_approval = None;
@@ -645,7 +751,7 @@ impl CompanionSessionManager {
             let Some(entry) = sessions.get_mut(app_id) else {
                 return true;
             };
-            if let Some(cancel) = entry.active_cancel.take() {
+            if let Some(cancel) = entry.active_cancel.as_ref() {
                 cancel.cancel();
             }
             entry.pending_approval = None;
@@ -668,7 +774,7 @@ impl CompanionSessionManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut out = Vec::new();
             for entry in sessions.values_mut() {
-                if let Some(cancel) = entry.active_cancel.take() {
+                if let Some(cancel) = entry.active_cancel.as_ref() {
                     cancel.cancel();
                 }
                 entry.pending_approval = None;
@@ -691,14 +797,53 @@ impl CompanionSessionManager {
     }
 }
 
+fn redact_text_with(redactor: &SecretRedactor, text: &str) -> String {
+    redact_byok_token_patterns(&redactor.redact(text))
+}
+
 fn handle_customizer_event(
     manager: &CompanionSessionManager,
     app_id: &str,
     turn_id: &str,
-    supervisor: &ManagedAppSupervisor,
-    root: &KilnRoot,
+    redactor: &SecretRedactor,
     event: CustomizerEvent,
 ) {
+    // Perform all redaction outside `manager.sessions.lock()` with zero disk/DPAPI I/O.
+    enum RedactedEvent {
+        Delta(String),
+        Tool {
+            tool_name: String,
+            summary: String,
+            is_error: bool,
+        },
+        Approval(ApprovalRequest),
+        Backup(DataBackupResult),
+        Snapshot(SnapshotInfo),
+        Failed(String),
+    }
+
+    let prepared = match event {
+        CustomizerEvent::AiTextDelta { delta } => {
+            RedactedEvent::Delta(redact_text_with(redactor, &delta))
+        }
+        CustomizerEvent::ToolActivity {
+            tool_name,
+            summary,
+            is_error,
+        } => RedactedEvent::Tool {
+            tool_name,
+            summary: redact_text_with(redactor, &summary),
+            is_error,
+        },
+        CustomizerEvent::ApprovalRequested { request } => RedactedEvent::Approval(request),
+        CustomizerEvent::PreWriteBackup { result } => RedactedEvent::Backup(result),
+        CustomizerEvent::SnapshotCommitted { snapshot } => RedactedEvent::Snapshot(snapshot),
+        CustomizerEvent::TurnFailed { message } => {
+            RedactedEvent::Failed(redact_text_with(redactor, &message))
+        }
+        CustomizerEvent::TurnCompleted { .. } | CustomizerEvent::TurnCancelled => return,
+    };
+
     let mut sessions = manager
         .sessions
         .lock()
@@ -709,39 +854,37 @@ fn handle_customizer_event(
     if entry.active_turn_id.as_deref() != Some(turn_id) {
         return;
     }
-    match event {
-        CustomizerEvent::AiTextDelta { delta } => {
-            let safe = supervisor.redact_text(root, app_id, &delta);
+    match prepared {
+        RedactedEvent::Delta(safe) => {
             entry.streaming_text.push_str(&safe);
         }
-        CustomizerEvent::ToolActivity {
+        RedactedEvent::Tool {
             tool_name,
             summary,
             is_error,
         } => {
-            let safe = supervisor.redact_text(root, app_id, &summary);
             entry.push_tool_activity(ToolActivityEntry {
                 tool_name,
-                summary: safe,
+                summary,
                 is_error,
                 timestamp_ms: current_unix_ms(),
             });
         }
-        CustomizerEvent::ApprovalRequested { request } => {
+        RedactedEvent::Approval(request) => {
             entry.pending_approval = Some(request);
             entry.status = CompanionStatus::AwaitingApproval;
         }
-        CustomizerEvent::PreWriteBackup { result } => {
+        RedactedEvent::Backup(result) => {
             entry.last_backup = Some(result);
         }
-        CustomizerEvent::SnapshotCommitted { snapshot } => {
+        RedactedEvent::Snapshot(snapshot) => {
             entry.last_snapshot = Some(snapshot);
             entry.has_modifications_in_session = true;
+            entry.has_uncommitted_writes = false;
         }
-        CustomizerEvent::TurnFailed { message } => {
-            entry.error = Some(supervisor.redact_text(root, app_id, &message));
+        RedactedEvent::Failed(message) => {
+            entry.error = Some(message);
         }
-        CustomizerEvent::TurnCompleted { .. } | CustomizerEvent::TurnCancelled => {}
     }
 }
 
@@ -799,5 +942,161 @@ impl ApprovalPrompter for CompanionApprovalPrompter {
             }
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_runner::GatewayHolder;
+    use kiln_agent::{LlmRequest, LlmResponse, StreamSink, TokenUsage};
+    use kiln_core::{AiProviderKind, KilnManifest};
+    use kiln_gateway::GatewayServer;
+    use kiln_sandbox::WinUserlandSandbox;
+
+    #[derive(Debug)]
+    struct DummyProvider;
+
+    #[async_trait]
+    impl LlmProvider for DummyProvider {
+        fn provider_kind(&self) -> AiProviderKind {
+            AiProviderKind::OpenAiCompatible
+        }
+
+        async fn stream_chat(
+            &self,
+            _request: LlmRequest,
+            _sink: StreamSink,
+            _cancel: CancellationToken,
+        ) -> Result<LlmResponse, AgentError> {
+            Ok(LlmResponse {
+                text: String::new(),
+                tool_calls: Vec::new(),
+                usage: TokenUsage::default(),
+                stop_reason: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_turn_blocks_restart_until_done_and_maintenance_blocks_open_and_close() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let sandbox_dir = root.try_sandbox_dir("demo").unwrap();
+        std::fs::create_dir_all(sandbox_dir.join("workspace")).unwrap();
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let shutdown = CancellationToken::new();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(Arc::clone(&driver)),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-unit-test".into(),
+            shutdown.clone(),
+        ));
+
+        let manager = CompanionSessionManager::new();
+        let cancel = CancellationToken::new();
+        let (done_tx, done_rx) = watch::channel(false);
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            let mut entry = CompanionSessionEntry::new(
+                "demo".into(),
+                "Demo".into(),
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                None,
+            );
+            entry.status = CompanionStatus::Running;
+            entry.active_cancel = Some(cancel.clone());
+            entry.active_turn_id = Some("turn-1".into());
+            entry.active_done_rx = Some(done_rx);
+            sessions.insert("demo".into(), entry);
+        }
+
+        manager.cancel_turn("demo").unwrap();
+        assert!(cancel.is_cancelled());
+
+        let err = manager
+            .start_turn(StartCompanionTurnParams {
+                root: root.clone(),
+                settings: Settings::default(),
+                manifest: KilnManifest::sample_web("demo", "Demo"),
+                extra_env: HashMap::new(),
+                driver,
+                git_exe: PathBuf::from("git"),
+                provider: Arc::new(DummyProvider),
+                supervisor,
+                app_id: "demo".into(),
+                app_name: "Demo".into(),
+                serve_mode: ServeMode::DevServer,
+                prompt: "second turn".into(),
+                screenshot_png_base64: None,
+                picked_element: None,
+                recent_backend_logs: Vec::new(),
+                recent_browser_errors: Vec::new(),
+                ui_language: "en".into(),
+            })
+            .unwrap_err();
+        assert!(
+            err.contains("already running or cancelling"),
+            "unexpected error: {err}"
+        );
+
+        let guard = manager.begin_maintenance("demo").unwrap();
+        assert!(manager
+            .open_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, false, vec![], None)
+            .is_err());
+        assert!(manager.begin_close("demo").is_err());
+        drop(guard);
+
+        let _ = done_tx.send(true);
+        let plan = manager.begin_close("demo").unwrap().unwrap();
+        assert!(plan.active_done_rx.is_some());
+        assert!(manager
+            .open_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, false, vec![], None)
+            .is_err());
+        manager.finish_close("demo");
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[test]
+    fn has_uncommitted_edits_tracks_patched_existing_files_without_created_paths() {
+        let manager = CompanionSessionManager::new();
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            let mut entry = CompanionSessionEntry::new(
+                "demo".into(),
+                "Demo".into(),
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                None,
+            );
+            entry.has_uncommitted_writes = true;
+            sessions.insert("demo".into(), entry);
+        }
+
+        let snap = manager.get_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, vec![], None);
+        assert!(snap.has_uncommitted_edits);
+
+        manager.clear_uncommitted_paths("demo");
+        let cleared = manager.get_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, vec![], None);
+        assert!(!cleared.has_uncommitted_edits);
+    }
+
+    #[test]
+    fn redact_text_with_scrubs_secrets_and_byok_patterns() {
+        let redactor = SecretRedactor::new(["my-secret-value-123".to_string()]);
+        let out = redact_text_with(&redactor, "k=my-secret-value-123 tok=kiln-tok-abc_123");
+        assert!(!out.contains("my-secret-value-123"));
+        assert!(!out.contains("kiln-tok-abc_123"));
+        assert!(out.contains("[REDACTED_SECRET]"));
     }
 }

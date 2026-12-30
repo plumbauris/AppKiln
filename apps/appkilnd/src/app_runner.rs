@@ -399,7 +399,7 @@ impl ManagedAppSupervisor {
         }
     }
 
-    fn is_deleting(&self, app_id: &str) -> bool {
+    pub fn is_deleting(&self, app_id: &str) -> bool {
         self.deleting_apps
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1166,9 +1166,103 @@ impl ManagedAppSupervisor {
         };
 
         match snapshot {
-            Some((ServeMode::DevServer, _, Some(hid))) => {
+            Some((ServeMode::DevServer, generation, Some(hid))) => {
                 if driver.list_pids(&hid).await.is_ok_and(|p| !p.is_empty()) {
                     return Ok((ServeMode::DevServer, false));
+                }
+                // Stale DevServer entry whose backend exited before the watcher pruned it:
+                // start a fresh dev backend and swap it in without closing an open runner window.
+                let (handle, cancel) = match self
+                    .start_backend_and_wait_ready(
+                        root,
+                        settings,
+                        driver.as_ref(),
+                        app_id,
+                        &sandbox_dir,
+                        &manifest,
+                    )
+                    .await
+                {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let stale = {
+                            let mut apps = self
+                                .apps
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            match apps.get(app_id) {
+                                Some(entry)
+                                    if entry.generation == generation
+                                        && entry.handle_id.as_ref() == Some(&hid) =>
+                                {
+                                    apps.remove(app_id)
+                                }
+                                _ => None,
+                            }
+                        };
+                        if let Some(entry) = stale {
+                            self.gateway.remove_route(app_id);
+                            cleanup_entry(driver.as_ref(), entry).await;
+                        }
+                        return Err(err);
+                    }
+                };
+                let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
+                let Some(port) = handle.port else {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err("web app launched without an allocated loopback port".into());
+                };
+                if let Err(err) = self
+                    .gateway
+                    .set_route(app_id, UpstreamTarget::HttpBackend { port })
+                {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err(err);
+                }
+                let swapped = {
+                    let mut apps = self
+                        .apps
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if cancel.is_cancelled() || self.is_shutting_down() || self.is_deleting(app_id) {
+                        None
+                    } else if let Some(entry) = apps.get_mut(app_id) {
+                        if entry.generation == generation && entry.handle_id.as_ref() == Some(&hid)
+                        {
+                            let old_handle = entry.handle_id.replace(handle.id.clone());
+                            let old_watch_stop = std::mem::replace(
+                                &mut entry.backend_watch_stop,
+                                CancellationToken::new(),
+                            );
+                            let watch_task = self.spawn_backend_watcher(
+                                app_id.to_string(),
+                                generation,
+                                Arc::clone(&driver),
+                                handle.id.clone(),
+                                entry.backend_watch_stop.clone(),
+                            );
+                            let old_watch_task = entry.backend_watch_task.replace(watch_task);
+                            entry.root_pid = handle.root_pid;
+                            Some((old_handle, old_watch_stop, old_watch_task))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                let Some((old_handle, old_watch_stop, old_watch_task)) = swapped else {
+                    self.gateway.remove_route(app_id);
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    return Err("app state changed while restarting dev_server".into());
+                };
+                old_watch_stop.cancel();
+                if let Some(old_hid) = old_handle {
+                    let _ = driver.terminate_tree(&old_hid).await;
+                }
+                if let Some(task) = old_watch_task {
+                    task.abort();
+                    let _ = task.await;
                 }
                 Ok((ServeMode::DevServer, false))
             }
@@ -1259,6 +1353,18 @@ impl ManagedAppSupervisor {
         app_id: &str,
         manifest: &KilnManifest,
     ) -> Result<Result<PathBuf, String>, String> {
+        self.run_static_build_with_timeout(root, settings, app_id, manifest, DEFAULT_BUILD_TIMEOUT)
+            .await
+    }
+
+    pub(crate) async fn run_static_build_with_timeout(
+        &self,
+        root: &KilnRoot,
+        settings: &Settings,
+        app_id: &str,
+        manifest: &KilnManifest,
+        timeout: Duration,
+    ) -> Result<Result<PathBuf, String>, String> {
         let Some(build) = manifest.build.as_ref() else {
             return Err("app manifest does not define a build spec".into());
         };
@@ -1294,7 +1400,10 @@ impl ManagedAppSupervisor {
             settings: settings.clone(),
             extra_env,
         };
-        let output = driver
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+        let output = match driver
             .exec_command(
                 &sandbox_ctx,
                 CommandSpec {
@@ -1302,12 +1411,19 @@ impl ManagedAppSupervisor {
                     args: build.args.clone(),
                     cwd: build_cwd,
                     env: HashMap::new(),
-                    timeout: DEFAULT_BUILD_TIMEOUT,
+                    timeout,
                     hide_window: true,
                 },
             )
             .await
-            .map_err(|e| redact_byok_token_patterns(&redactor.redact(&format!("build failed: {e}"))))?;
+        {
+            Ok(out) => out,
+            Err(err) => {
+                let scrubbed =
+                    redact_byok_token_patterns(&redactor.redact(&format!("build failed: {err}")));
+                return Ok(Err(scrubbed));
+            }
+        };
 
         if output.exit_code != 0 {
             let combined = format_command_output(&output.stdout, &output.stderr);
@@ -2652,5 +2768,46 @@ mod tests {
         assert_eq!(lines, vec![OVERSIZED_LOG_LINE_PLACEHOLDER.to_string()]);
         assert!(!lines[0].contains(secret));
         assert!(!lines[0].contains("888888"));
+    }
+
+    #[tokio::test]
+    async fn run_static_build_maps_timeout_to_inner_err_for_fallback_to_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "timeout-build";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        let workspace = sandbox_dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("build.js"), "setTimeout(() => {}, 5000);\n").unwrap();
+
+        let mut manifest = KilnManifest::sample_web(app_id, "Timeout Build");
+        manifest.build = Some(kiln_core::BuildSpec {
+            cmd: "node".into(),
+            args: vec!["build.js".into()],
+            static_dist: "dist".into(),
+        });
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let settings = Settings::default();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), settings.clone()));
+        let supervisor = ManagedAppSupervisor::new(
+            Some(driver),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-build-timeout".into(),
+            CancellationToken::new(),
+        );
+
+        let outer = supervisor
+            .run_static_build_with_timeout(&root, &settings, app_id, &manifest, Duration::from_millis(150))
+            .await
+            .expect("timeout must return Ok(Err(..)) so caller can fall back to dev_server");
+        let err = outer.expect_err("timed-out build must fail inner result");
+        assert!(err.to_ascii_lowercase().contains("timeout") || err.to_ascii_lowercase().contains("timed out"), "err: {err}");
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
     }
 }

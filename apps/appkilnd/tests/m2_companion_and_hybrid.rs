@@ -730,3 +730,93 @@ async fn companion_session_prevents_idle_exit_and_cleans_up_on_delete_app() {
     );
     let _ = daemon2.wait();
 }
+
+#[tokio::test]
+async fn rollback_dirty_package_json_to_head_syncs_deps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pid_file = tmp.path().join("dirty_rb.pid");
+    let app_id = "dirty-dep-rb";
+    let manifest: KilnManifest = serde_json::from_value(json!({
+        "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+        "schemaVersion": 1,
+        "id": app_id,
+        "name": "Dirty Dep Rollback",
+        "kind": "web",
+        "runtimes": {},
+        "requiredSecrets": [],
+        "setup": [
+            { "cmd": "node", "args": ["setup.js"] }
+        ],
+        "start": {
+            "cmd": "node",
+            "args": ["server.js", "{{PORT}}"],
+            "cwd": "."
+        },
+        "readiness": {
+            "type": "http",
+            "url": "http://127.0.0.1:{{PORT}}/",
+            "timeoutSec": 15
+        },
+        "window": {
+            "width": 960,
+            "height": 640,
+            "title": "Dirty Dep Rollback"
+        },
+        "userdataPaths": ["data"],
+        "source": {
+            "type": "local",
+            "importedAt": "2026-12-30T00:00:00Z"
+        }
+    }))
+    .unwrap();
+
+    let sandbox_dir = seed_app_sandbox(&root, app_id, "Dirty Dep Rollback", AppState::Draft, &manifest, true);
+    let workspace = sandbox_dir.join("workspace");
+    fs::write(workspace.join("package.json"), r#"{"name":"dirty","version":"1.0.0"}"#).unwrap();
+    fs::write(
+        workspace.join("setup.js"),
+        "require('fs').writeFileSync('deps_synced.marker', 'ok');\n",
+    )
+    .unwrap();
+    write_node_dev_server(&workspace, &pid_file, "<h1>DIRTY_OK</h1>");
+
+    let engine = SnapshotEngine::new(sandbox_dir.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let head = engine.commit_snapshot("clean head").unwrap();
+
+    // Dirty package.json WITHOUT committing, then roll back to HEAD.
+    fs::write(workspace.join("package.json"), r#"{"name":"dirty","version":"2.0.0-uncommitted"}"#).unwrap();
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m2-dirtyrb-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let rb = client
+        .call(
+            "rollback_app_snapshot",
+            json!({
+                "app_id": app_id,
+                "target_rev": head.rev,
+                "restore_data": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rb["deps_synced"], true, "dirty package.json rollback must sync deps: {rb}");
+    assert!(workspace.join("deps_synced.marker").is_file());
+    assert_eq!(
+        fs::read_to_string(workspace.join("package.json")).unwrap(),
+        r#"{"name":"dirty","version":"1.0.0"}"#
+    );
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}
