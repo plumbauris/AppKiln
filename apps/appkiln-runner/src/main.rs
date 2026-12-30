@@ -154,6 +154,9 @@ fn parse_args() -> Result<Option<WebRunnerConfig>, String> {
         height,
         smoke_script,
         smoke_output,
+        daemon_pipe: None,
+        border_width_px: kiln_window::DEFAULT_BORDER_WIDTH_PX,
+        border_visible: true,
     };
     config.validate().map_err(|e| e.to_string())?;
     Ok(Some(config))

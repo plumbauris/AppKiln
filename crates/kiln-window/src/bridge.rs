@@ -1,11 +1,16 @@
 use crate::aumid::validate_app_id;
+use crate::geometry::RectPx;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use thiserror::Error;
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 780;
+pub const MIN_BORDER_WIDTH_PX: u32 = 1;
+pub const DEFAULT_BORDER_WIDTH_PX: u32 = 2;
+pub const MAX_BORDER_WIDTH_PX: u32 = 4;
 
 #[derive(Debug, Error)]
 pub enum WindowError {
@@ -31,6 +36,28 @@ pub enum WindowError {
     #[error("invalid window runner configuration: {0}")]
     InvalidConfig(String),
 
+    #[error("invalid window handle: {0:#x}")]
+    InvalidWindowHandle(usize),
+
+    #[error("Win32 call '{context}' failed: {source}")]
+    Win32 {
+        context: &'static str,
+        #[source]
+        source: windows::core::Error,
+    },
+
+    #[error("window capture failed: {0}")]
+    CaptureFailed(String),
+
+    #[error("window capture PNG size {size_bytes} bytes exceeds limit {limit_bytes} bytes")]
+    CaptureTooLarge {
+        size_bytes: usize,
+        limit_bytes: usize,
+    },
+
+    #[error("window tracker error: {0}")]
+    Tracker(String),
+
     #[error("window bridge error: {0}")]
     Bridge(String),
 }
@@ -51,6 +78,183 @@ impl WindowMode {
     }
 }
 
+/// Visual style for the AppKiln micro-border drawn around managed windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BorderStyle {
+    pub visible: bool,
+    pub width_px: u32,
+}
+
+impl BorderStyle {
+    pub fn new(visible: bool, width_px: u32) -> Self {
+        Self {
+            visible,
+            width_px: width_px.clamp(MIN_BORDER_WIDTH_PX, MAX_BORDER_WIDTH_PX),
+        }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self::new(self.visible, self.width_px)
+    }
+}
+
+impl Default for BorderStyle {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            width_px: DEFAULT_BORDER_WIDTH_PX,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ElementRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PickedElementInfo {
+    pub selector: String,
+    pub tag_name: String,
+    pub text: String,
+    pub rect: ElementRect,
+    pub computed_style: BTreeMap<String, String>,
+    pub framework_hint: Option<String>,
+    pub page_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserErrorKind {
+    ConsoleError,
+    RuntimeError,
+    UnhandledRejection,
+    NetworkError,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserErrorEntry {
+    pub kind: BrowserErrorKind,
+    pub message: String,
+    pub source: Option<String>,
+    pub status: Option<u16>,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowBoundsSnapshot {
+    pub hwnd: usize,
+    pub rect: RectPx,
+    pub work_area: RectPx,
+    pub dpi: u32,
+    pub visible: bool,
+    pub minimized: bool,
+    pub mode: WindowMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureSource {
+    #[serde(rename = "webview2")]
+    WebView2,
+    WindowsGraphicsCapture,
+    PrintWindowFallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotCapture {
+    pub png_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub source: CaptureSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum RunnerEventPayload {
+    EarTabClicked,
+    BrowserError { entry: BrowserErrorEntry },
+    ElementPicked { element: PickedElementInfo },
+    BoundsChanged { bounds: WindowBoundsSnapshot },
+    WindowClosed,
+}
+
+fn validate_daemon_pipe(pipe: &Option<String>) -> Result<(), WindowError> {
+    if let Some(name) = pipe {
+        if name.trim().is_empty() {
+            return Err(WindowError::InvalidConfig(
+                "daemon_pipe must not be empty".into(),
+            ));
+        }
+        if name.contains(['\r', '\n', '"']) {
+            return Err(WindowError::InvalidConfig(
+                "daemon_pipe must not contain newlines or quotes".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_border_width(width_px: u32) -> Result<(), WindowError> {
+    if !(MIN_BORDER_WIDTH_PX..=MAX_BORDER_WIDTH_PX).contains(&width_px) {
+        return Err(WindowError::InvalidConfig(format!(
+            "border_width_px must be within {MIN_BORDER_WIDTH_PX}..={MAX_BORDER_WIDTH_PX}, got {width_px}"
+        )));
+    }
+    Ok(())
+}
+
+/// Launch configuration passed to standalone `appkiln-runner.exe --mode overlay`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayRunnerConfig {
+    pub app_id: String,
+    pub target_hwnd: usize,
+    pub daemon_pipe: Option<String>,
+    pub border_width_px: u32,
+    pub border_visible: bool,
+}
+
+impl OverlayRunnerConfig {
+    pub fn validate(&self) -> Result<(), WindowError> {
+        validate_app_id(&self.app_id)?;
+        if self.target_hwnd == 0 {
+            return Err(WindowError::InvalidConfig(
+                "target_hwnd must not be zero".into(),
+            ));
+        }
+        validate_daemon_pipe(&self.daemon_pipe)?;
+        validate_border_width(self.border_width_px)?;
+        Ok(())
+    }
+
+    pub fn to_cli_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--mode".into(),
+            WindowMode::Overlay.as_cli_value().into(),
+            "--app-id".into(),
+            self.app_id.clone(),
+            "--target-hwnd".into(),
+            self.target_hwnd.to_string(),
+        ];
+        if let Some(pipe) = &self.daemon_pipe {
+            args.push("--pipe".into());
+            args.push(pipe.clone());
+        }
+        if self.border_width_px != DEFAULT_BORDER_WIDTH_PX {
+            args.push("--border-width".into());
+            args.push(self.border_width_px.to_string());
+        }
+        if !self.border_visible {
+            args.push("--border-visible".into());
+            args.push("false".into());
+        }
+        args
+    }
+}
+
 /// Launch configuration passed to standalone `appkiln-runner.exe --mode web`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebRunnerConfig {
@@ -64,6 +268,9 @@ pub struct WebRunnerConfig {
     pub height: u32,
     pub smoke_script: Option<String>,
     pub smoke_output: Option<PathBuf>,
+    pub daemon_pipe: Option<String>,
+    pub border_width_px: u32,
+    pub border_visible: bool,
 }
 
 impl WebRunnerConfig {
@@ -85,6 +292,9 @@ impl WebRunnerConfig {
             height: DEFAULT_WINDOW_HEIGHT,
             smoke_script: None,
             smoke_output: None,
+            daemon_pipe: None,
+            border_width_px: DEFAULT_BORDER_WIDTH_PX,
+            border_visible: true,
         }
     }
 
@@ -121,6 +331,8 @@ impl WebRunnerConfig {
                 "--smoke-script and --smoke-output must be specified together".into(),
             ));
         }
+        validate_daemon_pipe(&self.daemon_pipe)?;
+        validate_border_width(self.border_width_px)?;
         Ok(())
     }
 
@@ -156,6 +368,18 @@ impl WebRunnerConfig {
             args.push(script.clone());
             args.push("--smoke-output".into());
             args.push(output.to_string_lossy().into_owned());
+        }
+        if let Some(pipe) = &self.daemon_pipe {
+            args.push("--pipe".into());
+            args.push(pipe.clone());
+        }
+        if self.border_width_px != DEFAULT_BORDER_WIDTH_PX {
+            args.push("--border-width".into());
+            args.push(self.border_width_px.to_string());
+        }
+        if !self.border_visible {
+            args.push("--border-visible".into());
+            args.push("false".into());
         }
         args
     }
