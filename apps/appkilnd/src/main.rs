@@ -1,6 +1,8 @@
 mod app_runner;
+mod companion;
 mod daemon;
 mod jobs;
+mod window_hub;
 
 use daemon::DaemonConfig;
 use kiln_ipc::default_pipe_name;

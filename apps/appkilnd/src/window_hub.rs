@@ -1,0 +1,494 @@
+use kiln_ipc::{IpcClient, IpcError};
+use kiln_window::{
+    capture_window_png, find_top_level_window_for_pids, get_extended_frame_bounds,
+    get_monitor_work_area, get_window_dpi, BorderStyle, BrowserErrorEntry, PickedElementInfo,
+    WindowBoundsSnapshot, WindowMode,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_BROWSER_ERRORS: usize = 100;
+const RUNNER_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CompanionOpenRequest {
+    pub app_id: String,
+    pub requested_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CaptureScreenshotReply {
+    pub png_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub source: String,
+}
+
+#[derive(Clone, Debug)]
+struct RunnerControlEntry {
+    pid: u32,
+    hwnd: usize,
+    control_pipe: String,
+    mode: WindowMode,
+    last_bounds: Option<WindowBoundsSnapshot>,
+}
+
+#[derive(Default)]
+struct WindowHubInner {
+    controls: HashMap<String, RunnerControlEntry>,
+    browser_errors: HashMap<String, VecDeque<BrowserErrorEntry>>,
+    picked_elements: HashMap<String, PickedElementInfo>,
+    companion_requests: VecDeque<CompanionOpenRequest>,
+}
+
+#[derive(Clone, Default)]
+pub struct WindowHub {
+    inner: Arc<StdMutex<WindowHubInner>>,
+}
+
+impl WindowHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_control(
+        &self,
+        app_id: &str,
+        pid: u32,
+        hwnd: usize,
+        control_pipe: String,
+        mode: WindowMode,
+    ) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.controls.insert(
+            app_id.to_string(),
+            RunnerControlEntry {
+                pid,
+                hwnd,
+                control_pipe,
+                mode,
+                last_bounds: None,
+            },
+        );
+    }
+
+    pub fn unregister_control(&self, app_id: &str, pid: u32) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(inner.controls.get(app_id), Some(entry) if entry.pid == pid) {
+            inner.controls.remove(app_id);
+        }
+    }
+
+    pub fn remove_control(&self, app_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .controls
+            .remove(app_id);
+    }
+
+    fn remove_control_if_pid(&self, app_id: &str, pid: u32) {
+        self.unregister_control(app_id, pid);
+    }
+
+    pub fn clear_app(&self, app_id: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.controls.remove(app_id);
+        inner.browser_errors.remove(app_id);
+        inner.picked_elements.remove(app_id);
+        inner.companion_requests.retain(|r| r.app_id != app_id);
+    }
+
+    pub fn clear_all(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.controls.clear();
+        inner.browser_errors.clear();
+        inner.picked_elements.clear();
+        inner.companion_requests.clear();
+    }
+
+    pub fn queue_companion_request(&self, app_id: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.companion_requests.iter().any(|r| r.app_id == app_id) {
+            return;
+        }
+        inner.companion_requests.push_back(CompanionOpenRequest {
+            app_id: app_id.to_string(),
+            requested_at_ms: current_unix_ms(),
+        });
+    }
+
+    pub fn poll_companion_requests(&self) -> Vec<CompanionOpenRequest> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.companion_requests.drain(..).collect()
+    }
+
+    pub fn record_browser_error(&self, app_id: &str, mut entry: BrowserErrorEntry) {
+        if entry.timestamp_ms == 0 {
+            entry.timestamp_ms = current_unix_ms();
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ring = inner.browser_errors.entry(app_id.to_string()).or_default();
+        if ring.len() >= MAX_BROWSER_ERRORS {
+            ring.pop_front();
+        }
+        ring.push_back(entry);
+    }
+
+    pub fn get_browser_errors(&self, app_id: &str, clear: bool) -> Vec<BrowserErrorEntry> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(ring) = inner.browser_errors.get_mut(app_id) else {
+            return Vec::new();
+        };
+        if clear {
+            ring.drain(..).collect()
+        } else {
+            ring.iter().cloned().collect()
+        }
+    }
+
+    pub fn set_picked_element(&self, app_id: &str, element: PickedElementInfo) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .picked_elements
+            .insert(app_id.to_string(), element);
+    }
+
+    pub fn get_picked_element(&self, app_id: &str) -> Option<PickedElementInfo> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .picked_elements
+            .get(app_id)
+            .cloned()
+    }
+
+    pub fn update_bounds(&self, app_id: &str, pid: u32, bounds: WindowBoundsSnapshot) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = inner.controls.get_mut(app_id) {
+            if entry.pid == pid {
+                entry.last_bounds = Some(bounds);
+                if bounds.hwnd != 0 {
+                    entry.hwnd = bounds.hwnd;
+                }
+            }
+        }
+    }
+
+    pub async fn call_runner_control(
+        &self,
+        app_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let (pid, control_pipe) = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = inner
+                .controls
+                .get(app_id)
+                .ok_or_else(|| format!("no active runner control pipe for app '{app_id}'"))?;
+            (entry.pid, entry.control_pipe.clone())
+        };
+
+        let result = tokio::time::timeout(RUNNER_RPC_TIMEOUT, async move {
+            let mut client = IpcClient::connect_once(&control_pipe).await?;
+            client.call(method, params).await
+        })
+        .await;
+
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(IpcError::Rpc(rpc_err))) => Err(rpc_err.message),
+            Ok(Err(err)) => {
+                // Drop stale control entry on broken pipe / connect error so disconnects never wedge appkilnd.
+                self.remove_control_if_pid(app_id, pid);
+                Err(format!("runner control IPC failed for '{app_id}': {err}"))
+            }
+            Err(_) => {
+                self.remove_control_if_pid(app_id, pid);
+                Err(format!(
+                    "runner control RPC '{method}' timed out for '{app_id}'"
+                ))
+            }
+        }
+    }
+
+    pub fn broadcast_border_style(&self, style: BorderStyle) {
+        let clamped = style.clamped();
+        let targets: Vec<(String, u32, String)> = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .controls
+                .iter()
+                .map(|(app_id, entry)| (app_id.clone(), entry.pid, entry.control_pipe.clone()))
+                .collect()
+        };
+
+        for (app_id, pid, control_pipe) in targets {
+            let hub = self.clone();
+            tokio::spawn(async move {
+                let res = tokio::time::timeout(RUNNER_RPC_TIMEOUT, async move {
+                    let mut client = IpcClient::connect_once(&control_pipe).await?;
+                    client
+                        .call(
+                            "set_border_style",
+                            json!({
+                                "visible": clamped.visible,
+                                "width_px": clamped.width_px,
+                            }),
+                        )
+                        .await
+                })
+                .await;
+                if matches!(res, Err(_) | Ok(Err(IpcError::Io(_))) | Ok(Err(IpcError::ConnectionClosed)) | Ok(Err(IpcError::ConnectTimeout { .. }))) {
+                    hub.remove_control_if_pid(&app_id, pid);
+                }
+            });
+        }
+    }
+
+    pub async fn reload_page(&self, app_id: &str) {
+        let is_web = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            matches!(inner.controls.get(app_id), Some(e) if e.mode == WindowMode::Web)
+        };
+        if is_web {
+            let _ = self.call_runner_control(app_id, "reload_page", json!({})).await;
+        }
+    }
+
+    pub async fn set_element_pick_mode(&self, app_id: &str, enabled: bool) -> Result<bool, String> {
+        let mode = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.controls.get(app_id).map(|e| e.mode)
+        };
+        match mode {
+            None | Some(WindowMode::Overlay) => Ok(false),
+            Some(WindowMode::Web) => {
+                self.call_runner_control(app_id, "set_pick_mode", json!({ "enabled": enabled }))
+                    .await?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub async fn get_window_bounds(
+        &self,
+        app_id: &str,
+        fallback_pids: Vec<u32>,
+    ) -> Result<WindowBoundsSnapshot, String> {
+        let control_info = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .controls
+                .get(app_id)
+                .map(|e| (e.hwnd, e.mode, e.last_bounds))
+        };
+
+        if control_info.is_some() {
+            if let Ok(val) = self
+                .call_runner_control(app_id, "get_window_bounds", json!({}))
+                .await
+            {
+                if let Ok(snapshot) = serde_json::from_value::<WindowBoundsSnapshot>(val) {
+                    return Ok(snapshot);
+                }
+            }
+        }
+
+        let (control_hwnd, mode, cached) =
+            control_info.unwrap_or((0, WindowMode::Overlay, None));
+        let queried = tokio::task::spawn_blocking(move || {
+            let hwnd = if control_hwnd != 0 {
+                control_hwnd
+            } else {
+                find_top_level_window_for_pids(&fallback_pids)
+                    .ok_or_else(|| "no visible window found for app".to_string())?
+            };
+            let rect = get_extended_frame_bounds(hwnd).map_err(|e| e.to_string())?;
+            let work_area = get_monitor_work_area(hwnd).map_err(|e| e.to_string())?;
+            let dpi = get_window_dpi(hwnd);
+            let (visible, minimized) = query_window_visibility(hwnd);
+            Ok::<_, String>(WindowBoundsSnapshot {
+                hwnd,
+                rect,
+                work_area,
+                dpi,
+                visible,
+                minimized,
+                mode,
+            })
+        })
+        .await
+        .map_err(|e| format!("window bounds task failed: {e}"))?;
+
+        match queried {
+            Ok(snap) => Ok(snap),
+            Err(err) => cached.ok_or(err),
+        }
+    }
+
+    pub async fn capture_screenshot(
+        &self,
+        app_id: &str,
+        fallback_pids: Vec<u32>,
+    ) -> Result<CaptureScreenshotReply, String> {
+        let control_info = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.controls.get(app_id).map(|e| (e.mode, e.hwnd))
+        };
+
+        if let Some((WindowMode::Web, _)) = control_info {
+            if let Ok(val) = self
+                .call_runner_control(app_id, "capture_preview", json!({}))
+                .await
+            {
+                if let (Some(b64), Some(w), Some(h), Some(src)) = (
+                    val.get("png_base64").and_then(Value::as_str),
+                    val.get("width").and_then(Value::as_u64),
+                    val.get("height").and_then(Value::as_u64),
+                    val.get("source").and_then(Value::as_str),
+                ) {
+                    if let (Ok(width), Ok(height)) = (u32::try_from(w), u32::try_from(h)) {
+                        return Ok(CaptureScreenshotReply {
+                            png_base64: b64.to_string(),
+                            width,
+                            height,
+                            source: src.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let control_hwnd = control_info.map(|(_, hwnd)| hwnd).unwrap_or(0);
+        tokio::task::spawn_blocking(move || {
+            let hwnd = if control_hwnd != 0 {
+                control_hwnd
+            } else {
+                find_top_level_window_for_pids(&fallback_pids)
+                    .ok_or_else(|| "no visible window found to capture".to_string())?
+            };
+            let capture = capture_window_png(hwnd).map_err(|e| e.to_string())?;
+            let source = serde_json::to_value(capture.source)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "windows_graphics_capture".to_string());
+            use base64::Engine as _;
+            let png_base64 = base64::engine::general_purpose::STANDARD.encode(&capture.png_bytes);
+            Ok::<_, String>(CaptureScreenshotReply {
+                png_base64,
+                width: capture.width,
+                height: capture.height,
+                source,
+            })
+        })
+        .await
+        .map_err(|e| format!("screenshot capture task failed: {e}"))?
+    }
+}
+
+pub fn validate_local_pipe_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n', '"']) {
+        return Err("control_pipe must be a non-empty local Named Pipe path".into());
+    }
+    const PREFIX: &str = r"\\.\pipe\";
+    if trimmed.len() <= PREFIX.len() || !trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return Err(r"control_pipe must start with \\.\pipe\".into());
+    }
+    let tail = &trimmed[PREFIX.len()..];
+    if tail.contains(['\\', '/']) {
+        return Err("control_pipe name must not contain path separators".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn query_window_visibility(hwnd: usize) -> (bool, bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let handle = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: Win32 read-only queries tolerate invalid/stale HWNDs by returning FALSE.
+    unsafe {
+        (
+            IsWindowVisible(handle).as_bool(),
+            IsIconic(handle).as_bool(),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+fn query_window_visibility(_hwnd: usize) -> (bool, bool) {
+    (false, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_local_pipe_name_rejects_remote_or_malformed_pipes() {
+        assert!(validate_local_pipe_name(r"\\.\pipe\appkiln-runner-demo-123").is_ok());
+        assert!(validate_local_pipe_name(r"\\evil\pipe\appkiln-runner").is_err());
+        assert!(validate_local_pipe_name(r"\\.\pipe\").is_err());
+        assert!(validate_local_pipe_name(r"\\.\pipe\a\b").is_err());
+        assert!(validate_local_pipe_name("").is_err());
+    }
+}

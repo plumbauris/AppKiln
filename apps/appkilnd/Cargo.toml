@@ -6,12 +6,14 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 kiln-agent = { path = "../../crates/kiln-agent" }
 kiln-core = { path = "../../crates/kiln-core" }
 kiln-gateway = { path = "../../crates/kiln-gateway" }
 kiln-ipc = { path = "../../crates/kiln-ipc" }
 kiln-sandbox = { path = "../../crates/kiln-sandbox" }
 kiln-snapshot = { path = "../../crates/kiln-snapshot" }
+kiln-window = { path = "../../crates/kiln-window" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

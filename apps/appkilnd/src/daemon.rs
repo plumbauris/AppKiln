@@ -1,19 +1,25 @@
 use crate::app_runner::{
-    is_reparse_or_symlink, is_safe_file_within, GatewayHolder, ManagedAppSupervisor,
+    is_reparse_or_symlink, is_safe_file_within, load_and_normalize_manifest,
+    redact_byok_token_patterns, GatewayHolder, ManagedAppSupervisor, RebuildOutcome, ServeMode,
 };
+use crate::companion::{CompanionSessionManager, StartCompanionTurnParams};
 use crate::jobs::{OnboardingJobManager, OnReadyCallback, SettingsProvider, StartJobParams};
+use crate::window_hub::{validate_local_pipe_name, WindowHub};
 use async_trait::async_trait;
 use kiln_agent::{
-    build_provider, import_source, list_builtin_templates, scan_workspace, ApprovalDecision,
-    ImportSource, LlmProvider, SecretSubmission,
+    build_provider, import_source, list_builtin_templates, scan_workspace,
+    touches_dependency_manifest, ApprovalDecision, ImportSource, LlmProvider, SecretSubmission,
 };
 use kiln_core::{
     AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
-    RegistryDb, SecretRequirement, SecretStore, Settings,
+    RegistryDb, SecretRequirement, SecretStore, Settings, UiLanguage,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandbox};
+use kiln_snapshot::{RollbackReport, SnapshotEngine};
+use kiln_window::{BorderStyle, BrowserErrorEntry, PickedElementInfo, RunnerEventPayload, WindowMode};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -29,7 +35,11 @@ const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SHUTDOWN_FLUSH_DELAY: Duration = Duration::from_millis(25);
 const SHUTDOWN_IMPORT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DELETE_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const ROLLBACK_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_DIR_MAX_RETRIES: usize = 10;
 const DELETE_DIR_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_SHIM_SEARCH_DEPTH: usize = 6;
@@ -93,12 +103,19 @@ impl DaemonState {
             .is_some_and(|ctx| ctx.settings.tray_keep_alive)
     }
 
-    fn is_idle(&self, has_active_jobs: bool, has_managed_apps: bool, has_active_imports: bool) -> bool {
+    fn is_idle(
+        &self,
+        has_active_jobs: bool,
+        has_managed_apps: bool,
+        has_active_imports: bool,
+        has_companion_sessions: bool,
+    ) -> bool {
         self.active_clients.is_empty()
             && self.running_apps.is_empty()
             && !has_active_jobs
             && !has_managed_apps
             && !has_active_imports
+            && !has_companion_sessions
             && !self.tray_keep_alive()
     }
 
@@ -163,10 +180,20 @@ impl Drop for InFlightImportGuard {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct RollbackAppResult {
+    report: RollbackReport,
+    deps_synced: bool,
+    relaunched: bool,
+    rebuild_warning: Option<String>,
+}
+
 struct DaemonHandler {
     gateway: Arc<GatewayHolder>,
     supervisor: Arc<ManagedAppSupervisor>,
     jobs: OnboardingJobManager,
+    window_hub: WindowHub,
+    companion: CompanionSessionManager,
     in_flight_imports: Arc<AtomicUsize>,
     settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
@@ -426,11 +453,17 @@ impl DaemonHandler {
     async fn handle_launch_app(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
-        let (root, settings, _, _) = self.snapshot_context().await?;
+        let (root, settings, _, registry) = self.snapshot_context().await?;
+        let app_state = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.get_app(&app_id).ok().flatten().map(|r| r.state)
+        };
 
         let outcome = self
             .supervisor
-            .launch_app(&root, &settings, &app_id, open_window)
+            .launch_app(&root, &settings, &app_id, app_state, open_window, false)
             .await
             .map_err(|err| {
                 if err == "manifest start command requires re-approval" {
@@ -450,8 +483,641 @@ impl DaemonHandler {
             .stop_app(&app_id)
             .await
             .map_err(RpcError::internal)?;
+        self.window_hub.remove_control(&app_id);
         self.touch_activity().await;
         Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_update_settings(&self, params: Value) -> Result<Value, RpcError> {
+        let (next, border_changed) = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            let patch = params.as_object().ok_or_else(|| {
+                RpcError::invalid_params("update_settings params must be a JSON object")
+            })?;
+            let ctx = require_context_mut(&mut state)?;
+            let prev_border = BorderStyle::new(
+                ctx.settings.border_visible,
+                ctx.settings.border_width_px,
+            );
+            let mut merged = serde_json::to_value(&ctx.settings)
+                .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
+            merge_json_object(&mut merged, patch);
+            let next: Settings = serde_json::from_value(merged).map_err(|e| {
+                RpcError::invalid_params(format!("invalid settings payload: {e}"))
+            })?;
+            if patch.contains_key("ai") {
+                self.supervisor
+                    .sync_byok_upstreams(&ctx.root, &next)
+                    .map_err(RpcError::invalid_params)?;
+            }
+            let settings_path = settings_file_path(&ctx.root);
+            next.save(&settings_path)
+                .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
+            ctx.settings = next.clone();
+            *self
+                .settings_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+            self.supervisor.update_settings(next.clone());
+            let next_border = BorderStyle::new(next.border_visible, next.border_width_px);
+            state.touch_activity();
+            (next, prev_border != next_border)
+        };
+
+        if border_changed {
+            self.window_hub
+                .broadcast_border_style(BorderStyle::new(next.border_visible, next.border_width_px));
+        }
+
+        serde_json::to_value(next)
+            .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
+    }
+
+    async fn handle_register_runner_control(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let pid = required_pid(&params, "pid")?;
+        let hwnd = optional_usize(&params, "hwnd")?.unwrap_or(0);
+        let control_pipe = validate_local_pipe_name(required_non_empty_str(&params, "control_pipe")?)
+            .map_err(RpcError::invalid_params)?;
+        let mode = parse_window_mode(required_non_empty_str(&params, "mode")?)?;
+        self.window_hub
+            .register_control(&app_id, pid, hwnd, control_pipe, mode);
+        self.touch_activity().await;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_unregister_runner_control(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let pid = required_pid(&params, "pid")?;
+        self.window_hub.unregister_control(&app_id, pid);
+        self.touch_activity().await;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_report_runner_event(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let pid = required_pid(&params, "pid")?;
+        let event_val = params
+            .get("event")
+            .cloned()
+            .ok_or_else(|| RpcError::invalid_params("missing required field 'event'"))?;
+        let event: RunnerEventPayload = serde_json::from_value(event_val)
+            .map_err(|e| RpcError::invalid_params(format!("invalid runner event payload: {e}")))?;
+
+        let root_opt = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            state.context.as_ref().map(|c| c.root.clone())
+        };
+        let redact = |text: &str| match root_opt.as_ref() {
+            Some(root) => self.supervisor.redact_text(root, &app_id, text),
+            None => redact_byok_token_patterns(text),
+        };
+
+        match event {
+            RunnerEventPayload::EarTabClicked => {
+                self.window_hub.queue_companion_request(&app_id);
+            }
+            RunnerEventPayload::BrowserError { mut entry } => {
+                entry.message = redact(&entry.message);
+                entry.source = entry.source.as_deref().map(redact);
+                self.window_hub.record_browser_error(&app_id, entry);
+            }
+            RunnerEventPayload::ElementPicked { mut element } => {
+                redact_picked_element(&mut element, &redact);
+                self.window_hub.set_picked_element(&app_id, element.clone());
+                self.companion.set_picked_element(&app_id, element);
+            }
+            RunnerEventPayload::BoundsChanged { bounds } => {
+                self.window_hub.update_bounds(&app_id, pid, bounds);
+            }
+            RunnerEventPayload::WindowClosed => {
+                self.window_hub.unregister_control(&app_id, pid);
+            }
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_poll_companion_requests(&self) -> Result<Value, RpcError> {
+        self.touch_activity().await;
+        let requests = self.window_hub.poll_companion_requests();
+        Ok(json!({ "requests": requests }))
+    }
+
+    async fn handle_get_app_window_bounds(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.touch_activity().await;
+        let fallback_pids = self.supervisor.running_app_pids(&app_id).await;
+        let bounds = self
+            .window_hub
+            .get_window_bounds(&app_id, fallback_pids)
+            .await
+            .map_err(RpcError::invalid_request)?;
+        serde_json::to_value(bounds)
+            .map_err(|e| RpcError::internal(format!("failed to serialize window bounds: {e}")))
+    }
+
+    async fn handle_capture_app_screenshot(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.touch_activity().await;
+        let fallback_pids = self.supervisor.running_app_pids(&app_id).await;
+        let capture = self
+            .window_hub
+            .capture_screenshot(&app_id, fallback_pids)
+            .await
+            .map_err(RpcError::internal)?;
+        serde_json::to_value(capture)
+            .map_err(|e| RpcError::internal(format!("failed to serialize screenshot: {e}")))
+    }
+
+    async fn handle_set_element_pick_mode(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let enabled = optional_bool(&params, "enabled")?
+            .ok_or_else(|| RpcError::invalid_params("missing boolean field 'enabled'"))?;
+        self.touch_activity().await;
+        let supported = self
+            .window_hub
+            .set_element_pick_mode(&app_id, enabled)
+            .await
+            .map_err(RpcError::internal)?;
+        Ok(json!({
+            "ok": true,
+            "supported": supported,
+        }))
+    }
+
+    async fn handle_get_app_browser_errors(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let clear = optional_bool(&params, "clear")?.unwrap_or(false);
+        self.touch_activity().await;
+        let errors = self.window_hub.get_browser_errors(&app_id, clear);
+        Ok(json!({ "errors": errors }))
+    }
+
+    async fn handle_open_companion_session(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, settings, _, registry) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, &app_id).map_err(RpcError::invalid_request)?;
+        let app_name = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .ok()
+                .flatten()
+                .map(|r| r.name)
+                .unwrap_or_else(|| manifest.name.clone())
+        };
+
+        let (serve_mode, upgraded) = self
+            .supervisor
+            .ensure_dev_mode(&root, &settings, &app_id)
+            .await
+            .map_err(|err| {
+                if err == "manifest start command requires re-approval" {
+                    RpcError::invalid_request(err)
+                } else {
+                    RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err))
+                }
+            })?;
+        if upgraded {
+            self.window_hub.reload_page(&app_id).await;
+        }
+        let browser_errors = self.window_hub.get_browser_errors(&app_id, false);
+        let latest_picked = self.window_hub.get_picked_element(&app_id);
+        let snapshot = self.companion.open_session(
+            &app_id,
+            &app_name,
+            manifest.kind,
+            serve_mode,
+            upgraded,
+            browser_errors,
+            latest_picked,
+        );
+        self.touch_activity().await;
+        serde_json::to_value(snapshot)
+            .map_err(|e| RpcError::internal(format!("failed to serialize session: {e}")))
+    }
+
+    async fn handle_close_companion_session(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let Some(plan) = self.companion.begin_close(&app_id) else {
+            return Ok(json!({
+                "ok": true,
+                "rebuild": RebuildOutcome::NotApplicable,
+            }));
+        };
+
+        if let Some(mut rx) = plan.active_done_rx {
+            let _ = tokio::time::timeout(CLOSE_COMPANION_WAIT_TIMEOUT, rx.wait_for(|&d| d)).await;
+        }
+
+        let rebuild = if plan.should_rebuild {
+            let (root, settings, _, _) = self.snapshot_context().await?;
+            match self
+                .supervisor
+                .rebuild_and_switch_to_static(&root, &settings, &app_id)
+                .await
+            {
+                Ok(outcome) => {
+                    if matches!(outcome, RebuildOutcome::SwitchedToStatic { .. }) {
+                        self.window_hub.reload_page(&app_id).await;
+                    }
+                    outcome
+                }
+                Err(err) => {
+                    let scrubbed = self.supervisor.redact_text(&root, &app_id, &err);
+                    self.companion.finish_close(&app_id);
+                    return Err(RpcError::internal(scrubbed));
+                }
+            }
+        } else {
+            RebuildOutcome::NotApplicable
+        };
+
+        self.companion.finish_close(&app_id);
+        self.touch_activity().await;
+        Ok(json!({
+            "ok": true,
+            "rebuild": rebuild,
+        }))
+    }
+
+    async fn handle_get_companion_session(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, &app_id).map_err(RpcError::invalid_request)?;
+        let app_name = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .ok()
+                .flatten()
+                .map(|r| r.name)
+                .unwrap_or_else(|| manifest.name.clone())
+        };
+        let serve_mode = self
+            .supervisor
+            .current_serve_mode(&app_id)
+            .unwrap_or(match manifest.kind {
+                AppKind::NativeGui => ServeMode::NativeGui,
+                AppKind::Web => ServeMode::DevServer,
+            });
+        let browser_errors = self.window_hub.get_browser_errors(&app_id, false);
+        let latest_picked = self.window_hub.get_picked_element(&app_id);
+        let snapshot = self.companion.get_session(
+            &app_id,
+            &app_name,
+            manifest.kind,
+            serve_mode,
+            browser_errors,
+            latest_picked,
+        );
+        serde_json::to_value(snapshot)
+            .map_err(|e| RpcError::internal(format!("failed to serialize session: {e}")))
+    }
+
+    async fn handle_send_companion_message(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let prompt = required_non_empty_str(&params, "prompt")?.to_string();
+        let screenshot_png_base64 = optional_trimmed_str(&params, "screenshot_png_base64")?;
+        let include_logs = optional_bool(&params, "include_logs")?.unwrap_or(true);
+        let mut picked_element: Option<PickedElementInfo> = match params.get("picked_element") {
+            None | Some(Value::Null) => None,
+            Some(val) => Some(serde_json::from_value(val.clone()).map_err(|e| {
+                RpcError::invalid_params(format!("invalid picked_element: {e}"))
+            })?),
+        };
+
+        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        let driver = self
+            .supervisor
+            .driver()
+            .ok_or_else(|| RpcError::invalid_request("kiln_root is not configured"))?;
+        let provider = build_optional_provider(&root, &settings).ok_or_else(|| {
+            RpcError::invalid_request(
+                "AI provider is not configured; set an AI provider and API key in Settings first",
+            )
+        })?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, &app_id).map_err(RpcError::invalid_request)?;
+        let app_name = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .ok()
+                .flatten()
+                .map(|r| r.name)
+                .unwrap_or_else(|| manifest.name.clone())
+        };
+        let serve_mode = self
+            .supervisor
+            .current_serve_mode(&app_id)
+            .unwrap_or(match manifest.kind {
+                AppKind::NativeGui => ServeMode::NativeGui,
+                AppKind::Web => ServeMode::DevServer,
+            });
+        let redact = |text: &str| self.supervisor.redact_text(&root, &app_id, text);
+        if let Some(ref mut elem) = picked_element {
+            redact_picked_element(elem, &redact);
+        }
+        let recent_backend_logs = if include_logs {
+            self.supervisor
+                .get_app_logs(&root, &app_id, Some(80))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let recent_browser_errors: Vec<BrowserErrorEntry> = if include_logs {
+            self.window_hub.get_browser_errors(&app_id, false)
+        } else {
+            Vec::new()
+        };
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let secrets_path = root
+            .try_app_secrets_path(&app_id)
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        let extra_env: HashMap<String, String> = SecretStore::load_all(&secrets_path)
+            .map_err(|e| RpcError::internal(format!("failed to load app secrets: {e}")))?
+            .into_iter()
+            .collect();
+        let ui_language = match settings.language {
+            UiLanguage::ZhCn => "zh-CN".to_string(),
+            UiLanguage::En => "en".to_string(),
+            UiLanguage::Auto => String::new(),
+        };
+
+        let turn_id = self
+            .companion
+            .start_turn(StartCompanionTurnParams {
+                root,
+                settings,
+                manifest,
+                extra_env,
+                driver,
+                git_exe,
+                provider,
+                supervisor: Arc::clone(&self.supervisor),
+                app_id,
+                app_name,
+                serve_mode,
+                prompt,
+                screenshot_png_base64,
+                picked_element,
+                recent_backend_logs,
+                recent_browser_errors,
+                ui_language,
+            })
+            .map_err(RpcError::invalid_request)?;
+
+        self.touch_activity().await;
+        Ok(json!({ "turn_id": turn_id }))
+    }
+
+    async fn handle_respond_companion_approval(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let approval_id = required_non_empty_str(&params, "approval_id")?;
+        let decision_val = params
+            .get("decision")
+            .cloned()
+            .ok_or_else(|| RpcError::invalid_params("missing required field 'decision'"))?;
+        let decision: ApprovalDecision = serde_json::from_value(decision_val)
+            .map_err(|e| RpcError::invalid_params(format!("invalid approval decision: {e}")))?;
+        self.companion
+            .respond_approval(&app_id, approval_id, decision)
+            .map_err(RpcError::invalid_request)?;
+        self.touch_activity().await;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_cancel_companion_turn(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.companion
+            .cancel_turn(&app_id)
+            .map_err(RpcError::invalid_request)?;
+        self.touch_activity().await;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_trigger_app_rebuild(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, settings, _, _) = self.snapshot_context().await?;
+        let outcome = self
+            .supervisor
+            .rebuild_and_switch_to_static(&root, &settings, &app_id)
+            .await
+            .map_err(|err| RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err)))?;
+        match &outcome {
+            RebuildOutcome::SwitchedToStatic { .. } => {
+                self.companion.set_serve_mode(&app_id, ServeMode::StaticDist);
+                self.companion.set_rebuild_warning(&app_id, None);
+                self.window_hub.reload_page(&app_id).await;
+            }
+            RebuildOutcome::FallbackToDev { error } => {
+                self.companion.set_rebuild_warning(&app_id, Some(error.clone()));
+            }
+            RebuildOutcome::NotApplicable => {}
+        }
+        self.touch_activity().await;
+        serde_json::to_value(outcome)
+            .map_err(|e| RpcError::internal(format!("failed to serialize rebuild outcome: {e}")))
+    }
+
+    async fn handle_list_app_snapshots(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let (root, _, runtime_manager, _) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        if !sandbox_dir.join(".kiln").join("history.git").exists() {
+            return Ok(json!({ "snapshots": [] }));
+        }
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let snapshots = tokio::task::spawn_blocking(move || {
+            SnapshotEngine::new(sandbox_dir, git_exe).list_snapshots()
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("list snapshots task failed: {e}")))?
+        .map_err(|e| RpcError::internal(format!("failed to list snapshots: {e}")))?;
+        Ok(json!({ "snapshots": snapshots }))
+    }
+
+    async fn handle_rollback_app_snapshot(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let target_rev = required_non_empty_str(&params, "target_rev")?.to_string();
+        let restore_data = optional_bool(&params, "restore_data")?.unwrap_or(false);
+        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, &app_id).map_err(RpcError::invalid_request)?;
+        let app_state = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.get_app(&app_id).ok().flatten().map(|r| r.state)
+        };
+
+        // Step 1: cancel active Companion turn, wait, capture running/window state & uncommitted AI paths.
+        if !self
+            .companion
+            .cancel_and_wait(&app_id, ROLLBACK_COMPANION_WAIT_TIMEOUT)
+            .await
+        {
+            return Err(RpcError::internal(
+                "Companion turn is still cancelling; retry rollback shortly",
+            ));
+        }
+        let running_snapshot = self.supervisor.app_state_snapshot(&app_id);
+        let was_running = running_snapshot.is_some();
+        let was_window_open = running_snapshot.is_some_and(|(_, win)| win);
+        let uncommitted_paths = self.companion.get_uncommitted_paths(&app_id);
+
+        // Step 2: stop the app to release all file, SQLite, and WebView2 handles.
+        self.supervisor
+            .stop_app(&app_id)
+            .await
+            .map_err(RpcError::internal)?;
+        self.window_hub.remove_control(&app_id);
+
+        // Step 3: compute changed files and run safe rollback inside spawn_blocking.
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let rb_sandbox = sandbox_dir.clone();
+        let rb_manifest = manifest.clone();
+        let rb_target = target_rev.clone();
+        let rb_uncommitted = uncommitted_paths.clone();
+        let (report, mut changed_files) = tokio::task::spawn_blocking(move || {
+            let engine = SnapshotEngine::new(rb_sandbox, git_exe);
+            let changed = engine.changed_files_between("HEAD", &rb_target)?;
+            let report = engine.rollback(&rb_target, &rb_manifest, restore_data, &rb_uncommitted)?;
+            Ok::<_, kiln_snapshot::SnapshotError>((report, changed))
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("rollback task failed: {e}")))?
+        .map_err(|e| {
+            RpcError::internal(
+                self.supervisor
+                    .redact_text(&root, &app_id, &format!("rollback failed: {e}")),
+            )
+        })?;
+
+        for path in &uncommitted_paths {
+            changed_files.push(path.to_string_lossy().replace('\\', "/"));
+        }
+
+        // Step 3 succeeded, so those uncommitted paths have been processed and reverted.
+        self.companion.clear_uncommitted_paths(&app_id);
+
+        // Step 4: sync dependencies if dependency manifests changed.
+        let mut deps_synced = false;
+        if touches_dependency_manifest(&changed_files) && !manifest.setup.is_empty() {
+            self.supervisor
+                .run_setup_commands(&root, &settings, &app_id, &manifest)
+                .await
+                .map_err(|err| {
+                    RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err))
+                })?;
+            deps_synced = true;
+        }
+
+        // Step 5: if app was running before rollback, relaunch (refreshing static build if Installed).
+        let mut relaunched = false;
+        let mut rebuild_warning = None;
+        if was_running {
+            let force_dev = if app_state == Some(AppState::Installed)
+                && manifest.kind == AppKind::Web
+                && manifest.build.is_some()
+            {
+                match self
+                    .supervisor
+                    .run_static_build(&root, &settings, &app_id, &manifest)
+                    .await
+                    .map_err(|err| {
+                        RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err))
+                    })? {
+                    Ok(_) => false,
+                    Err(warn) => {
+                        rebuild_warning = Some(warn);
+                        true
+                    }
+                }
+            } else {
+                false
+            };
+            let launched = self
+                .supervisor
+                .launch_app(
+                    &root,
+                    &settings,
+                    &app_id,
+                    app_state,
+                    was_window_open,
+                    force_dev,
+                )
+                .await
+                .map_err(|err| {
+                    RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err))
+                })?;
+            self.companion.set_serve_mode(&app_id, launched.serve_mode);
+            self.companion
+                .set_rebuild_warning(&app_id, rebuild_warning.clone());
+            relaunched = true;
+        }
+
+        self.touch_activity().await;
+        // Step 6: return full rollback outcome.
+        let result = RollbackAppResult {
+            report,
+            deps_synced,
+            relaunched,
+            rebuild_warning,
+        };
+        serde_json::to_value(result)
+            .map_err(|e| RpcError::internal(format!("failed to serialize rollback result: {e}")))
     }
 
     async fn handle_get_app_logs(&self, params: Value) -> Result<Value, RpcError> {
@@ -521,7 +1187,7 @@ impl DaemonHandler {
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
 
-        // Cancel active onboarding jobs for this app first so nothing writes to <sandbox> during deletion.
+        // Cancel active onboarding jobs and Companion turns first so nothing writes to <sandbox> during deletion.
         if !self
             .jobs
             .cancel_for_app_and_wait(&app_id, DELETE_JOB_WAIT_TIMEOUT)
@@ -529,6 +1195,15 @@ impl DaemonHandler {
         {
             return Err(RpcError::internal(
                 "onboarding job is still cancelling; retry delete_app shortly",
+            ));
+        }
+        if !self
+            .companion
+            .cancel_and_wait(&app_id, DELETE_COMPANION_WAIT_TIMEOUT)
+            .await
+        {
+            return Err(RpcError::internal(
+                "Companion turn is still cancelling; retry delete_app shortly",
             ));
         }
 
@@ -542,6 +1217,8 @@ impl DaemonHandler {
             .stop_app_locked(&app_id)
             .await
             .map_err(RpcError::internal)?;
+        self.companion.remove_session(&app_id);
+        self.window_hub.clear_app(&app_id);
         self.supervisor.revoke_byok_proxy(&root, &app_id);
         self.supervisor.clear_app_data(&app_id);
 
@@ -621,42 +1298,14 @@ impl DaemonHandler {
                 serde_json::to_value(settings)
                     .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
             }
-            "update_settings" => {
-                let patch = params.as_object().ok_or_else(|| {
-                    RpcError::invalid_params("update_settings params must be a JSON object")
-                })?;
-                let ctx = require_context_mut(state)?;
-                let mut merged = serde_json::to_value(&ctx.settings)
-                    .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
-                merge_json_object(&mut merged, patch);
-                let next: Settings = serde_json::from_value(merged).map_err(|e| {
-                    RpcError::invalid_params(format!("invalid settings payload: {e}"))
-                })?;
-                if patch.contains_key("ai") {
-                    self.supervisor
-                        .sync_byok_upstreams(&ctx.root, &next)
-                        .map_err(RpcError::invalid_params)?;
-                }
-                let settings_path = settings_file_path(&ctx.root);
-                next.save(&settings_path)
-                    .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
-                ctx.settings = next.clone();
-                *self
-                    .settings_cache
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
-                self.supervisor.update_settings(next.clone());
-                state.touch_activity();
-                serde_json::to_value(next)
-                    .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
-            }
             "set_kiln_root" => {
                 if self.jobs.has_active_jobs()
                     || self.supervisor.has_running_apps()
                     || self.has_active_imports()
+                    || self.companion.has_active_sessions()
                 {
                     return Err(RpcError::invalid_request(
-                        "cannot switch kiln_root while imports, onboarding jobs, or managed apps are active",
+                        "cannot switch kiln_root while imports, onboarding jobs, Companion sessions, or managed apps are active",
                     ));
                 }
                 let root_str = required_non_empty_str(&params, "root")?;
@@ -830,11 +1479,29 @@ impl RpcHandler for DaemonHandler {
             "submit_app_secrets" => self.handle_submit_app_secrets(params).await,
             "launch_app" => self.handle_launch_app(params).await,
             "stop_app" => self.handle_stop_app(params).await,
+            "update_settings" => self.handle_update_settings(params).await,
             "get_app_logs" => self.handle_get_app_logs(params).await,
             "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
             "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
             "delete_app" => self.handle_delete_app(params).await,
             "ensure_runtime" => self.handle_ensure_runtime(params).await,
+            "register_runner_control" => self.handle_register_runner_control(params).await,
+            "unregister_runner_control" => self.handle_unregister_runner_control(params).await,
+            "report_runner_event" => self.handle_report_runner_event(params).await,
+            "poll_companion_requests" => self.handle_poll_companion_requests().await,
+            "get_app_window_bounds" => self.handle_get_app_window_bounds(params).await,
+            "capture_app_screenshot" => self.handle_capture_app_screenshot(params).await,
+            "set_element_pick_mode" => self.handle_set_element_pick_mode(params).await,
+            "get_app_browser_errors" => self.handle_get_app_browser_errors(params).await,
+            "open_companion_session" => self.handle_open_companion_session(params).await,
+            "close_companion_session" => self.handle_close_companion_session(params).await,
+            "get_companion_session" => self.handle_get_companion_session(params).await,
+            "send_companion_message" => self.handle_send_companion_message(params).await,
+            "respond_companion_approval" => self.handle_respond_companion_approval(params).await,
+            "cancel_companion_turn" => self.handle_cancel_companion_turn(params).await,
+            "trigger_app_rebuild" => self.handle_trigger_app_rebuild(params).await,
+            "list_app_snapshots" => self.handle_list_app_snapshots(params).await,
+            "rollback_app_snapshot" => self.handle_rollback_app_snapshot(params).await,
             _ => {
                 let mut state = self.state.lock().await;
                 self.handle_locked(&mut state, method, params)
@@ -874,15 +1541,20 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let supervisor = Arc::new(ManagedAppSupervisor::new(
         initial_driver,
         Arc::clone(&gateway),
+        config.pipe_name.clone(),
         shutdown.clone(),
     ));
     let jobs = OnboardingJobManager::new();
+    let window_hub = WindowHub::new();
+    let companion = CompanionSessionManager::new();
     let in_flight_imports = Arc::new(AtomicUsize::new(0));
 
     let handler = Arc::new(DaemonHandler {
         gateway: Arc::clone(&gateway),
         supervisor: Arc::clone(&supervisor),
         jobs: jobs.clone(),
+        window_hub: window_hub.clone(),
+        companion: companion.clone(),
         in_flight_imports: Arc::clone(&in_flight_imports),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
@@ -910,8 +1582,9 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                     let has_jobs = watchdog_handler.jobs.has_active_jobs();
                     let has_managed = watchdog_handler.supervisor.has_running_apps();
                     let has_imports = watchdog_handler.has_active_imports();
+                    let has_companion = watchdog_handler.companion.has_active_sessions();
                     state.prune_dead_pids();
-                    if !state.is_idle(has_jobs, has_managed, has_imports) {
+                    if !state.is_idle(has_jobs, has_managed, has_imports, has_companion) {
                         state.touch_activity();
                         continue;
                     }
@@ -930,12 +1603,16 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let _ = watchdog.await;
 
     // Prevent any in-flight import or finishing onboarding job from starting/adopting
-    // new resources, drain active imports briefly, cancel all active jobs cleanly,
+    // new resources, drain active imports briefly, cancel all active jobs/Companion turns cleanly,
     // then terminate every managed app tree and runner child.
     supervisor.begin_shutdown();
     wait_for_imports_to_drain(&in_flight_imports, SHUTDOWN_IMPORT_WAIT_TIMEOUT).await;
     jobs.cancel_all_and_wait(SHUTDOWN_JOB_WAIT_TIMEOUT).await;
+    companion
+        .cancel_all_and_wait(SHUTDOWN_COMPANION_WAIT_TIMEOUT)
+        .await;
     supervisor.shutdown_all().await;
+    window_hub.clear_all();
 
     if let Some(gateway_server) = gateway.take() {
         gateway_server.shutdown().await;
@@ -1022,6 +1699,25 @@ fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {
         other => Err(RpcError::invalid_params(format!(
             "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', or 'template'"
         ))),
+    }
+}
+
+fn parse_window_mode(raw: &str) -> Result<WindowMode, RpcError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "web" => Ok(WindowMode::Web),
+        "overlay" => Ok(WindowMode::Overlay),
+        other => Err(RpcError::invalid_params(format!(
+            "unsupported window mode '{other}'; expected 'web' or 'overlay'"
+        ))),
+    }
+}
+
+fn redact_picked_element(element: &mut PickedElementInfo, redact: &dyn Fn(&str) -> String) {
+    element.selector = redact(&element.selector);
+    element.text = redact(&element.text);
+    element.page_url = element.page_url.as_deref().map(redact);
+    for val in element.computed_style.values_mut() {
+        *val = redact(val);
     }
 }
 
