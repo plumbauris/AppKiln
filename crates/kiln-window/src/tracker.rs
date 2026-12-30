@@ -304,7 +304,7 @@ impl NativeWindowTracker {
                     on_event(WindowTrackerEvent::Attached(hwnd));
                 }
 
-                while unsafe { GetMessageW(&mut msg, None, 0, 0).as_bool() } {
+                while unsafe { GetMessageW(&mut msg, None, 0, 0).0 > 0 } {
                     unsafe {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);

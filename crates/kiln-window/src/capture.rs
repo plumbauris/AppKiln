@@ -162,6 +162,7 @@ pub fn capture_window_png(hwnd: usize) -> Result<ScreenshotCapture, WindowError>
             let _mta = RoMtaGuard::new()?;
             match capture_via_wgc(hwnd) {
                 Ok(capture) => Ok(capture),
+                Err(err @ WindowError::CaptureTooLarge { .. }) => Err(err),
                 Err(wgc_err) => capture_via_print_window(hwnd).map_err(|pw_err| {
                     WindowError::CaptureFailed(format!(
                         "WGC capture failed ({wgc_err}); PrintWindow fallback failed ({pw_err})"
@@ -516,10 +517,20 @@ fn downscale_2x_box(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32)
 }
 
 fn encode_rgba_to_png(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    source: CaptureSource,
+) -> Result<ScreenshotCapture, WindowError> {
+    encode_rgba_to_png_with_limit(rgba, width, height, source, MAX_CAPTURE_PNG_BYTES)
+}
+
+fn encode_rgba_to_png_with_limit(
     mut rgba: Vec<u8>,
     mut width: u32,
     mut height: u32,
     source: CaptureSource,
+    max_bytes: usize,
 ) -> Result<ScreenshotCapture, WindowError> {
     if width == 0 || height == 0 {
         return Err(WindowError::CaptureFailed(
@@ -546,10 +557,10 @@ fn encode_rgba_to_png(
             .map_err(|e| WindowError::CaptureFailed(format!("PNG body encode failed: {e}")))?;
     }
 
-    if png_bytes.len() > MAX_CAPTURE_PNG_BYTES {
+    if png_bytes.len() > max_bytes {
         return Err(WindowError::CaptureTooLarge {
             size_bytes: png_bytes.len(),
-            limit_bytes: MAX_CAPTURE_PNG_BYTES,
+            limit_bytes: max_bytes,
         });
     }
 
@@ -559,4 +570,90 @@ fn encode_rgba_to_png(
         height,
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bgra_row_swizzles_to_rgba() {
+        let src = [10u8, 20, 30, 40, 255, 128, 0, 200];
+        let mut dst = [0u8; 8];
+        bgra_row_to_rgba(&src, &mut dst);
+        assert_eq!(dst, [30, 20, 10, 40, 0, 128, 255, 200]);
+    }
+
+    #[test]
+    fn normalize_alpha_only_promotes_all_zero_buffers() {
+        let mut all_zero = [10u8, 20, 30, 0, 40, 50, 60, 0];
+        normalize_all_zero_alpha(&mut all_zero);
+        assert_eq!(all_zero, [10, 20, 30, 255, 40, 50, 60, 255]);
+
+        let mut mixed = [10u8, 20, 30, 0, 40, 50, 60, 128];
+        normalize_all_zero_alpha(&mut mixed);
+        assert_eq!(mixed, [10, 20, 30, 0, 40, 50, 60, 128]);
+    }
+
+    #[test]
+    fn downscale_2x_box_averages_2x2_blocks() {
+        // 4x2 image:
+        // row 0: (0,0,0,255)   (100,0,0,255)  | (0,200,0,255) (0,200,0,255)
+        // row 1: (0,0,0,255)   (100,0,0,255)  | (0,0,100,255) (0,0,100,255)
+        let rgba = vec![
+            0, 0, 0, 255, 100, 0, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255,
+            0, 0, 0, 255, 100, 0, 0, 255, 0, 0, 100, 255, 0, 0, 100, 255,
+        ];
+        let (out, w, h) = downscale_2x_box(&rgba, 4, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(out, vec![50, 0, 0, 255, 0, 100, 50, 255]);
+    }
+
+    #[test]
+    fn encode_rgba_downscales_widths_above_1920() {
+        let width = 3842u32; // 3842 -> 1921 -> 960
+        let height = 20u32;
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0xB8, 0x4A, 0x27, 0xFF]);
+        }
+
+        let shot = encode_rgba_to_png(rgba, width, height, CaptureSource::WindowsGraphicsCapture)
+            .unwrap();
+        assert_eq!(shot.width, 960);
+        assert_eq!(shot.height, 5);
+        assert_eq!(shot.source, CaptureSource::WindowsGraphicsCapture);
+
+        let decoder = png::Decoder::new(std::io::Cursor::new(&shot.png_bytes));
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().width, 960);
+        assert_eq!(reader.info().height, 5);
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[..4], &[0xB8, 0x4A, 0x27, 0xFF]);
+        assert!(info.buffer_size() >= 960 * 5 * 4);
+    }
+
+    #[test]
+    fn encode_rgba_returns_capture_too_large_when_exceeding_limit() {
+        let rgba = vec![127u8; 64 * 64 * 4];
+        let err = encode_rgba_to_png_with_limit(
+            rgba,
+            64,
+            64,
+            CaptureSource::WindowsGraphicsCapture,
+            16,
+        )
+        .unwrap_err();
+        match err {
+            WindowError::CaptureTooLarge {
+                size_bytes,
+                limit_bytes,
+            } => {
+                assert!(size_bytes > 16);
+                assert_eq!(limit_bytes, 16);
+            }
+            other => panic!("expected CaptureTooLarge, got {other:?}"),
+        }
+    }
 }

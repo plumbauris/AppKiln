@@ -355,7 +355,7 @@ impl TestWindow {
             let _ = tx.send(Ok(hwnd.0 as usize));
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -413,6 +413,12 @@ fn win32_bounds_and_png_capture_work_on_real_window() {
     assert!(get_window_dpi(win.hwnd) >= 96);
 
     let capture = capture_window_png(win.hwnd).unwrap();
+    assert_eq!(
+        capture.source,
+        CaptureSource::WindowsGraphicsCapture,
+        "expected WGC primary capture path on Windows desktop, got {:?}",
+        capture.source
+    );
     assert!(
         capture.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "invalid PNG header"
@@ -425,8 +431,31 @@ fn win32_bounds_and_png_capture_work_on_real_window() {
     );
     assert!(capture.png_bytes.len() <= 8 * 1024 * 1024);
 
+    // Decode full PNG payload and verify dimensions and terracotta client pixels (#B84A27).
+    let decoder = png::Decoder::new(std::io::Cursor::new(&capture.png_bytes));
+    let mut reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().width, capture.width);
+    assert_eq!(reader.info().height, capture.height);
+    assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+    let mut decoded = vec![0u8; reader.output_buffer_size().unwrap()];
+    let frame_info = reader.next_frame(&mut decoded).unwrap();
+    let pixels = &decoded[..frame_info.buffer_size()];
+    let terracotta_pixels = pixels
+        .chunks_exact(4)
+        .filter(|px| {
+            px[0].abs_diff(0xB8) <= 8
+                && px[1].abs_diff(0x4A) <= 8
+                && px[2].abs_diff(0x27) <= 8
+                && px[3] > 200
+        })
+        .count();
+    assert!(
+        terracotta_pixels >= 1000,
+        "expected substantial terracotta painted area in decoded PNG, found only {terracotta_pixels} pixels"
+    );
+
     let found = find_top_level_window_for_pids(&[std::process::id()]);
-    assert!(found.is_some(), "expected to find current process window");
+    assert_eq!(found, Some(win.hwnd), "expected to find test window HWND");
 
     win.close();
 }
