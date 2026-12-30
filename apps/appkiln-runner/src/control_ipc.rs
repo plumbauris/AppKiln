@@ -23,6 +23,7 @@ const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const DAEMON_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const UNREGISTER_TIMEOUT: Duration = Duration::from_millis(1500);
+const INFLIGHT_EVENT_FLUSH_GRACE: Duration = Duration::from_millis(250);
 const SHUTDOWN_RPC_FLUSH_GRACE: Duration = Duration::from_millis(80);
 
 /// Mode-agnostic control command delivered to either web mode or overlay mode.
@@ -325,19 +326,47 @@ async fn run_daemon_reporter(
                             "pid": pid,
                             "event": event,
                         });
-                        match call_daemon_bounded(
-                            c,
-                            "report_runner_event",
-                            params,
-                            &mut unregister_rx,
-                        )
-                        .await
-                        {
+                        let outcome = {
+                            let call_fut = tokio::time::timeout(
+                                DAEMON_RPC_TIMEOUT,
+                                c.call("report_runner_event", params),
+                            );
+                            tokio::pin!(call_fut);
+                            tokio::select! {
+                                biased;
+                                _ = &mut unregister_rx => {
+                                    shutdown_requested = true;
+                                    match tokio::time::timeout(INFLIGHT_EVENT_FLUSH_GRACE, &mut call_fut).await {
+                                        Ok(Ok(Ok(_))) => CallOutcome::Ok,
+                                        Ok(Ok(Err(err))) => {
+                                            eprintln!("appkiln-runner report_runner_event failed during shutdown: {err}");
+                                            CallOutcome::Failed
+                                        }
+                                        Ok(Err(_)) | Err(_) => CallOutcome::Shutdown,
+                                    }
+                                }
+                                res = &mut call_fut => match res {
+                                    Ok(Ok(_)) => CallOutcome::Ok,
+                                    Ok(Err(err)) => {
+                                        eprintln!("appkiln-runner report_runner_event failed: {err}");
+                                        CallOutcome::Failed
+                                    }
+                                    Err(_) => {
+                                        eprintln!("appkiln-runner report_runner_event timed out after {DAEMON_RPC_TIMEOUT:?}");
+                                        CallOutcome::Failed
+                                    }
+                                }
+                            }
+                        };
+                        match outcome {
                             CallOutcome::Ok => {}
                             CallOutcome::Shutdown => return,
                             CallOutcome::Failed => {
                                 client = None;
                             }
+                        }
+                        if shutdown_requested {
+                            break;
                         }
                     }
                 }
