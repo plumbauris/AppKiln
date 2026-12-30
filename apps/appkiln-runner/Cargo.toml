@@ -5,16 +5,29 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+base64 = "0.22"
 ico = "0.6"
+kiln-ipc = { path = "../../crates/kiln-ipc" }
 kiln-window = { path = "../../crates/kiln-window" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+webview2-com = "0.39"
 windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+] }
+windows_wv2 = { package = "windows", version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 wry = { version = "0.58.2", default-features = false }
 
 [dev-dependencies]
 kiln-gateway = { path = "../../crates/kiln-gateway" }
 tempfile.workspace = true
-tokio.workspace = true
