@@ -664,12 +664,12 @@ impl WorkspaceToolbox {
                 created.remove(&rel);
             }
             modified.insert(rel);
+            self.has_written_files.store(true, Ordering::Release);
             deleted.push(rel_str);
         }
         drop(modified);
         drop(created);
 
-        self.has_written_files.store(true, Ordering::Release);
         Ok(format!("Deleted: {}", deleted.join(", ")))
     }
 

@@ -421,6 +421,7 @@
       "annotate": "Annotate",
       "annotatedBadge": "Annotated",
       "clearAnnotation": "Clear marks",
+      "clearScreenshot": "Clear screenshot",
       "pickElement": "Pick Element",
       "pickingActive": "Click an element…",
       "pickUnsupported": "Element picking is unavailable for native desktop windows; use screenshot annotation instead",

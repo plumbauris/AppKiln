@@ -1465,6 +1465,13 @@ impl ManagedAppSupervisor {
         let launch_lock = self.app_launch_lock(app_id);
         let _guard = launch_lock.lock().await;
 
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".to_string());
+        }
+        if self.is_deleting(app_id) {
+            return Err(format!("app '{app_id}' is being deleted"));
+        }
+
         let driver = self
             .driver()
             .ok_or_else(|| "kiln_root is not configured".to_string())?;
@@ -1490,7 +1497,9 @@ impl ManagedAppSupervisor {
                 .apps
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = apps.get_mut(app_id) {
+            if self.is_shutting_down() || self.is_deleting(app_id) {
+                None
+            } else if let Some(entry) = apps.get_mut(app_id) {
                 self.gateway
                     .set_route(app_id, UpstreamTarget::StaticDir { path: dist_dir.clone() })?;
                 let old_handle = entry.handle_id.take();
@@ -1514,11 +1523,12 @@ impl ManagedAppSupervisor {
                 task.abort();
                 let _ = task.await;
             }
+            Ok(RebuildOutcome::SwitchedToStatic {
+                dist_dir: dist_dir.to_string_lossy().into_owned(),
+            })
+        } else {
+            Ok(RebuildOutcome::NotApplicable)
         }
-
-        Ok(RebuildOutcome::SwitchedToStatic {
-            dist_dir: dist_dir.to_string_lossy().into_owned(),
-        })
     }
 
     pub async fn run_setup_commands(
@@ -1600,7 +1610,7 @@ impl ManagedAppSupervisor {
         Ok(())
     }
 
-    fn load_app_extra_env(
+    pub(crate) fn load_app_extra_env(
         &self,
         root: &KilnRoot,
         settings: &Settings,
@@ -2179,7 +2189,12 @@ fn validate_static_dist_target_lexical(
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
-                if s.contains(':') || s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".kiln") {
+                let norm = s.trim_end_matches(['.', ' ']);
+                if norm.is_empty()
+                    || s.contains(':')
+                    || norm.eq_ignore_ascii_case(".git")
+                    || norm.eq_ignore_ascii_case(".kiln")
+                {
                     return Err(format!("build.staticDist targets forbidden path segment: {trimmed:?}"));
                 }
                 clean.push(seg);
@@ -2230,6 +2245,27 @@ pub(crate) fn resolve_safe_static_dist(
         .map_err(|e| format!("cannot canonicalize staticDist: {e}"))?;
     if !canon_dist.starts_with(&canon_ws) {
         return Err("build.staticDist canonical path escapes workspace".into());
+    }
+    let canon_rel = canon_dist
+        .strip_prefix(&canon_ws)
+        .map_err(|_| "build.staticDist canonical path escapes workspace".to_string())?;
+    if canon_rel.as_os_str().is_empty() {
+        return Err("build.staticDist must point to a subdirectory inside workspace".into());
+    }
+    for comp in canon_rel.components() {
+        if let Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            let norm = s.trim_end_matches(['.', ' ']);
+            if norm.is_empty()
+                || s.contains(':')
+                || norm.eq_ignore_ascii_case(".git")
+                || norm.eq_ignore_ascii_case(".kiln")
+            {
+                return Err(format!(
+                    "build.staticDist targets forbidden path segment: {static_dist_rel:?}"
+                ));
+            }
+        }
     }
     let index_html = candidate.join("index.html");
     if !is_safe_file_within(sandbox_dir, &index_html)
@@ -2819,6 +2855,81 @@ mod tests {
             .expect("timeout must return Ok(Err(..)) so caller can fall back to dev_server");
         let err = outer.expect_err("timed-out build must fail inner result");
         assert!(err.to_ascii_lowercase().contains("timeout") || err.to_ascii_lowercase().contains("timed out"), "err: {err}");
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[test]
+    fn validate_static_dist_rejects_windows_trailing_dots_and_spaces_for_protected_dirs() {
+        let sb = Path::new(r"D:\AppKiln\sandboxes\demo");
+        for bad in [".git.", ".kiln ", "sub/.git.", "sub/.kiln. ", "...", "   ."] {
+            let err = validate_static_dist_target_lexical(sb, bad)
+                .expect_err(&format!("should reject {bad:?}"));
+            assert!(
+                err.contains("forbidden") || err.contains("empty") || err.contains("subdirectory"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+        assert!(validate_static_dist_target_lexical(sb, "dist").is_ok());
+        assert!(validate_static_dist_target_lexical(sb, "apps/web/dist").is_ok());
+    }
+
+    #[tokio::test]
+    async fn rebuild_and_switch_to_static_checks_deleting_and_returns_not_applicable_when_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "stopped-build";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        let workspace = sandbox_dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(
+            workspace.join("build.js"),
+            "const fs = require('fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/index.html', '<h1>ok</h1>');\n",
+        )
+        .unwrap();
+
+        let mut manifest = KilnManifest::sample_web(app_id, "Stopped Build");
+        manifest.build = Some(kiln_core::BuildSpec {
+            cmd: "node".into(),
+            args: vec!["build.js".into()],
+            static_dist: "dist".into(),
+        });
+        fs::write(
+            sandbox_dir.join("kiln.manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let settings = Settings::default();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), settings.clone()));
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(driver),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-rebuild-stopped".into(),
+            CancellationToken::new(),
+        ));
+
+        let del_guard = supervisor.begin_delete(app_id);
+        let del_err = supervisor
+            .rebuild_and_switch_to_static(&root, &settings, app_id)
+            .await
+            .expect_err("rebuild must reject while deleting");
+        assert!(del_err.contains("being deleted"), "err: {del_err}");
+        drop(del_guard);
+
+        let outcome = supervisor
+            .rebuild_and_switch_to_static(&root, &settings, app_id)
+            .await
+            .expect("rebuild without active entry should succeed with NotApplicable");
+        assert!(
+            matches!(outcome, RebuildOutcome::NotApplicable),
+            "expected NotApplicable when app is not active in supervisor, got {outcome:?}"
+        );
 
         if let Some(server) = gateway.take() {
             server.shutdown().await;

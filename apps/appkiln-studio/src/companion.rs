@@ -25,7 +25,8 @@ const DOCK_JITTER_THRESHOLD_PX: i32 = 2;
 const POLL_REQUESTS_INTERVAL: Duration = Duration::from_millis(250);
 const DOCK_SYNC_INTERVAL: Duration = Duration::from_millis(160);
 const DISCONNECTED_BACKOFF_INTERVAL: Duration = Duration::from_millis(1000);
-const CLOSE_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const CLOSE_RPC_TIMEOUT: Duration = Duration::from_secs(310);
+const REOPEN_WAIT_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLEANUP_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
 const FALLBACK_WORK_AREA: RectPx = RectPx {
@@ -310,9 +311,11 @@ impl CompanionWindowController {
         let _guard = self.lifecycle_lock.lock().await;
         self.ensure_not_shutting_down()?;
 
-        // Wait for any stale in-flight close of this exact normalized app_id before reopening
-        // so an older background close cannot tear down the newly reopened session.
-        self.wait_for_inflight_close(&app_id, CLOSE_RPC_TIMEOUT).await?;
+        // Wait briefly for any stale in-flight close of this exact normalized app_id before
+        // reopening so an older background close cannot tear down the newly reopened session,
+        // without dropping the close task's InFlightCloseGuard if a long rebuild is still running.
+        self.wait_for_inflight_close(&app_id, REOPEN_WAIT_CLOSE_TIMEOUT)
+            .await?;
         self.ensure_not_shutting_down()?;
 
         let (previous_app_id, pinned) = {
@@ -384,6 +387,7 @@ impl CompanionWindowController {
                 if pinned {
                     apply_dock_rect_no_activate(&existing, placement.rect, false);
                 }
+                let _ = existing.unminimize();
                 let _ = existing.show();
                 let _ = existing.set_focus();
                 Ok(existing)
@@ -803,7 +807,7 @@ impl CompanionWindowController {
                 res = tokio::time::timeout_at(deadline, rx.wait_for(|&done| done)) => {
                     if res.is_err() {
                         return Err(format!(
-                            "timed out waiting for previous Companion close of '{app_id}'"
+                            "previous Companion close/rebuild for '{app_id}' is still finishing; retry shortly"
                         ));
                     }
                 }
@@ -1445,5 +1449,31 @@ mod tests {
         controller.finish_inflight_close("app-b", active_close_id, Some(active_done_tx));
         drop(_open_guard);
         assert!(plan.waiters.iter().all(|rx| *rx.borrow()));
+    }
+
+    #[tokio::test]
+    async fn wait_for_inflight_close_timeout_preserves_guard_and_matches_build_timeout_budget() {
+        assert!(CLOSE_RPC_TIMEOUT >= Duration::from_secs(310));
+        assert!(REOPEN_WAIT_CLOSE_TIMEOUT < CLOSE_RPC_TIMEOUT);
+        assert!(EXIT_CLOSE_TIMEOUT <= Duration::from_secs(2));
+
+        let controller = Arc::new(CompanionWindowController::new());
+        let (app_id, close_id, done_tx) = controller.register_inflight_close("slow-rebuild");
+        let _guard = InFlightCloseGuard {
+            controller: Arc::clone(&controller),
+            app_id: app_id.clone(),
+            close_id,
+            done_tx: Some(done_tx),
+        };
+
+        let err = controller
+            .wait_for_inflight_close(&app_id, Duration::from_millis(20))
+            .await
+            .expect_err("timeout should return a retryable error");
+        assert!(err.contains("retry"), "unexpected error: {err}");
+        assert!(
+            controller.get_inflight_close_waiter(&app_id).is_some(),
+            "waiting timeout must not drop the close task's InFlightCloseGuard"
+        );
     }
 }

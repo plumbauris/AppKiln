@@ -747,6 +747,7 @@ impl DaemonHandler {
                 .await
                 .is_err()
             {
+                self.companion.abort_close_rebuilding(&app_id);
                 return Err(RpcError::internal(
                     "Companion turn is still cancelling; retry close_companion_session shortly",
                 ));
@@ -903,13 +904,10 @@ impl DaemonHandler {
         let git_exe = runtime_manager
             .resolve_installed(RuntimeKind::MinGit)
             .unwrap_or_else(|| PathBuf::from("git"));
-        let secrets_path = root
-            .try_app_secrets_path(&app_id)
-            .map_err(|e| RpcError::internal(e.to_string()))?;
-        let extra_env: HashMap<String, String> = SecretStore::load_all(&secrets_path)
-            .map_err(|e| RpcError::internal(format!("failed to load app secrets: {e}")))?
-            .into_iter()
-            .collect();
+        let extra_env = self
+            .supervisor
+            .load_app_extra_env(&root, &settings, &app_id)
+            .map_err(|e| RpcError::internal(self.supervisor.redact_text(&root, &app_id, &e)))?;
         let ui_language = match settings.language {
             UiLanguage::ZhCn => "zh-CN".to_string(),
             UiLanguage::En => "en".to_string(),
@@ -970,6 +968,20 @@ impl DaemonHandler {
 
     async fn handle_trigger_app_rebuild(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let _maint_guard = self
+            .companion
+            .begin_maintenance(&app_id)
+            .map_err(RpcError::invalid_request)?;
+        if self.supervisor.is_deleting(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is being deleted"
+            )));
+        }
+        if self.companion.is_rebuilding(&app_id) {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is already rebuilding"
+            )));
+        }
         let (root, settings, _, _) = self.snapshot_context().await?;
         let outcome = self
             .supervisor

@@ -696,14 +696,15 @@ fn build_commit_summary(
     user_prompt: &str,
     redactor: &SecretRedactor,
 ) -> String {
-    let candidate = assistant_text
+    let redacted_assistant = redactor.redact(assistant_text);
+    let redacted_prompt = redactor.redact(user_prompt);
+    let candidate = redacted_assistant
         .lines()
-        .chain(user_prompt.lines())
+        .chain(redacted_prompt.lines())
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("AI customization");
-    let redacted = redactor.redact(candidate);
-    truncate_chars(&redacted, MAX_COMMIT_SUMMARY_CHARS)
+    truncate_chars(candidate, MAX_COMMIT_SUMMARY_CHARS)
 }
 
 fn ensure_not_cancelled(cancel: &CancellationToken) -> Result<(), AgentError> {
@@ -720,4 +721,19 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
     let prefix: String = s.chars().take(max_chars).collect();
     format!("{prefix}...")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_commit_summary_redacts_multiline_secrets_before_splitting_lines() {
+        let secret = "first-line-secret\nsecond-line-secret";
+        let redactor = SecretRedactor::new([secret.to_string()]);
+        let summary = build_commit_summary("", secret, &redactor);
+        assert!(!summary.contains("first-line-secret"));
+        assert!(!summary.contains("second-line-secret"));
+        assert_eq!(summary, "[REDACTED_SECRET]");
+    }
 }

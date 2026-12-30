@@ -426,6 +426,23 @@ impl CompanionSessionManager {
         )))
     }
 
+    pub fn abort_close_rebuilding(&self, app_id: &str) {
+        if let Some(entry) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(app_id)
+        {
+            if entry.status == CompanionStatus::Rebuilding {
+                entry.status = if entry.active_turn_id.is_some() {
+                    CompanionStatus::Running
+                } else {
+                    CompanionStatus::Idle
+                };
+            }
+        }
+    }
+
     pub fn finish_close(&self, app_id: &str) {
         self.sessions
             .lock()
@@ -1133,6 +1150,56 @@ mod tests {
         manager.clear_uncommitted_paths("demo");
         let cleared = manager.get_session("demo", "Demo", AppKind::Web, ServeMode::DevServer, vec![], None);
         assert!(!cleared.has_uncommitted_edits);
+    }
+
+    #[test]
+    fn abort_close_rebuilding_restores_running_or_idle_without_clobbering_other_statuses() {
+        let manager = CompanionSessionManager::new();
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            let mut active = CompanionSessionEntry::new(
+                "active".into(),
+                "Active".into(),
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                None,
+            );
+            active.status = CompanionStatus::Rebuilding;
+            active.active_turn_id = Some("turn-42".into());
+            sessions.insert("active".into(), active);
+
+            let mut idle = CompanionSessionEntry::new(
+                "idle".into(),
+                "Idle".into(),
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                None,
+            );
+            idle.status = CompanionStatus::Rebuilding;
+            sessions.insert("idle".into(), idle);
+
+            let mut errored = CompanionSessionEntry::new(
+                "errored".into(),
+                "Errored".into(),
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                None,
+            );
+            errored.status = CompanionStatus::Error;
+            sessions.insert("errored".into(), errored);
+        }
+
+        manager.abort_close_rebuilding("active");
+        manager.abort_close_rebuilding("idle");
+        manager.abort_close_rebuilding("errored");
+
+        let sessions = manager.sessions.lock().unwrap();
+        assert_eq!(sessions["active"].status, CompanionStatus::Running);
+        assert_eq!(sessions["idle"].status, CompanionStatus::Idle);
+        assert_eq!(sessions["errored"].status, CompanionStatus::Error);
     }
 
     #[test]

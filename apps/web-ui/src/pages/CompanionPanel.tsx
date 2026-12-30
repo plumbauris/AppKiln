@@ -92,6 +92,7 @@ export function CompanionPanel({
   const [cancelling, setCancelling] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
@@ -139,6 +140,7 @@ export function CompanionPanel({
     setErrorsExpanded(false);
     setPrompt("");
     setActionError(null);
+    setSessionError(null);
     setStatusNotice(null);
     setSnapshotCount(0);
     setTimelineRefreshToken(0);
@@ -157,6 +159,7 @@ export function CompanionPanel({
     try {
       const snap = await getCompanionSession(reqAppId);
       if (isStale()) return null;
+      setSessionError(null);
       setSession(snap);
       if (snap.kind === "native_gui") {
         setPickSupported(false);
@@ -190,7 +193,9 @@ export function CompanionPanel({
       return snap;
     } catch (err) {
       if (isStale()) return null;
-      setActionError((prev) => prev ?? `${t("companion.chat.sessionLoadFailed")}: ${extractErrorMessage(err)}`);
+      setSessionError(
+        `${t("companion.chat.sessionLoadFailed")}: ${extractErrorMessage(err)}`,
+      );
       return null;
     }
   }, [appId, t]);
@@ -374,7 +379,10 @@ export function CompanionPanel({
     setAnnotatedBase64(stripDataUrlPrefix(resultBase64));
   }, []);
 
-  async function submitPrompt(textToSend: string) {
+  async function submitPrompt(
+    textToSend: string,
+    options?: { clearComposer?: boolean },
+  ) {
     const trimmed = textToSend.trim();
     if (!trimmed || sending) return;
     setActionError(null);
@@ -390,8 +398,12 @@ export function CompanionPanel({
         includeLogs,
       });
       if (!mountedRef.current) return;
-      setPrompt("");
+      if (options?.clearComposer !== false) {
+        setPrompt("");
+      }
+      setBaseCapture(null);
       setAnnotatedBase64(null);
+      setAnnotatorOpen(false);
       stickToBottomRef.current = true;
       await syncSession();
     } catch (err) {
@@ -634,6 +646,26 @@ export function CompanionPanel({
               />
             ) : (
               <CameraIcon className="h-4 w-4" style={{ color: "var(--kiln-ink-muted)" }} />
+            )}
+            {displayScreenshot && (
+              <button
+                type="button"
+                aria-label={t("companion.context.clearScreenshot")}
+                title={t("companion.context.clearScreenshot")}
+                onClick={() => {
+                  setBaseCapture(null);
+                  setAnnotatedBase64(null);
+                  setAnnotatorOpen(false);
+                }}
+                className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full border shadow-sm transition"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-ink)",
+                }}
+              >
+                <CloseIcon className="h-3 w-3" />
+              </button>
             )}
             {annotatedBase64 && (
               <span
@@ -977,6 +1009,7 @@ export function CompanionPanel({
                     t("companion.chat.fixBuildPrompt", {
                       error: session.rebuild_warning,
                     }),
+                    { clearComposer: false },
                   )
                 }
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition disabled:opacity-60"
@@ -1278,18 +1311,26 @@ export function CompanionPanel({
           )}
 
           <div className="min-h-5">
-            {actionError && (
+            {(actionError ?? sessionError) && (
               <p
                 role="alert"
                 className="mb-1 flex items-center gap-1 text-[11px] font-medium"
                 style={{ color: "var(--kiln-danger)" }}
               >
                 <AlertIcon className="h-3 w-3 shrink-0" />
-                <span className="min-w-0 flex-1 break-words">{actionError}</span>
+                <span className="min-w-0 flex-1 break-words">
+                  {actionError ?? sessionError}
+                </span>
                 <button
                   type="button"
                   aria-label={t("common.close")}
-                  onClick={() => setActionError(null)}
+                  onClick={() => {
+                    if (actionError) {
+                      setActionError(null);
+                    } else {
+                      setSessionError(null);
+                    }
+                  }}
                   className="shrink-0 rounded p-0.5"
                 >
                   <CloseIcon className="h-3 w-3" />

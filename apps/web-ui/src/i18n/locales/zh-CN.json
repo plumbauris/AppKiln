@@ -421,6 +421,7 @@
       "annotate": "红框标注",
       "annotatedBadge": "已标注",
       "clearAnnotation": "清除标注",
+      "clearScreenshot": "清除截图",
       "pickElement": "指哪改哪",
       "pickingActive": "点击应用元素…",
       "pickUnsupported": "原生桌面窗口暂不支持元素拾取，可使用截屏与红框标注",
