@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, ShowWindowAsync, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV,
     HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, ULW_ALPHA, WM_APP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, ULW_ALPHA, WM_APP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
     WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -212,19 +212,30 @@ impl OverlayState {
 
         let border_shown = self.border_style.visible;
         if border_shown {
-            let needs_border_paint = self.last_border_rect != Some(bounds.rect)
-                || self.last_border_style != Some(self.border_style);
-            if needs_border_paint {
-                let width = bounds.rect.width() as u32;
-                let height = bounds.rect.height() as u32;
-                let thickness = self.border_style.width_px;
-                if update_layered_window(self.border_hwnd, bounds.rect, |buf| {
-                    paint_border_bgra(buf, width, height, thickness);
-                })
-                .is_ok()
-                {
-                    self.last_border_rect = Some(bounds.rect);
-                    self.last_border_style = Some(self.border_style);
+            match plan_border_update(
+                self.last_border_rect,
+                self.last_border_style,
+                bounds.rect,
+                self.border_style,
+            ) {
+                LayeredUpdateAction::Noop => {}
+                LayeredUpdateAction::MoveOnly => {
+                    if move_layered_window(self.border_hwnd, bounds.rect).is_ok() {
+                        self.last_border_rect = Some(bounds.rect);
+                    }
+                }
+                LayeredUpdateAction::Repaint => {
+                    let width = bounds.rect.width() as u32;
+                    let height = bounds.rect.height() as u32;
+                    let thickness = self.border_style.width_px;
+                    if update_layered_window(self.border_hwnd, bounds.rect, |buf| {
+                        paint_border_bgra(buf, width, height, thickness);
+                    })
+                    .is_ok()
+                    {
+                        self.last_border_rect = Some(bounds.rect);
+                        self.last_border_style = Some(self.border_style);
+                    }
                 }
             }
         } else {
@@ -233,24 +244,37 @@ impl OverlayState {
 
         let (tab_rect, docked_right) =
             compute_ear_tab_rect(bounds.rect, bounds.work_area, bounds.dpi);
-        let needs_tab_paint = self.last_tab_rect != Some(tab_rect)
-            || self.last_tab_docked_right != Some(docked_right)
-            || self.last_tab_dpi != Some(bounds.dpi)
-            || self.last_tab_hovered != Some(self.tab_hovered);
-        if needs_tab_paint {
-            let width = tab_rect.width() as u32;
-            let height = tab_rect.height() as u32;
-            let dpi = bounds.dpi;
-            let hovered = self.tab_hovered;
-            if update_layered_window(self.ear_tab_hwnd, tab_rect, |buf| {
-                paint_ear_tab_bgra(buf, width, height, dpi, docked_right, hovered);
-            })
-            .is_ok()
-            {
-                self.last_tab_rect = Some(tab_rect);
-                self.last_tab_docked_right = Some(docked_right);
-                self.last_tab_dpi = Some(bounds.dpi);
-                self.last_tab_hovered = Some(hovered);
+        match plan_ear_tab_update(
+            self.last_tab_rect,
+            self.last_tab_docked_right,
+            self.last_tab_dpi,
+            self.last_tab_hovered,
+            tab_rect,
+            docked_right,
+            bounds.dpi,
+            self.tab_hovered,
+        ) {
+            LayeredUpdateAction::Noop => {}
+            LayeredUpdateAction::MoveOnly => {
+                if move_layered_window(self.ear_tab_hwnd, tab_rect).is_ok() {
+                    self.last_tab_rect = Some(tab_rect);
+                }
+            }
+            LayeredUpdateAction::Repaint => {
+                let width = tab_rect.width() as u32;
+                let height = tab_rect.height() as u32;
+                let dpi = bounds.dpi;
+                let hovered = self.tab_hovered;
+                if update_layered_window(self.ear_tab_hwnd, tab_rect, |buf| {
+                    paint_ear_tab_bgra(buf, width, height, dpi, docked_right, hovered);
+                })
+                .is_ok()
+                {
+                    self.last_tab_rect = Some(tab_rect);
+                    self.last_tab_docked_right = Some(docked_right);
+                    self.last_tab_dpi = Some(bounds.dpi);
+                    self.last_tab_hovered = Some(hovered);
+                }
             }
         }
 
@@ -577,6 +601,81 @@ fn ensure_z_order(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayeredUpdateAction {
+    Noop,
+    MoveOnly,
+    Repaint,
+}
+
+fn plan_border_update(
+    last_rect: Option<RectPx>,
+    last_style: Option<BorderStyle>,
+    next_rect: RectPx,
+    next_style: BorderStyle,
+) -> LayeredUpdateAction {
+    match (last_rect, last_style) {
+        (Some(prev_rect), Some(prev_style)) if prev_style == next_style => {
+            if prev_rect == next_rect {
+                LayeredUpdateAction::Noop
+            } else if prev_rect.width() == next_rect.width()
+                && prev_rect.height() == next_rect.height()
+            {
+                LayeredUpdateAction::MoveOnly
+            } else {
+                LayeredUpdateAction::Repaint
+            }
+        }
+        _ => LayeredUpdateAction::Repaint,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_ear_tab_update(
+    last_rect: Option<RectPx>,
+    last_docked_right: Option<bool>,
+    last_dpi: Option<u32>,
+    last_hovered: Option<bool>,
+    next_rect: RectPx,
+    next_docked_right: bool,
+    next_dpi: u32,
+    next_hovered: bool,
+) -> LayeredUpdateAction {
+    match (last_rect, last_docked_right, last_dpi, last_hovered) {
+        (Some(prev_rect), Some(prev_side), Some(prev_dpi), Some(prev_hover))
+            if prev_side == next_docked_right
+                && prev_dpi == next_dpi
+                && prev_hover == next_hovered =>
+        {
+            if prev_rect == next_rect {
+                LayeredUpdateAction::Noop
+            } else if prev_rect.width() == next_rect.width()
+                && prev_rect.height() == next_rect.height()
+            {
+                LayeredUpdateAction::MoveOnly
+            } else {
+                LayeredUpdateAction::Repaint
+            }
+        }
+        _ => LayeredUpdateAction::Repaint,
+    }
+}
+
+fn move_layered_window(hwnd: HWND, rect: RectPx) -> Result<(), String> {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            rect.left,
+            rect.top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|e| format!("SetWindowPos move-only failed: {e}"))
+}
+
 fn update_layered_window(
     hwnd: HWND,
     rect: RectPx,
@@ -643,7 +742,7 @@ fn update_layered_window(
     };
 
     let pixels = unsafe { std::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), total_bytes) };
-    pixels.fill(0);
+    // CreateDIBSection(hSection = NULL) returns zero-initialized pages, so avoid a redundant memset.
     paint(pixels);
 
     let pt_dst = POINT {
@@ -1136,5 +1235,158 @@ mod tests {
         assert!(docked);
         assert_eq!(tab_150.width(), 30);
         assert_eq!(tab_150.height(), 90);
+    }
+
+    #[test]
+    fn update_planners_use_move_only_for_pure_translation_and_repaint_on_visual_changes() {
+        let rect_a = RectPx {
+            left: 100,
+            top: 120,
+            right: 500,
+            bottom: 420,
+        };
+        let rect_moved = RectPx {
+            left: 101,
+            top: 125,
+            right: 501,
+            bottom: 425,
+        };
+        let rect_resized = RectPx {
+            left: 101,
+            top: 125,
+            right: 521,
+            bottom: 425,
+        };
+        let style_2 = BorderStyle::new(true, 2);
+        let style_3 = BorderStyle::new(true, 3);
+
+        // Border planner
+        assert_eq!(
+            plan_border_update(None, None, rect_a, style_2),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_border_update(Some(rect_a), Some(style_2), rect_a, style_2),
+            LayeredUpdateAction::Noop
+        );
+        assert_eq!(
+            plan_border_update(Some(rect_a), Some(style_2), rect_moved, style_2),
+            LayeredUpdateAction::MoveOnly
+        );
+        assert_eq!(
+            plan_border_update(Some(rect_moved), Some(style_2), rect_resized, style_2),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_border_update(Some(rect_moved), Some(style_2), rect_moved, style_3),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_border_update(Some(rect_moved), None, rect_moved, style_2),
+            LayeredUpdateAction::Repaint
+        );
+
+        // Ear-tab planner
+        let tab_a = RectPx {
+            left: 500,
+            top: 240,
+            right: 520,
+            bottom: 300,
+        };
+        let tab_moved = RectPx {
+            left: 501,
+            top: 245,
+            right: 521,
+            bottom: 305,
+        };
+        let tab_resized = RectPx {
+            left: 501,
+            top: 245,
+            right: 531,
+            bottom: 335,
+        };
+
+        assert_eq!(
+            plan_ear_tab_update(None, None, None, None, tab_a, true, 96, false),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_a),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_a,
+                true,
+                96,
+                false
+            ),
+            LayeredUpdateAction::Noop
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_a),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_moved,
+                true,
+                96,
+                false
+            ),
+            LayeredUpdateAction::MoveOnly
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_moved),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_resized,
+                true,
+                96,
+                false
+            ),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_moved),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_moved,
+                false,
+                96,
+                false
+            ),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_moved),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_moved,
+                true,
+                144,
+                false
+            ),
+            LayeredUpdateAction::Repaint
+        );
+        assert_eq!(
+            plan_ear_tab_update(
+                Some(tab_moved),
+                Some(true),
+                Some(96),
+                Some(false),
+                tab_moved,
+                true,
+                96,
+                true
+            ),
+            LayeredUpdateAction::Repaint
+        );
     }
 }
