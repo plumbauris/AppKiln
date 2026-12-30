@@ -680,10 +680,10 @@ fn require_non_empty<'a>(val: &'a str, field: &str) -> Result<&'a str, String> {
     Ok(trimmed)
 }
 
-fn require_valid_app_id<'a>(app_id: &'a str) -> Result<&'a str, String> {
+pub(crate) fn require_valid_app_id(app_id: &str) -> Result<String, String> {
     let trimmed = require_non_empty(app_id, "app_id")?;
     kiln_core::validate_app_id(trimmed).map_err(|e| e.to_string())?;
-    Ok(trimmed)
+    Ok(trimmed.to_ascii_lowercase())
 }
 
 fn build_companion_message_params(
@@ -1129,7 +1129,7 @@ mod tests {
 
     #[test]
     fn rollback_params_pass_restore_data_explicitly() {
-        let keep_data = build_rollback_params("demo-app_1", "abc123", false).unwrap();
+        let keep_data = build_rollback_params("Demo-App_1", "abc123", false).unwrap();
         assert_eq!(keep_data["app_id"], "demo-app_1");
         assert_eq!(keep_data["target_rev"], "abc123");
         assert_eq!(keep_data.get("restore_data"), Some(&json!(false)));
@@ -1142,6 +1142,14 @@ mod tests {
         assert!(build_rollback_params("bad/id", "abc123", false).is_err());
         assert!(build_rollback_params("demo-app_1", "", false).is_err());
         assert!(build_rollback_params("demo-app_1", "   ", false).is_err());
+    }
+
+    #[test]
+    fn require_valid_app_id_normalizes_uppercase_to_lowercase() {
+        assert_eq!(require_valid_app_id("  DemoApp_01  ").unwrap(), "demoapp_01");
+        assert_eq!(require_valid_app_id("ABC-123").unwrap(), "abc-123");
+        assert!(require_valid_app_id("").is_err());
+        assert!(require_valid_app_id("bad/id").is_err());
     }
 
     #[test]
