@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import {
   AlertIcon,
   KilnMark,
+  LaunchIcon,
+  PlayIcon,
   RefreshIcon,
   SparkIcon,
 } from "./components/Icons";
@@ -13,10 +15,20 @@ import {
   getDaemonStatus,
   getSettings,
   isDesktopRuntime,
+  launchApp,
+  listApps,
   listRuntimeStatus,
+  openCompanionWindow,
+  parseCompanionParams,
   saveSettings,
 } from "./lib/kilnApi";
-import type { DaemonStatus, RuntimeStatus, Settings } from "./lib/kilnApi";
+import type {
+  AppRecord,
+  DaemonStatus,
+  RuntimeStatus,
+  Settings,
+} from "./lib/kilnApi";
+import { CompanionPanel } from "./pages/CompanionPanel";
 import { OnboardingWizard } from "./pages/OnboardingWizard";
 import { StudioDashboard } from "./pages/StudioDashboard";
 
@@ -31,79 +43,136 @@ function normalizeRoute(pathname: string): AppRoute {
 
 export function App() {
   const { t, i18n } = useTranslation();
-  const [route, setRoute] = useState<AppRoute>(() => normalizeRoute(window.location.pathname));
+  const [route, setRoute] = useState<AppRoute>(() =>
+    normalizeRoute(window.location.pathname),
+  );
+  const [search, setSearch] = useState<string>(() => window.location.search);
 
   const [status, setStatus] = useState<DaemonStatus | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [runtimes, setRuntimes] = useState<RuntimeStatus[]>([]);
+  const [apps, setApps] = useState<AppRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [companionBusyAppId, setCompanionBusyAppId] = useState<string | null>(
+    null,
+  );
+  const [companionActionError, setCompanionActionError] = useState<
+    string | null
+  >(null);
 
   const inDesktop = isDesktopRuntime();
   const currentLocale: SupportedLocale = i18n.language === "en" ? "en" : "zh-CN";
   const i18nRef = useRef(i18n);
   i18nRef.current = i18n;
 
+  const companionParams = parseCompanionParams(search);
+  const isStandaloneCompanion =
+    route === "/companion" && companionParams.standalone;
+
   useEffect(() => {
     const target = normalizeRoute(window.location.pathname);
     if (window.location.pathname !== target) {
-      window.history.replaceState(null, "", target);
+      window.history.replaceState(null, "", `${target}${window.location.search}`);
     }
     const handlePopState = () => {
       setRoute(normalizeRoute(window.location.pathname));
+      setSearch(window.location.search);
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
   const navigate = useCallback((next: AppRoute) => {
-    if (window.location.pathname !== next) {
+    if (window.location.pathname !== next || window.location.search) {
       window.history.pushState(null, "", next);
     }
     window.scrollTo({ top: 0 });
     setRoute(next);
+    setSearch("");
   }, []);
 
-  const refreshState = useCallback(async (isInitial: boolean) => {
-    if (!inDesktop) {
-      setLoading(false);
-      return;
-    }
-    if (isInitial) setLoading(true);
-    else setRefreshing(true);
-    setLoadError(null);
-    try {
-      const nextStatus = await getDaemonStatus();
-      setStatus(nextStatus);
-      const nextSettings = await getSettings();
-      setSettings(nextSettings);
-      if (
-        isInitial &&
-        !window.localStorage.getItem("appkiln.lang") &&
-        (nextSettings.language === "zh-CN" || nextSettings.language === "en")
-      ) {
-        applyDocumentLang(nextSettings.language);
-        void i18nRef.current.changeLanguage(nextSettings.language);
+  const refreshState = useCallback(
+    async (isInitial: boolean) => {
+      if (!inDesktop) {
+        setLoading(false);
+        return;
       }
+      if (isInitial) setLoading(true);
+      else setRefreshing(true);
+      setLoadError(null);
+      try {
+        const nextStatus = await getDaemonStatus();
+        setStatus(nextStatus);
+        const nextSettings = await getSettings();
+        setSettings(nextSettings);
+        if (
+          isInitial &&
+          !window.localStorage.getItem("appkiln.lang") &&
+          (nextSettings.language === "zh-CN" || nextSettings.language === "en")
+        ) {
+          applyDocumentLang(nextSettings.language);
+          void i18nRef.current.changeLanguage(nextSettings.language);
+        }
 
-      if (nextStatus.kiln_root) {
-        const nextRuntimes = await listRuntimeStatus();
-        setRuntimes(nextRuntimes);
-      } else {
-        setRuntimes([]);
+        if (nextStatus.kiln_root) {
+          const [nextRuntimes, nextApps] = await Promise.all([
+            listRuntimeStatus(),
+            listApps().catch(() => [] as AppRecord[]),
+          ]);
+          setRuntimes(nextRuntimes);
+          setApps(nextApps);
+        } else {
+          setRuntimes([]);
+          setApps([]);
+        }
+      } catch (err) {
+        setLoadError(extractErrorMessage(err));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-    } catch (err) {
-      setLoadError(extractErrorMessage(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [inDesktop]);
+    },
+    [inDesktop],
+  );
+
+  // Sync saved language preference for standalone Companion window without blocking render.
+  useEffect(() => {
+    if (!isStandaloneCompanion || !inDesktop) return;
+    if (window.localStorage.getItem("appkiln.lang")) return;
+    void getSettings()
+      .then((nextSettings) => {
+        if (nextSettings.language === "zh-CN" || nextSettings.language === "en") {
+          applyDocumentLang(nextSettings.language);
+          void i18nRef.current.changeLanguage(nextSettings.language);
+        }
+      })
+      .catch(() => {});
+  }, [isStandaloneCompanion, inDesktop]);
 
   useEffect(() => {
+    if (isStandaloneCompanion) return;
     void refreshState(true);
-  }, [refreshState]);
+  }, [isStandaloneCompanion, refreshState]);
+
+  // Keep running-app list fresh whenever the user switches to the in-Studio /companion tab.
+  useEffect(() => {
+    if (route !== "/companion" || isStandaloneCompanion || !inDesktop || !status?.kiln_root) {
+      return;
+    }
+    let active = true;
+    void Promise.all([getDaemonStatus(), listApps()])
+      .then(([nextStatus, nextApps]) => {
+        if (!active) return;
+        setStatus(nextStatus);
+        setApps(nextApps);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [route, isStandaloneCompanion, inDesktop, status?.kiln_root]);
 
   async function handleLanguageSwitch(nextLang: SupportedLocale) {
     persistLocalePreference(nextLang);
@@ -125,12 +194,75 @@ export function App() {
     void refreshState(false);
   }
 
+  async function handleOpenMagneticCompanion(appId: string) {
+    setCompanionActionError(null);
+    setCompanionBusyAppId(appId);
+    try {
+      await openCompanionWindow(appId);
+    } catch (err) {
+      setCompanionActionError(extractErrorMessage(err));
+    } finally {
+      setCompanionBusyAppId(null);
+    }
+  }
+
+  async function handleLaunchAndCustomize(appId: string) {
+    setCompanionActionError(null);
+    setCompanionBusyAppId(appId);
+    try {
+      await launchApp(appId, true);
+      const nextStatus = await getDaemonStatus();
+      setStatus(nextStatus);
+      await openCompanionWindow(appId);
+    } catch (err) {
+      setCompanionActionError(extractErrorMessage(err));
+    } finally {
+      setCompanionBusyAppId(null);
+    }
+  }
+
+  // Borderless standalone magnetic Companion window (no Studio header).
+  if (isStandaloneCompanion) {
+    if (!companionParams.appId) {
+      return (
+        <main
+          className="flex h-dvh w-full items-center justify-center p-5"
+          style={{ backgroundColor: "var(--kiln-bg)" }}
+        >
+          <section className="kiln-card max-w-sm rounded-2xl p-6 text-center">
+            <AlertIcon
+              className="mx-auto h-7 w-7"
+              style={{ color: "var(--kiln-amber)" }}
+            />
+            <h1 className="mt-3 text-base font-bold">
+              {t("companion.missingAppTitle")}
+            </h1>
+            <p
+              className="mt-1.5 text-xs leading-relaxed"
+              style={{ color: "var(--kiln-ink-muted)" }}
+            >
+              {t("companion.missingAppBody")}
+            </p>
+          </section>
+        </main>
+      );
+    }
+    return <CompanionPanel appId={companionParams.appId} standalone />;
+  }
+
+  const runningSet = new Set(status?.running_apps ?? []);
+  const runningApps = apps.filter((app) => runningSet.has(app.id));
+  const stoppedApps = apps.filter(
+    (app) => app.state !== "importing" && !runningSet.has(app.id),
+  );
+
   return (
     <div className="flex min-h-screen flex-col">
       <header
         className="sticky top-0 z-10 border-b backdrop-blur-md"
         style={{
-          backgroundColor: "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
+          backgroundColor:
+            "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
           borderColor: "var(--kiln-border)",
         }}
       >
@@ -139,22 +271,35 @@ export function App() {
             <KilnMark className="h-8 w-8 shrink-0" />
             <div className="leading-tight">
               <div className="flex items-baseline gap-1.5">
-                <span className="text-sm font-bold tracking-tight">{t("brand.name")}</span>
-                <span className="text-xs font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
+                <span className="text-sm font-bold tracking-tight">
+                  {t("brand.name")}
+                </span>
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
                   · {t("brand.subtitle")}
                 </span>
               </div>
-              <p className="hidden text-[11px] sm:block" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p
+                className="hidden text-[11px] sm:block"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
                 {t("brand.tagline")}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <nav aria-label="Primary" className="flex items-center gap-1 rounded-xl p-1" style={{ backgroundColor: "var(--kiln-surface-muted)" }}>
+            <nav
+              aria-label="Primary"
+              className="flex items-center gap-1 rounded-xl p-1"
+              style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+            >
               {(["/studio", "/companion"] as const).map((item) => {
                 const active = route === item;
-                const label = item === "/studio" ? t("nav.studio") : t("nav.companion");
+                const label =
+                  item === "/studio" ? t("nav.studio") : t("nav.companion");
                 return (
                   <button
                     key={item}
@@ -225,43 +370,211 @@ export function App() {
 
       <main className="flex-1">
         {route === "/companion" ? (
-          <div className="mx-auto max-w-2xl px-5 py-12">
-            <section className="kiln-card rounded-2xl p-7 text-center sm:p-10">
-              <div
-                className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl"
-                style={{
-                  backgroundColor: "var(--kiln-accent-soft)",
-                  color: "var(--kiln-accent)",
-                }}
-              >
-                <SparkIcon className="h-6 w-6" />
+          <div className="mx-auto max-w-3xl space-y-6 px-5 py-9">
+            <section className="kiln-card rounded-2xl p-6 sm:p-8">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
+                    style={{
+                      backgroundColor: "var(--kiln-accent-soft)",
+                      color: "var(--kiln-accent)",
+                    }}
+                  >
+                    <SparkIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <span
+                      className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--kiln-accent-soft)",
+                        color: "var(--kiln-accent)",
+                      }}
+                    >
+                      {t("companion.badge")}
+                    </span>
+                    <h1 className="mt-1.5 text-2xl font-bold tracking-tight">
+                      {t("companion.title")}
+                    </h1>
+                    <p
+                      className="mt-1 text-sm"
+                      style={{ color: "var(--kiln-ink-muted)" }}
+                    >
+                      {t("companion.subtitle")}
+                    </p>
+                  </div>
+                </div>
+
+                {inDesktop && (
+                  <button
+                    type="button"
+                    disabled={refreshing}
+                    onClick={() => void refreshState(false)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                    style={{
+                      borderColor: "var(--kiln-border-strong)",
+                      backgroundColor: "var(--kiln-surface)",
+                    }}
+                  >
+                    <RefreshIcon
+                      className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+                    />
+                    <span>{t("common.refresh")}</span>
+                  </button>
+                )}
               </div>
-              <span
-                className="mt-4 inline-block rounded-full px-3 py-1 text-xs font-semibold"
-                style={{
-                  backgroundColor: "var(--kiln-amber-soft)",
-                  color: "var(--kiln-amber)",
-                }}
+
+              <p
+                className="mt-4 text-sm leading-relaxed"
+                style={{ color: "var(--kiln-ink-muted)" }}
               >
-                {t("companion.badge")}
-              </span>
-              <h1 className="mt-3 text-2xl font-bold tracking-tight">{t("companion.title")}</h1>
-              <p className="mt-1.5 text-sm font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("companion.subtitle")}
-              </p>
-              <p className="mx-auto mt-4 max-w-lg text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
                 {t("companion.description")}
               </p>
 
-              <ul className="mx-auto mt-6 max-w-md space-y-2.5 text-left text-sm">
+              <div className="mt-3 min-h-5">
+                {companionActionError && (
+                  <p
+                    role="alert"
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--kiln-danger)" }}
+                  >
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{companionActionError}</span>
+                  </p>
+                )}
+              </div>
+
+              {inDesktop && runningApps.length > 0 ? (
+                <div className="mt-2 space-y-2.5">
+                  <h2 className="text-sm font-semibold">
+                    {t("companion.selector.runningTitle")}
+                  </h2>
+                  <ul className="space-y-2.5">
+                    {runningApps.map((app) => {
+                      const busy = companionBusyAppId === app.id;
+                      return (
+                        <li
+                          key={app.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5"
+                          style={{
+                            borderColor: "var(--kiln-border)",
+                            backgroundColor: "var(--kiln-bg)",
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold">{app.name}</p>
+                            <p
+                              className="font-mono-tech mt-0.5 text-[11px]"
+                              style={{ color: "var(--kiln-ink-muted)" }}
+                            >
+                              {app.id} · {t(`apps.kind.${app.kind}`)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleOpenMagneticCompanion(app.id)}
+                            className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+                            style={{
+                              backgroundColor: "var(--kiln-accent)",
+                              color: "var(--kiln-accent-ink)",
+                            }}
+                          >
+                            <LaunchIcon className="h-3.5 w-3.5" />
+                            <span>
+                              {busy
+                                ? t("companion.selector.opening")
+                                : t("companion.selector.openMagnetic")}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : (
+                <div
+                  className="mt-2 rounded-xl border p-5 text-center"
+                  style={{
+                    borderColor: "var(--kiln-border)",
+                    backgroundColor: "var(--kiln-surface-muted)",
+                  }}
+                >
+                  <p className="text-sm font-semibold">
+                    {t("companion.selector.runningEmptyTitle")}
+                  </p>
+                  <p
+                    className="mx-auto mt-1 max-w-md text-xs leading-relaxed"
+                    style={{ color: "var(--kiln-ink-muted)" }}
+                  >
+                    {t("companion.selector.runningEmptyBody")}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate("/studio")}
+                    className="mt-4 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                    style={{
+                      backgroundColor: "var(--kiln-accent)",
+                      color: "var(--kiln-accent-ink)",
+                    }}
+                  >
+                    <span>{t("companion.selector.goToStudio")}</span>
+                  </button>
+                </div>
+              )}
+
+              {inDesktop && stoppedApps.length > 0 && (
+                <div
+                  className="mt-6 space-y-2.5 border-t pt-5"
+                  style={{ borderColor: "var(--kiln-border)" }}
+                >
+                  <h2 className="text-xs font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("companion.selector.stoppedTitle")}
+                  </h2>
+                  <ul className="grid gap-2 sm:grid-cols-2">
+                    {stoppedApps.map((app) => {
+                      const busy = companionBusyAppId === app.id;
+                      return (
+                        <li
+                          key={app.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+                          style={{
+                            borderColor: "var(--kiln-border)",
+                            backgroundColor: "var(--kiln-bg)",
+                          }}
+                        >
+                          <span className="truncate text-xs font-semibold">
+                            {app.name}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleLaunchAndCustomize(app.id)}
+                            className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60"
+                            style={{
+                              borderColor: "var(--kiln-border-strong)",
+                              backgroundColor: "var(--kiln-surface)",
+                            }}
+                          >
+                            <PlayIcon className="h-3 w-3" />
+                            <span>{t("companion.selector.launchAndCustomize")}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              <ul className="mt-6 grid gap-2 text-xs sm:grid-cols-3">
                 {(["docked", "vision", "rollback"] as const).map((key) => (
                   <li
                     key={key}
-                    className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5"
+                    className="flex items-start gap-2 rounded-xl px-3 py-2.5"
                     style={{ backgroundColor: "var(--kiln-surface-muted)" }}
                   >
                     <span
-                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
                       style={{ backgroundColor: "var(--kiln-accent)" }}
                       aria-hidden="true"
                     />
@@ -269,18 +582,6 @@ export function App() {
                   </li>
                 ))}
               </ul>
-
-              <button
-                type="button"
-                onClick={() => navigate("/studio")}
-                className="mt-7 inline-flex min-h-11 items-center rounded-xl px-5 py-2.5 text-sm font-semibold transition"
-                style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
-                }}
-              >
-                {t("companion.backToStudio")}
-              </button>
             </section>
           </div>
         ) : !inDesktop ? (
@@ -290,8 +591,13 @@ export function App() {
                 className="mx-auto h-8 w-8"
                 style={{ color: "var(--kiln-amber)" }}
               />
-              <h1 className="mt-3 text-lg font-semibold">{t("common.browserPreviewTitle")}</h1>
-              <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+              <h1 className="mt-3 text-lg font-semibold">
+                {t("common.browserPreviewTitle")}
+              </h1>
+              <p
+                className="mt-2 text-sm leading-relaxed"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
                 {t("common.browserPreviewBody")}
               </p>
             </section>
@@ -319,8 +625,13 @@ export function App() {
                   style={{ color: "var(--kiln-danger)" }}
                 />
                 <div className="min-w-0 flex-1">
-                  <h1 className="text-base font-semibold">{t("common.errorPrefix")}</h1>
-                  <p className="font-mono-tech mt-1 break-words text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <h1 className="text-base font-semibold">
+                    {t("common.errorPrefix")}
+                  </h1>
+                  <p
+                    className="font-mono-tech mt-1 break-words text-xs"
+                    style={{ color: "var(--kiln-ink-muted)" }}
+                  >
                     {loadError ?? "Unknown daemon error"}
                   </p>
                   <button

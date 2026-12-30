@@ -153,6 +153,14 @@
       "proxyToggle": "继承系统代理",
       "idlePolicy": "闲时自动退出"
     },
+    "border": {
+      "title": "沙盒微框",
+      "description": "在受管应用窗口边缘显示细微标识框，实时同步至所有已打开窗口。",
+      "visibleLabel": "显示沙盒微框",
+      "widthLabel": "微框宽度",
+      "width1px": "1px 细框",
+      "width2px": "2px 清晰"
+    },
     "secondsUnit": "秒"
   },
   "apps": {
@@ -183,6 +191,7 @@
       "focusWindow": "切换到窗口",
       "stop": "停止",
       "stopping": "停止中…",
+      "customize": "AI 伴生改造",
       "logs": "日志",
       "secrets": "密钥 / BYOK",
       "progress": "查看进度",
@@ -359,15 +368,151 @@
     "savedToast": "AI 设置已更新。"
   },
   "companion": {
-    "badge": "M2 预留入口",
+    "badge": "M2 伴生改造",
     "title": "伴生 AI 助手",
     "subtitle": "磁吸在每个独立应用窗口侧边的轻量化改造工坊。",
-    "description": "M2 阶段将在此挂载实时多模态对话、屏幕截图批注、Shadow Git 安全修改与一键回滚，并直接联动目标应用窗口的热更新状态。",
+    "description": "实时查看目标窗口截图、用红框或“指哪改哪”精准定位元素，并在 Shadow Git 安全快照与数据保护下完成可视化改造与一键回滚。",
     "features": {
       "docked": "边缘耳标与紧邻侧边磁吸窗口，不挤压应用排版",
-      "vision": "按需截取当前应用窗口画面，辅助定位界面调整",
+      "vision": "按需截取当前应用窗口画面并支持红框画板标注",
       "rollback": "每次 AI 修改前自动生成快照，保留用户数据与独立文件"
     },
-    "backToStudio": "返回工作台"
+    "backToStudio": "返回工作台",
+    "selector": {
+      "runningTitle": "正在运行的应用",
+      "runningEmptyTitle": "当前没有运行中的应用",
+      "runningEmptyBody": "先在工作台启动一个应用，再从此处或应用卡片打开磁吸伴生窗。",
+      "openMagnetic": "打开磁吸伴生窗",
+      "opening": "打开中…",
+      "stoppedTitle": "可快速启动的应用",
+      "launchAndCustomize": "启动并改造",
+      "goToStudio": "前往应用库"
+    },
+    "header": {
+      "pin": "磁吸跟随",
+      "unpin": "取消磁吸",
+      "pinned": "已磁吸",
+      "unpinned": "自由浮动",
+      "dragHint": "取消磁吸后可拖动此顶栏",
+      "close": "关闭伴生窗"
+    },
+    "serveMode": {
+      "static_dist": "静态托管",
+      "dev_server": "开发热更新",
+      "native_gui": "原生窗口"
+    },
+    "status": {
+      "idle": "就绪",
+      "running": "改造中…",
+      "awaiting_approval": "待确认",
+      "rebuilding": "重建中…",
+      "error": "出现错误"
+    },
+    "tabs": {
+      "ariaLabel": "伴生助手视图",
+      "chat": "对话改造",
+      "timeline": "版本回滚"
+    },
+    "context": {
+      "screenshotAlt": "当前应用窗口截图",
+      "noScreenshot": "尚未截取窗口画面",
+      "capture": "截屏",
+      "capturing": "截屏中…",
+      "annotate": "红框标注",
+      "annotatedBadge": "已标注",
+      "clearAnnotation": "清除标注",
+      "pickElement": "指哪改哪",
+      "pickingActive": "点击应用元素…",
+      "pickUnsupported": "原生桌面窗口暂不支持元素拾取，可使用截屏与红框标注",
+      "pickedLabel": "已选中元素",
+      "clearPicked": "移除选中元素",
+      "sourceLabel": {
+        "webview2": "WebView2",
+        "windows_graphics_capture": "WGC 截图",
+        "print_window_fallback": "兼容截图"
+      },
+      "errorsButton": "异常日志",
+      "errorsEmpty": "暂未捕获到浏览器或网络异常。",
+      "clearErrors": "清空",
+      "includeLogs": "发送时附带异常日志",
+      "errorKinds": {
+        "console_error": "Console",
+        "runtime_error": "Runtime",
+        "unhandled_rejection": "Promise",
+        "network_error": "Network"
+      }
+    },
+    "chat": {
+      "emptyTitle": "想把当前应用改成什么样？",
+      "emptyBody": "直接用自然语言描述需求，或先截屏画红框、开启“指哪改哪”选中页面元素再发送。",
+      "roleUser": "你",
+      "roleAssistant": "Kiln AI",
+      "roleSystem": "系统",
+      "attachedScreenshot": "已附带截图",
+      "toolsToggle": "执行步骤（{{count}}）",
+      "uncommittedBadge": "有未编译改动",
+      "rebuildBannerTitle": "当前处于开发热更新模式",
+      "rebuildBannerBody": "修改完成后可重新编译为轻量级静态版，降低常驻内存占用。",
+      "rebuildAction": "保存并重新编译静态版",
+      "rebuilding": "编译中…",
+      "rebuildSuccess": "已切换回静态托管模式。",
+      "rebuildWarningTitle": "静态编译未通过，已保留开发热更新模式",
+      "fixBuildCta": "让 AI 修复构建错误",
+      "fixBuildPrompt": "静态生产构建失败，请根据以下错误信息修复代码并验证构建通过：\n{{error}}",
+      "placeholder": "描述你想修改的界面、文案或交互（Enter 发送，Shift+Enter 换行）",
+      "send": "发送",
+      "sending": "发送中…",
+      "cancel": "停止生成",
+      "cancelling": "停止中…",
+      "composerLabel": "输入改造指令",
+      "sessionLoadFailed": "无法读取伴生会话状态"
+    },
+    "missingAppTitle": "缺少有效的应用 ID",
+    "missingAppBody": "请从工作台选择正在运行的应用以打开磁吸伴生窗。"
+  },
+  "annotator": {
+    "title": "截图红框标注",
+    "subtitle": "在画面上框选或涂画要修改的位置，确认后将高清合成图附加到本次对话。",
+    "toolGroupLabel": "标注工具",
+    "toolBox": "红框",
+    "toolBrush": "画笔",
+    "undo": "撤销",
+    "clear": "清空",
+    "strokeCount": "已画 {{count}} 处",
+    "shortcutsHint": "快捷键：R 红框 · B 画笔 · Ctrl+Z 撤销",
+    "loading": "正在加载截图…",
+    "loadError": "无法解码窗口截图。",
+    "exportError": "生成标注图片失败，请重试。",
+    "apply": "应用标注",
+    "applying": "合成中…"
+  },
+  "timeline": {
+    "title": "安全快照时间轴",
+    "subtitle": "每次 AI 修改前均会自动保存 Shadow Git 代码快照，回滚前也会额外创建保护快照。",
+    "refresh": "刷新快照",
+    "loading": "正在读取快照历史…",
+    "emptyTitle": "暂无历史快照",
+    "emptyBody": "完成第一次 AI 改造后，这里会记录每个可安全回滚的版本节点。",
+    "dataBackupBadge": "含数据备份",
+    "rollback": "回滚到此版本",
+    "dialog": {
+      "title": "确认回滚代码快照",
+      "body": "即将把应用代码回滚至 {{rev}}（{{summary}}）。回滚前会自动创建一条安全快照，方便随时撤销本次回滚。",
+      "restoreDataLabel": "同时恢复改造前的应用数据",
+      "restoreDataHint": "默认不勾选，以保留你在此期间新产生的本地数据与用户文件。",
+      "restoreDataDisabled": "该快照没有可用的数据备份，仅支持回滚代码。",
+      "confirm": "确认回滚",
+      "rollingBack": "回滚中…",
+      "cancel": "取消"
+    },
+    "result": {
+      "title": "已完成回滚：{{rev}}",
+      "safetySnapshot": "已保存安全快照：{{rev}}",
+      "depsSynced": "已自动重新同步依赖。",
+      "depsNotSynced": "依赖未发生变化，已跳过重装。",
+      "relaunched": "应用窗口已自动重启。",
+      "dataRestored": "已同时恢复改造前的应用数据。",
+      "dataKept": "已保留当前应用数据。"
+    }
   }
 }

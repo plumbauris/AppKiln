@@ -153,6 +153,14 @@
       "proxyToggle": "Inherit system proxy",
       "idlePolicy": "Idle auto-exit"
     },
+    "border": {
+      "title": "Sandbox micro-border",
+      "description": "Show a subtle frame around managed app windows. Changes broadcast live to open runners.",
+      "visibleLabel": "Show sandbox micro-border",
+      "widthLabel": "Border width",
+      "width1px": "1px subtle",
+      "width2px": "2px crisp"
+    },
     "secondsUnit": "s"
   },
   "apps": {
@@ -183,6 +191,7 @@
       "focusWindow": "Focus Window",
       "stop": "Stop",
       "stopping": "Stopping…",
+      "customize": "Customize",
       "logs": "Logs",
       "secrets": "Secrets / BYOK",
       "progress": "View Progress",
@@ -359,15 +368,151 @@
     "savedToast": "AI settings saved."
   },
   "companion": {
-    "badge": "Reserved for M2",
+    "badge": "M2 Live Editing",
     "title": "Companion AI",
     "subtitle": "A lightweight, dockable workbench beside every hosted app window.",
-    "description": "In M2 this surface hosts multimodal app customization, window screenshot context, safe Shadow Git edits, and one-click rollback wired directly to the live runner window.",
+    "description": "Capture live screenshots, annotate with red boxes or pick elements directly, and apply safe edits backed by Shadow Git snapshots and data protection.",
     "features": {
       "docked": "Edge ear-tab and docked companion window that never squeezes app layouts",
-      "vision": "On-demand app window capture to guide UI and layout tweaks",
+      "vision": "On-demand app window capture with HiDPI red-box canvas annotation",
       "rollback": "Automatic pre-edit snapshots that preserve user data and untracked files"
     },
-    "backToStudio": "Back to Studio"
+    "backToStudio": "Back to Studio",
+    "selector": {
+      "runningTitle": "Running apps",
+      "runningEmptyTitle": "No apps are currently running",
+      "runningEmptyBody": "Launch an app from Studio first, then open its magnetic Companion window here or from its app card.",
+      "openMagnetic": "Open Magnetic Companion",
+      "opening": "Opening…",
+      "stoppedTitle": "Ready to launch",
+      "launchAndCustomize": "Launch & Customize",
+      "goToStudio": "Open App Library"
+    },
+    "header": {
+      "pin": "Pin to app",
+      "unpin": "Unpin window",
+      "pinned": "Pinned",
+      "unpinned": "Floating",
+      "dragHint": "Unpin to drag this header freely",
+      "close": "Close Companion"
+    },
+    "serveMode": {
+      "static_dist": "Static Dist",
+      "dev_server": "Dev HMR",
+      "native_gui": "Native GUI"
+    },
+    "status": {
+      "idle": "Ready",
+      "running": "Editing…",
+      "awaiting_approval": "Approval",
+      "rebuilding": "Rebuilding…",
+      "error": "Error"
+    },
+    "tabs": {
+      "ariaLabel": "Companion views",
+      "chat": "Chat",
+      "timeline": "Timeline"
+    },
+    "context": {
+      "screenshotAlt": "Current app window screenshot",
+      "noScreenshot": "No screenshot captured yet",
+      "capture": "Capture",
+      "capturing": "Capturing…",
+      "annotate": "Annotate",
+      "annotatedBadge": "Annotated",
+      "clearAnnotation": "Clear marks",
+      "pickElement": "Pick Element",
+      "pickingActive": "Click an element…",
+      "pickUnsupported": "Element picking is unavailable for native desktop windows; use screenshot annotation instead",
+      "pickedLabel": "Picked element",
+      "clearPicked": "Remove picked element",
+      "sourceLabel": {
+        "webview2": "WebView2",
+        "windows_graphics_capture": "WGC",
+        "print_window_fallback": "Fallback"
+      },
+      "errorsButton": "Errors",
+      "errorsEmpty": "No browser or network errors captured yet.",
+      "clearErrors": "Clear",
+      "includeLogs": "Include errors with prompt",
+      "errorKinds": {
+        "console_error": "Console",
+        "runtime_error": "Runtime",
+        "unhandled_rejection": "Promise",
+        "network_error": "Network"
+      }
+    },
+    "chat": {
+      "emptyTitle": "What would you like to change?",
+      "emptyBody": "Describe your tweak in plain language, or capture a screenshot, draw a red box, or pick an element first.",
+      "roleUser": "You",
+      "roleAssistant": "Kiln AI",
+      "roleSystem": "System",
+      "attachedScreenshot": "Screenshot attached",
+      "toolsToggle": "Tool activity ({{count}})",
+      "uncommittedBadge": "Unbuilt edits",
+      "rebuildBannerTitle": "Running in Dev HMR mode",
+      "rebuildBannerBody": "When you finish editing, rebuild to static hosting to lower idle memory usage.",
+      "rebuildAction": "Rebuild Static",
+      "rebuilding": "Rebuilding…",
+      "rebuildSuccess": "Switched back to static hosting.",
+      "rebuildWarningTitle": "Static build failed; staying in Dev HMR mode",
+      "fixBuildCta": "Ask AI to Fix Build",
+      "fixBuildPrompt": "The static production build failed. Please fix the issue using the error details below and verify the build succeeds:\n{{error}}",
+      "placeholder": "Describe a UI, copy, or behavior change (Enter to send, Shift+Enter for newline)",
+      "send": "Send",
+      "sending": "Sending…",
+      "cancel": "Stop",
+      "cancelling": "Stopping…",
+      "composerLabel": "Customization prompt",
+      "sessionLoadFailed": "Failed to load Companion session"
+    },
+    "missingAppTitle": "Missing valid app ID",
+    "missingAppBody": "Select a running app from Studio to open its magnetic Companion window."
+  },
+  "annotator": {
+    "title": "Annotate Screenshot",
+    "subtitle": "Draw red boxes or brush strokes to highlight what should change. Applying attaches a crisp composite PNG to your next prompt.",
+    "toolGroupLabel": "Annotation tool",
+    "toolBox": "Red Box",
+    "toolBrush": "Brush",
+    "undo": "Undo",
+    "clear": "Clear",
+    "strokeCount": "{{count}} mark(s)",
+    "shortcutsHint": "Shortcuts: R Box · B Brush · Ctrl+Z Undo",
+    "loading": "Loading screenshot…",
+    "loadError": "Could not decode window screenshot.",
+    "exportError": "Failed to export annotated PNG. Please try again.",
+    "apply": "Apply Marks",
+    "applying": "Applying…"
+  },
+  "timeline": {
+    "title": "Safety Snapshot Timeline",
+    "subtitle": "A Shadow Git snapshot is taken before every AI edit, and a safety snapshot is saved before rolling back.",
+    "refresh": "Refresh",
+    "loading": "Loading snapshots…",
+    "emptyTitle": "No snapshots yet",
+    "emptyBody": "After your first AI edit, safe rollback points will appear here.",
+    "dataBackupBadge": "Data backup",
+    "rollback": "Roll back",
+    "dialog": {
+      "title": "Confirm Snapshot Rollback",
+      "body": "Roll back app source code to {{rev}} ({{summary}}). A safety snapshot will be created automatically before reverting.",
+      "restoreDataLabel": "Also restore app data from before this change",
+      "restoreDataHint": "Unchecked by default so newer local data and user files are preserved.",
+      "restoreDataDisabled": "No data backup exists for this snapshot; only source code can be restored.",
+      "confirm": "Confirm Rollback",
+      "rollingBack": "Rolling back…",
+      "cancel": "Cancel"
+    },
+    "result": {
+      "title": "Rolled back to {{rev}}",
+      "safetySnapshot": "Safety snapshot saved: {{rev}}",
+      "depsSynced": "Dependencies were automatically re-synced.",
+      "depsNotSynced": "Dependencies were unchanged; reinstall skipped.",
+      "relaunched": "The app window was relaunched.",
+      "dataRestored": "App data from before this change was also restored.",
+      "dataKept": "Current app data was preserved."
+    }
   }
 }

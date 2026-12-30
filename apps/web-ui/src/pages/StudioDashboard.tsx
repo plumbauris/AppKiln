@@ -18,6 +18,7 @@ import {
   RefreshIcon,
   SettingsIcon,
   ShieldKeyIcon,
+  SparkIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
@@ -36,6 +37,7 @@ import {
   launchApp,
   launchM0DemoWindow,
   listApps,
+  openCompanionWindow,
   saveSettings,
   stopApp,
 } from "../lib/kilnApi";
@@ -333,6 +335,18 @@ export function StudioDashboard({
     }
   }
 
+  async function handleOpenCompanion(app: AppRecord) {
+    setActionError(null);
+    setBusyAppId(app.id);
+    try {
+      await openCompanionWindow(app.id);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setBusyAppId(null);
+    }
+  }
+
   async function handleDeleteApp(app: AppRecord) {
     setActionError(null);
     setBusyAppId(app.id);
@@ -409,6 +423,32 @@ export function StudioDashboard({
     setSavingPrefs(true);
     try {
       const next = await saveSettings({ inheritSystemProxy: checked });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleBorderVisibleToggle(checked: boolean) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ borderVisible: checked });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleBorderWidthChange(widthPx: 1 | 2) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ borderWidthPx: widthPx });
       onSettingsChange(next);
     } catch (err) {
       setActionError(extractErrorMessage(err));
@@ -775,6 +815,23 @@ export function StudioDashboard({
                                 ? t("apps.actions.openWindow")
                                 : t("apps.actions.focusWindow")}
                             </span>
+                          </button>
+                        )}
+
+                        {isRunning && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleOpenCompanion(app)}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                            style={{
+                              borderColor: "var(--kiln-accent)",
+                              backgroundColor: "var(--kiln-accent-soft)",
+                              color: "var(--kiln-accent)",
+                            }}
+                          >
+                            <SparkIcon className="h-3.5 w-3.5" />
+                            <span>{t("apps.actions.customize")}</span>
                           </button>
                         )}
 
@@ -1247,6 +1304,65 @@ export function StudioDashboard({
                 />
                 <span>{t("dashboard.prefs.proxyToggle")}</span>
               </label>
+            </div>
+          </section>
+
+          {/* Live Sandbox Micro-Border Settings */}
+          <section
+            className="flex flex-wrap items-center justify-between gap-4 border-t pt-4"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold">{t("dashboard.border.title")}</h3>
+              <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                {t("dashboard.border.description")}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={settings.borderVisible}
+                  disabled={savingPrefs}
+                  onChange={(e) => void handleBorderVisibleToggle(e.target.checked)}
+                  className="kiln-switch"
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+                <span>{t("dashboard.border.visibleLabel")}</span>
+              </label>
+
+              <fieldset className="flex items-center gap-1.5 border-0 p-0">
+                <legend className="visually-hidden">{t("dashboard.border.widthLabel")}</legend>
+                {([1, 2] as const).map((widthPx) => {
+                  const active = settings.borderWidthPx === widthPx;
+                  return (
+                    <button
+                      key={widthPx}
+                      type="button"
+                      disabled={savingPrefs}
+                      aria-pressed={active}
+                      onClick={() => void handleBorderWidthChange(widthPx)}
+                      className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: "var(--kiln-accent)",
+                              borderColor: "var(--kiln-accent)",
+                              color: "var(--kiln-accent-ink)",
+                            }
+                          : {
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              borderColor: "var(--kiln-border)",
+                              color: "var(--kiln-ink)",
+                            }
+                      }
+                    >
+                      {t(`dashboard.border.width${widthPx}px`)}
+                    </button>
+                  );
+                })}
+              </fieldset>
             </div>
           </section>
         </div>

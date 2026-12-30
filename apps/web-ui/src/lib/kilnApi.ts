@@ -530,6 +530,7 @@ export interface LaunchAppResult {
   origin?: string;
   runner_pid?: number;
   root_pid: number;
+  serve_mode?: ServeMode;
 }
 
 export interface AppSecretStatus {
@@ -689,4 +690,368 @@ export async function ensureRuntime(
 
 export async function listSecretKeys(): Promise<string[]> {
   return invoke<string[]>("list_secret_keys");
+}
+
+// --- M2 Types, Pure Helpers & Tauri RPC Bridges ---
+
+export type DockSide = "right" | "left" | "float_right";
+export type ServeMode = "static_dist" | "dev_server" | "native_gui";
+
+export interface CompanionWindowState {
+  open: boolean;
+  app_id: string | null;
+  pinned: boolean;
+  dock_side: DockSide | null;
+}
+
+export type ScreenshotSource =
+  | "webview2"
+  | "windows_graphics_capture"
+  | "print_window_fallback";
+
+export interface ScreenshotCaptureResult {
+  png_base64: string;
+  width: number;
+  height: number;
+  source: ScreenshotSource;
+}
+
+export interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PickedElementInfo {
+  selector: string;
+  tag_name: string;
+  text: string;
+  rect: ElementRect;
+  computed_style: Record<string, string>;
+  framework_hint: string | null;
+  page_url: string | null;
+}
+
+export type BrowserErrorKind =
+  | "console_error"
+  | "runtime_error"
+  | "unhandled_rejection"
+  | "network_error";
+
+export interface BrowserErrorEntry {
+  kind: BrowserErrorKind;
+  message: string;
+  source: string | null;
+  status: number | null;
+  timestamp_ms: number;
+}
+
+// camelCase per kiln-snapshot #[serde(rename_all = "camelCase")]
+export interface SnapshotInfo {
+  rev: string;
+  shortRev: string;
+  summary: string;
+  timestamp: string;
+  tags: string[];
+  hasDataBackup: boolean;
+}
+
+export interface DataBackupResult {
+  created: boolean;
+  rev: string;
+  backupDir: string;
+  totalBytes: number;
+  fileCount: number;
+  skippedReason: string | null;
+}
+
+export interface RollbackReport {
+  targetRev: string;
+  safetyRev: string | null;
+  removedPaths: string[];
+  restoredData: boolean;
+  restoredBackupDir: string | null;
+}
+
+export type RebuildOutcome =
+  | { status: "switched_to_static"; dist_dir: string }
+  | { status: "fallback_to_dev"; error: string }
+  | { status: "not_applicable" };
+
+export interface RollbackAppResult {
+  report: RollbackReport;
+  deps_synced: boolean;
+  relaunched: boolean;
+  rebuild_warning: string | null;
+}
+
+export type CompanionStatus =
+  | "idle"
+  | "running"
+  | "awaiting_approval"
+  | "rebuilding"
+  | "error";
+
+export interface CompanionChatMessage {
+  id: string;
+  role: string;
+  text: string;
+  picked_element?: PickedElementInfo | null;
+  has_screenshot: boolean;
+  timestamp_ms: number;
+}
+
+export interface ToolActivityEntry {
+  tool_name: string;
+  summary: string;
+  is_error: boolean;
+  timestamp_ms: number;
+}
+
+export interface CompanionSessionSnapshot {
+  app_id: string;
+  app_name: string;
+  kind: AppKind;
+  serve_mode: ServeMode;
+  status: CompanionStatus;
+  messages: CompanionChatMessage[];
+  streaming_text: string;
+  tool_activities: ToolActivityEntry[];
+  pending_approval: ApprovalRequest | null;
+  picked_element: PickedElementInfo | null;
+  browser_errors: BrowserErrorEntry[];
+  last_backup: DataBackupResult | null;
+  last_snapshot: SnapshotInfo | null;
+  rebuild_warning: string | null;
+  error: string | null;
+  has_uncommitted_edits: boolean;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface RectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CompanionRouteParams {
+  appId: string | null;
+  standalone: boolean;
+}
+
+const MIN_ANNOTATION_BOX_PX = 4;
+const SAFE_APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const PNG_DATA_URL_PREFIX_RE = /^data:image\/png;base64,/i;
+
+export function parseCompanionParams(search: string): CompanionRouteParams {
+  const normalized = search.startsWith("?") ? search.slice(1) : search;
+  const params = new URLSearchParams(normalized);
+  const rawAppId = params.get("appId")?.trim() ?? "";
+  const appId =
+    rawAppId.length > 0 && SAFE_APP_ID_RE.test(rawAppId) ? rawAppId : null;
+  const standaloneRaw = params.get("standalone")?.trim().toLowerCase() ?? "";
+  const standalone = standaloneRaw === "1" || standaloneRaw === "true";
+  return { appId, standalone };
+}
+
+export function normalizeAnnotationBox(
+  start: Point,
+  end: Point,
+  bounds?: { width: number; height: number },
+): RectBox | null {
+  if (
+    !Number.isFinite(start.x) ||
+    !Number.isFinite(start.y) ||
+    !Number.isFinite(end.x) ||
+    !Number.isFinite(end.y)
+  ) {
+    return null;
+  }
+  let sx = start.x;
+  let sy = start.y;
+  let ex = end.x;
+  let ey = end.y;
+  if (bounds) {
+    if (
+      !Number.isFinite(bounds.width) ||
+      !Number.isFinite(bounds.height) ||
+      bounds.width <= 0 ||
+      bounds.height <= 0
+    ) {
+      return null;
+    }
+    sx = Math.min(Math.max(sx, 0), bounds.width);
+    ex = Math.min(Math.max(ex, 0), bounds.width);
+    sy = Math.min(Math.max(sy, 0), bounds.height);
+    ey = Math.min(Math.max(ey, 0), bounds.height);
+  }
+  const x = Math.min(sx, ex);
+  const y = Math.min(sy, ey);
+  const width = Math.abs(ex - sx);
+  const height = Math.abs(ey - sy);
+  if (width < MIN_ANNOTATION_BOX_PX || height < MIN_ANNOTATION_BOX_PX) {
+    return null;
+  }
+  return { x, y, width, height };
+}
+
+export function stripDataUrlPrefix(dataUrl: string): string {
+  const trimmed = dataUrl.trim();
+  return trimmed.replace(PNG_DATA_URL_PREFIX_RE, "");
+}
+
+/**
+ * Formats a picked element into a safe plain-text summary suitable for JSX text nodes.
+ * Preserves HTML/script characters verbatim without interpreting or silently stripping them.
+ */
+export function formatPickedElementSummary(
+  el: PickedElementInfo,
+  maxTextLen = 40,
+): string {
+  const tag = el.tag_name.replace(/\s+/g, " ").trim();
+  const selector = el.selector.replace(/\s+/g, " ").trim();
+  const label =
+    selector.length === 0
+      ? tag
+      : tag.length === 0 ||
+          selector.toLowerCase().startsWith(tag.toLowerCase())
+        ? selector
+        : `${tag} ${selector}`;
+  const rawText = el.text.replace(/\s+/g, " ").trim();
+  if (!rawText) {
+    return label;
+  }
+  const truncated =
+    rawText.length > maxTextLen
+      ? maxTextLen <= 1
+        ? "…"
+        : `${rawText.slice(0, maxTextLen - 1)}…`
+      : rawText;
+  return `${label} · "${truncated}"`;
+}
+
+export interface SendCompanionMessagePayload {
+  appId: string;
+  prompt: string;
+  screenshotPngBase64?: string | null;
+  pickedElement?: PickedElementInfo | null;
+  includeLogs?: boolean;
+}
+
+export async function openCompanionWindow(
+  appId: string,
+): Promise<CompanionWindowState> {
+  return invoke<CompanionWindowState>("open_companion_window", { appId });
+}
+
+export async function closeCompanionWindow(): Promise<{
+  ok: boolean;
+  rebuild?: RebuildOutcome;
+}> {
+  return invoke<{ ok: boolean; rebuild?: RebuildOutcome }>(
+    "close_companion_window",
+  );
+}
+
+export async function setCompanionPinned(
+  pinned: boolean,
+): Promise<CompanionWindowState> {
+  return invoke<CompanionWindowState>("set_companion_pinned", { pinned });
+}
+
+export async function getCompanionWindowState(): Promise<CompanionWindowState> {
+  return invoke<CompanionWindowState>("get_companion_window_state");
+}
+
+export async function captureAppScreenshot(
+  appId: string,
+): Promise<ScreenshotCaptureResult> {
+  return invoke<ScreenshotCaptureResult>("capture_app_screenshot", { appId });
+}
+
+export async function setElementPickMode(
+  appId: string,
+  enabled: boolean,
+): Promise<{ ok: boolean; supported: boolean }> {
+  return invoke<{ ok: boolean; supported: boolean }>("set_element_pick_mode", {
+    appId,
+    enabled,
+  });
+}
+
+export async function getAppBrowserErrors(
+  appId: string,
+  clear = false,
+): Promise<BrowserErrorEntry[]> {
+  const res = await invoke<{ errors: BrowserErrorEntry[] }>(
+    "get_app_browser_errors",
+    { appId, clear },
+  );
+  return Array.isArray(res?.errors) ? res.errors : [];
+}
+
+export async function getCompanionSession(
+  appId: string,
+): Promise<CompanionSessionSnapshot> {
+  return invoke<CompanionSessionSnapshot>("get_companion_session", { appId });
+}
+
+export async function sendCompanionMessage(
+  payload: SendCompanionMessagePayload,
+): Promise<{ turn_id: string }> {
+  return invoke<{ turn_id: string }>("send_companion_message", {
+    appId: payload.appId,
+    prompt: payload.prompt,
+    screenshotPngBase64: payload.screenshotPngBase64 ?? null,
+    pickedElement: payload.pickedElement ?? null,
+    includeLogs: payload.includeLogs ?? true,
+  });
+}
+
+export async function respondCompanionApproval(
+  appId: string,
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<{ ok: boolean }> {
+  return invoke<{ ok: boolean }>("respond_companion_approval", {
+    appId,
+    approvalId,
+    decision,
+  });
+}
+
+export async function cancelCompanionTurn(
+  appId: string,
+): Promise<{ ok: boolean }> {
+  return invoke<{ ok: boolean }>("cancel_companion_turn", { appId });
+}
+
+export async function triggerAppRebuild(appId: string): Promise<RebuildOutcome> {
+  return invoke<RebuildOutcome>("trigger_app_rebuild", { appId });
+}
+
+export async function listAppSnapshots(appId: string): Promise<SnapshotInfo[]> {
+  const res = await invoke<{ snapshots: SnapshotInfo[] }>(
+    "list_app_snapshots",
+    { appId },
+  );
+  return Array.isArray(res?.snapshots) ? res.snapshots : [];
+}
+
+export async function rollbackAppSnapshot(
+  appId: string,
+  targetRev: string,
+  restoreData: boolean,
+): Promise<RollbackAppResult> {
+  return invoke<RollbackAppResult>("rollback_app_snapshot", {
+    appId,
+    targetRev,
+    restoreData,
+  });
 }

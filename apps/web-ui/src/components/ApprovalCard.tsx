@@ -5,12 +5,18 @@ import { extractErrorMessage, respondApproval } from "../lib/kilnApi";
 import type { ApprovalDecision, ApprovalRequest } from "../lib/kilnApi";
 
 interface ApprovalCardProps {
-  jobId: string;
+  jobId?: string;
   request: ApprovalRequest;
+  onSubmitDecision?: (decision: ApprovalDecision) => Promise<void>;
   onResolved: (decision: ApprovalDecision) => void;
 }
 
-export function ApprovalCard({ jobId, request, onResolved }: ApprovalCardProps) {
+export function ApprovalCard({
+  jobId,
+  request,
+  onSubmitDecision,
+  onResolved,
+}: ApprovalCardProps) {
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
   const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
@@ -24,7 +30,13 @@ export function ApprovalCard({ jobId, request, onResolved }: ApprovalCardProps) 
     setError(null);
     setSubmitting(decision);
     try {
-      await respondApproval(jobId, request.id, decision);
+      if (onSubmitDecision) {
+        await onSubmitDecision(decision);
+      } else if (jobId) {
+        await respondApproval(jobId, request.id, decision);
+      } else {
+        throw new Error("Missing approval handler (jobId or onSubmitDecision).");
+      }
       onResolved(decision);
     } catch (err) {
       setError(extractErrorMessage(err));

@@ -1,0 +1,1352 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useTranslation } from "react-i18next";
+import { ApprovalCard } from "../components/ApprovalCard";
+import {
+  AlertIcon,
+  CameraIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CrosshairIcon,
+  HammerIcon,
+  HistoryIcon,
+  MessageIcon,
+  PinIcon,
+  RefreshIcon,
+  SendIcon,
+  SparkIcon,
+  SquareIcon,
+  StopIcon,
+} from "../components/Icons";
+import { ScreenshotAnnotator } from "../components/ScreenshotAnnotator";
+import { SnapshotTimeline } from "../components/SnapshotTimeline";
+import {
+  cancelCompanionTurn,
+  captureAppScreenshot,
+  closeCompanionWindow,
+  extractErrorMessage,
+  formatPickedElementSummary,
+  getAppBrowserErrors,
+  getCompanionSession,
+  getCompanionWindowState,
+  listAppSnapshots,
+  respondCompanionApproval,
+  sendCompanionMessage,
+  setCompanionPinned,
+  setElementPickMode,
+  stripDataUrlPrefix,
+  triggerAppRebuild,
+} from "../lib/kilnApi";
+import type {
+  BrowserErrorEntry,
+  CompanionSessionSnapshot,
+  PickedElementInfo,
+  ScreenshotCaptureResult,
+} from "../lib/kilnApi";
+
+type CompanionTab = "chat" | "timeline";
+
+interface CompanionPanelProps {
+  appId: string;
+  standalone?: boolean;
+}
+
+const INTERACTIVE_TARGET_SELECTOR =
+  "button, a, input, textarea, select, [role='button']";
+
+function pickedElementKey(el: PickedElementInfo): string {
+  return `${el.selector}|${el.tag_name}|${el.text}|${el.rect.x},${el.rect.y}`;
+}
+
+export function CompanionPanel({
+  appId,
+  standalone = false,
+}: CompanionPanelProps) {
+  const { t } = useTranslation();
+
+  const [session, setSession] = useState<CompanionSessionSnapshot | null>(null);
+  const [pinned, setPinned] = useState(true);
+  const [tab, setTab] = useState<CompanionTab>("chat");
+  const [snapshotCount, setSnapshotCount] = useState(0);
+  const [timelineRefreshToken, setTimelineRefreshToken] = useState(0);
+
+  // Screenshot & annotation state
+  const [baseCapture, setBaseCapture] = useState<ScreenshotCaptureResult | null>(null);
+  const [annotatedBase64, setAnnotatedBase64] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [annotatorOpen, setAnnotatorOpen] = useState(false);
+
+  // Element pick & error logs state
+  const [pickMode, setPickMode] = useState(false);
+  const [pickSupported, setPickSupported] = useState(true);
+  const [pickedElement, setPickedElement] = useState<PickedElementInfo | null>(null);
+  const [browserErrors, setBrowserErrors] = useState<BrowserErrorEntry[]>([]);
+  const [errorsExpanded, setErrorsExpanded] = useState(false);
+  const [includeLogs, setIncludeLogs] = useState(true);
+
+  // Composer & actions state
+  const [prompt, setPrompt] = useState("");
+  const [sending, setSending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const dismissedElementKeyRef = useRef<string | null>(null);
+  const lastSeenElementKeyRef = useRef<string | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const chatTabRef = useRef<HTMLButtonElement | null>(null);
+  const timelineTabRef = useRef<HTMLButtonElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const prevStatusRef = useRef<string | null>(null);
+
+  const chatTabId = useId();
+  const timelineTabId = useId();
+  const chatPanelId = useId();
+  const timelinePanelId = useId();
+  const composerId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Reset per-app state if appId changes in standalone window reuse.
+  useEffect(() => {
+    setSession(null);
+    setBaseCapture(null);
+    setAnnotatedBase64(null);
+    setPickMode(false);
+    setPickSupported(true);
+    setPickedElement(null);
+    setBrowserErrors([]);
+    setErrorsExpanded(false);
+    setPrompt("");
+    setActionError(null);
+    setStatusNotice(null);
+    setSnapshotCount(0);
+    setTimelineRefreshToken(0);
+    dismissedElementKeyRef.current = null;
+    lastSeenElementKeyRef.current = null;
+    prevStatusRef.current = null;
+  }, [appId]);
+
+  const syncSession = useCallback(async (): Promise<CompanionSessionSnapshot | null> => {
+    try {
+      const snap = await getCompanionSession(appId);
+      if (!mountedRef.current) return null;
+      setSession(snap);
+      if (snap.kind === "native_gui") {
+        setPickSupported(false);
+      }
+
+      if (snap.picked_element) {
+        const key = pickedElementKey(snap.picked_element);
+        if (key !== lastSeenElementKeyRef.current) {
+          lastSeenElementKeyRef.current = key;
+          if (key !== dismissedElementKeyRef.current) {
+            setPickedElement(snap.picked_element);
+            setPickMode(false);
+          }
+        }
+      }
+
+      if (Array.isArray(snap.browser_errors)) {
+        setBrowserErrors(snap.browser_errors);
+      }
+
+      // Refresh snapshot count when a turn transitions back to idle.
+      if (
+        prevStatusRef.current &&
+        prevStatusRef.current !== "idle" &&
+        snap.status === "idle"
+      ) {
+        setTimelineRefreshToken((n) => n + 1);
+      }
+      prevStatusRef.current = snap.status;
+
+      return snap;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      setActionError((prev) => prev ?? `${t("companion.chat.sessionLoadFailed")}: ${extractErrorMessage(err)}`);
+      return null;
+    }
+  }, [appId, t]);
+
+  // Initial window pin state + snapshot count.
+  useEffect(() => {
+    if (standalone) {
+      void getCompanionWindowState()
+        .then((winState) => {
+          if (mountedRef.current) {
+            setPinned(winState.pinned);
+          }
+        })
+        .catch(() => {});
+    }
+    void listAppSnapshots(appId)
+      .then((list) => {
+        if (mountedRef.current) {
+          setSnapshotCount(list.length);
+        }
+      })
+      .catch(() => {});
+  }, [appId, standalone]);
+
+  // Adaptive polling for live streaming chat, approvals, picked elements, and browser errors.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const tick = async () => {
+      const snap = await syncSession();
+      if (cancelled) return;
+      if (snap && snap.kind !== "native_gui") {
+        void getAppBrowserErrors(appId, false)
+          .then((errs) => {
+            if (!cancelled && mountedRef.current) {
+              setBrowserErrors(errs);
+            }
+          })
+          .catch(() => {});
+      }
+      const busyStatus =
+        snap?.status === "running" ||
+        snap?.status === "awaiting_approval" ||
+        snap?.status === "rebuilding";
+      timer = window.setTimeout(() => {
+        void tick();
+      }, busyStatus ? 900 : 2500);
+    };
+
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [appId, syncSession]);
+
+  // Auto-scroll chat log when stick-to-bottom is active.
+  useEffect(() => {
+    if (tab !== "chat") return;
+    const el = chatScrollRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [tab, session?.messages.length, session?.streaming_text, session?.pending_approval]);
+
+  function handleHeaderPointerDown(event: ReactPointerEvent<HTMLElement>) {
+    if (!standalone || pinned || event.button !== 0) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(INTERACTIVE_TARGET_SELECTOR)) {
+      return;
+    }
+    void getCurrentWindow().startDragging().catch(() => {});
+  }
+
+  async function handleTogglePin() {
+    if (!standalone) return;
+    const nextPinned = !pinned;
+    setActionError(null);
+    try {
+      const updated = await setCompanionPinned(nextPinned);
+      setPinned(updated.pinned);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    }
+  }
+
+  async function handleCloseWindow() {
+    if (!standalone) return;
+    try {
+      await closeCompanionWindow();
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    }
+  }
+
+  async function handleCapture() {
+    setActionError(null);
+    setCapturing(true);
+    try {
+      const capture = await captureAppScreenshot(appId);
+      if (!mountedRef.current) return;
+      setBaseCapture({
+        ...capture,
+        png_base64: stripDataUrlPrefix(capture.png_base64),
+      });
+      setAnnotatedBase64(null);
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCapturing(false);
+      }
+    }
+  }
+
+  async function handleTogglePickMode() {
+    if (session?.kind === "native_gui" || !pickSupported) return;
+    const next = !pickMode;
+    setActionError(null);
+    try {
+      const res = await setElementPickMode(appId, next);
+      if (!mountedRef.current) return;
+      setPickSupported(res.supported);
+      setPickMode(res.supported ? next : false);
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    }
+  }
+
+  function handleDismissPicked() {
+    if (pickedElement) {
+      dismissedElementKeyRef.current = pickedElementKey(pickedElement);
+    }
+    setPickedElement(null);
+  }
+
+  async function handleClearErrors() {
+    setActionError(null);
+    try {
+      await getAppBrowserErrors(appId, true);
+      if (mountedRef.current) {
+        setBrowserErrors([]);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    }
+  }
+
+  async function submitPrompt(textToSend: string) {
+    const trimmed = textToSend.trim();
+    if (!trimmed || sending) return;
+    setActionError(null);
+    setStatusNotice(null);
+    setSending(true);
+    const activeShot = annotatedBase64 ?? baseCapture?.png_base64 ?? null;
+    try {
+      await sendCompanionMessage({
+        appId,
+        prompt: trimmed,
+        screenshotPngBase64: activeShot ? stripDataUrlPrefix(activeShot) : null,
+        pickedElement,
+        includeLogs,
+      });
+      if (!mountedRef.current) return;
+      setPrompt("");
+      setAnnotatedBase64(null);
+      stickToBottomRef.current = true;
+      await syncSession();
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSending(false);
+      }
+    }
+  }
+
+  async function handleCancelTurn() {
+    setActionError(null);
+    setCancelling(true);
+    try {
+      await cancelCompanionTurn(appId);
+      await syncSession();
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCancelling(false);
+      }
+    }
+  }
+
+  async function handleRebuildStatic() {
+    setActionError(null);
+    setStatusNotice(null);
+    setRebuilding(true);
+    try {
+      const outcome = await triggerAppRebuild(appId);
+      if (!mountedRef.current) return;
+      if (outcome.status === "switched_to_static") {
+        setStatusNotice(t("companion.chat.rebuildSuccess"));
+      }
+      await syncSession();
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRebuilding(false);
+      }
+    }
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const next: CompanionTab =
+        event.key === "Home"
+          ? "chat"
+          : event.key === "End"
+            ? "timeline"
+            : tab === "chat"
+              ? "timeline"
+              : "chat";
+      setTab(next);
+      (next === "chat" ? chatTabRef.current : timelineTabRef.current)?.focus();
+    }
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter" && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void submitPrompt(prompt);
+    }
+  }
+
+  const isBusy =
+    session?.status === "running" ||
+    session?.status === "awaiting_approval" ||
+    session?.status === "rebuilding";
+  const displayScreenshot = annotatedBase64 ?? baseCapture?.png_base64 ?? null;
+  const pickDisabled = session?.kind === "native_gui" || !pickSupported;
+
+  return (
+    <div
+      className={`flex flex-col ${
+        standalone
+          ? "h-dvh w-full overflow-hidden border"
+          : "mx-auto h-[min(760px,calc(100dvh-7rem))] max-w-[460px] overflow-hidden rounded-2xl border shadow-lg"
+      }`}
+      style={{
+        backgroundColor: "var(--kiln-bg)",
+        borderColor: "var(--kiln-border)",
+      }}
+    >
+      {/* 1. Top Draggable Bar */}
+      <header
+        onPointerDown={handleHeaderPointerDown}
+        title={standalone && !pinned ? t("companion.header.dragHint") : undefined}
+        className={`kiln-drag-strip flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 ${
+          standalone && !pinned ? "cursor-grab active:cursor-grabbing" : ""
+        }`}
+        style={{
+          backgroundColor: "var(--kiln-surface)",
+          borderColor: "var(--kiln-border)",
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <div
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+            style={{
+              backgroundColor: "var(--kiln-accent-soft)",
+              color: "var(--kiln-accent)",
+            }}
+          >
+            <SparkIcon className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="truncate text-xs font-bold leading-tight">
+              {session?.app_name || appId}
+            </h1>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+              {session && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                  style={
+                    session.serve_mode === "dev_server"
+                      ? {
+                          backgroundColor: "var(--kiln-amber-soft)",
+                          color: "var(--kiln-amber)",
+                        }
+                      : {
+                          backgroundColor: "var(--kiln-surface-muted)",
+                          color: "var(--kiln-ink-muted)",
+                        }
+                  }
+                >
+                  {t(`companion.serveMode.${session.serve_mode}`)}
+                </span>
+              )}
+              {session && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                  style={
+                    session.status === "error"
+                      ? {
+                          backgroundColor: "var(--kiln-danger-soft)",
+                          color: "var(--kiln-danger)",
+                        }
+                      : session.status === "awaiting_approval"
+                        ? {
+                            backgroundColor: "var(--kiln-amber-soft)",
+                            color: "var(--kiln-amber)",
+                          }
+                        : session.status === "running" || session.status === "rebuilding"
+                          ? {
+                              backgroundColor: "var(--kiln-accent-soft)",
+                              color: "var(--kiln-accent)",
+                            }
+                          : {
+                              backgroundColor: "var(--kiln-sage-soft)",
+                              color: "var(--kiln-sage)",
+                            }
+                  }
+                >
+                  {t(`companion.status.${session.status}`)}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {standalone && (
+            <button
+              type="button"
+              aria-pressed={pinned}
+              aria-label={pinned ? t("companion.header.unpin") : t("companion.header.pin")}
+              title={pinned ? t("companion.header.pinned") : t("companion.header.unpinned")}
+              onClick={() => void handleTogglePin()}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition"
+              style={
+                pinned
+                  ? {
+                      borderColor: "var(--kiln-accent)",
+                      backgroundColor: "var(--kiln-accent-soft)",
+                      color: "var(--kiln-accent)",
+                    }
+                  : {
+                      borderColor: "var(--kiln-border)",
+                      backgroundColor: "var(--kiln-surface-muted)",
+                      color: "var(--kiln-ink-muted)",
+                    }
+              }
+            >
+              <PinIcon filled={pinned} className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {standalone && (
+            <button
+              type="button"
+              aria-label={t("companion.header.close")}
+              title={t("companion.header.close")}
+              onClick={() => void handleCloseWindow()}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--kiln-surface-muted)",
+                color: "var(--kiln-ink)",
+              }}
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* 2. Context Preview Strip */}
+      <section
+        className="shrink-0 space-y-2 border-b px-3 py-2.5"
+        style={{
+          backgroundColor: "var(--kiln-surface)",
+          borderColor: "var(--kiln-border)",
+        }}
+      >
+        <div className="flex items-start gap-2.5">
+          {/* Thumbnail */}
+          <div
+            className="relative flex h-14 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border"
+            style={{
+              borderColor: annotatedBase64 ? "var(--kiln-danger)" : "var(--kiln-border)",
+              backgroundColor: "var(--kiln-surface-muted)",
+            }}
+          >
+            {displayScreenshot ? (
+              <img
+                src={`data:image/png;base64,${displayScreenshot}`}
+                alt={t("companion.context.screenshotAlt")}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <CameraIcon className="h-4 w-4" style={{ color: "var(--kiln-ink-muted)" }} />
+            )}
+            {annotatedBase64 && (
+              <span
+                className="absolute inset-x-0 bottom-0 px-1 py-0.5 text-center text-[9px] font-bold"
+                style={{
+                  backgroundColor: "var(--kiln-danger)",
+                  color: "var(--kiln-danger-ink)",
+                }}
+              >
+                {t("companion.context.annotatedBadge")}
+              </span>
+            )}
+          </div>
+
+          {/* Action buttons */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={capturing}
+              onClick={() => void handleCapture()}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-60"
+              style={{
+                borderColor: "var(--kiln-border-strong)",
+                backgroundColor: "var(--kiln-surface-muted)",
+              }}
+            >
+              {capturing ? (
+                <RefreshIcon className="h-3 w-3 animate-spin" />
+              ) : (
+                <CameraIcon className="h-3 w-3" />
+              )}
+              <span>
+                {capturing
+                  ? t("companion.context.capturing")
+                  : t("companion.context.capture")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!baseCapture}
+              onClick={() => setAnnotatorOpen(true)}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50"
+              style={
+                annotatedBase64
+                  ? {
+                      borderColor: "var(--kiln-danger)",
+                      backgroundColor: "var(--kiln-danger-soft)",
+                      color: "var(--kiln-danger)",
+                    }
+                  : {
+                      borderColor: "var(--kiln-border-strong)",
+                      backgroundColor: "var(--kiln-surface)",
+                    }
+              }
+            >
+              <SquareIcon className="h-3 w-3" />
+              <span>{t("companion.context.annotate")}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={pickMode}
+              disabled={pickDisabled}
+              title={pickDisabled ? t("companion.context.pickUnsupported") : undefined}
+              onClick={() => void handleTogglePickMode()}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
+              style={
+                pickMode
+                  ? {
+                      borderColor: "var(--kiln-accent)",
+                      backgroundColor: "var(--kiln-accent)",
+                      color: "var(--kiln-accent-ink)",
+                    }
+                  : {
+                      borderColor: "var(--kiln-border-strong)",
+                      backgroundColor: "var(--kiln-surface)",
+                    }
+              }
+            >
+              <CrosshairIcon className="h-3 w-3" />
+              <span>
+                {pickMode
+                  ? t("companion.context.pickingActive")
+                  : t("companion.context.pickElement")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={errorsExpanded}
+              onClick={() => setErrorsExpanded((prev) => !prev)}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition"
+              style={{
+                borderColor:
+                  browserErrors.length > 0 ? "var(--kiln-danger)" : "var(--kiln-border)",
+                backgroundColor:
+                  browserErrors.length > 0
+                    ? "var(--kiln-danger-soft)"
+                    : "var(--kiln-surface)",
+                color:
+                  browserErrors.length > 0 ? "var(--kiln-danger)" : "var(--kiln-ink-muted)",
+              }}
+            >
+              {browserErrors.length > 0 && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: "var(--kiln-danger)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{t("companion.context.errorsButton")}</span>
+              <span className="font-mono-tech">{browserErrors.length}</span>
+            </button>
+
+            {annotatedBase64 && (
+              <button
+                type="button"
+                onClick={() => setAnnotatedBase64(null)}
+                className="text-[10px] font-medium underline"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                {t("companion.context.clearAnnotation")}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Picked element removable chip (strictly plain JSX text) */}
+        {pickedElement && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+            style={{
+              borderColor: "var(--kiln-accent)",
+              backgroundColor: "var(--kiln-accent-soft)",
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold" style={{ color: "var(--kiln-accent)" }}>
+                {t("companion.context.pickedLabel")}:
+              </span>{" "}
+              <span
+                className="font-mono-tech break-all"
+                title={formatPickedElementSummary(pickedElement, 120)}
+              >
+                {formatPickedElementSummary(pickedElement, 48)}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label={t("companion.context.clearPicked")}
+              onClick={handleDismissPicked}
+              className="shrink-0 rounded p-0.5"
+              style={{ color: "var(--kiln-ink-muted)" }}
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible browser/network errors drawer */}
+        {errorsExpanded && (
+          <div
+            className="space-y-2 rounded-xl border p-2.5 text-[11px]"
+            style={{
+              borderColor: "var(--kiln-border)",
+              backgroundColor: "var(--kiln-surface-muted)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={includeLogs}
+                  onChange={(e) => setIncludeLogs(e.target.checked)}
+                  className="kiln-accent-check h-3.5 w-3.5"
+                />
+                <span>{t("companion.context.includeLogs")}</span>
+              </label>
+              {browserErrors.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearErrors()}
+                  className="font-semibold"
+                  style={{ color: "var(--kiln-danger)" }}
+                >
+                  {t("companion.context.clearErrors")}
+                </button>
+              )}
+            </div>
+
+            {browserErrors.length === 0 ? (
+              <p style={{ color: "var(--kiln-ink-muted)" }}>
+                {t("companion.context.errorsEmpty")}
+              </p>
+            ) : (
+              <ul className="max-h-32 space-y-1.5 overflow-y-auto">
+                {browserErrors.map((err, idx) => (
+                  <li
+                    key={`${err.timestamp_ms}-${idx}`}
+                    className="rounded-lg border px-2 py-1.5"
+                    style={{
+                      borderColor: "var(--kiln-border)",
+                      backgroundColor: "var(--kiln-surface)",
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="rounded px-1 py-0.5 text-[9px] font-bold uppercase"
+                        style={{
+                          backgroundColor: "var(--kiln-danger-soft)",
+                          color: "var(--kiln-danger)",
+                        }}
+                      >
+                        {t(`companion.context.errorKinds.${err.kind}`)}
+                      </span>
+                      {err.status !== null && (
+                        <span className="font-mono-tech text-[10px] font-semibold">
+                          HTTP {err.status}
+                        </span>
+                      )}
+                      {err.source && (
+                        <span
+                          className="font-mono-tech truncate text-[10px]"
+                          style={{ color: "var(--kiln-ink-muted)" }}
+                          title={err.source}
+                        >
+                          {err.source}
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-mono-tech mt-1 break-words whitespace-pre-wrap text-[11px]">
+                      {err.message}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Tab Switcher */}
+      <div
+        role="tablist"
+        aria-label={t("companion.tabs.ariaLabel")}
+        onKeyDown={handleTabKeyDown}
+        className="flex shrink-0 border-b px-3"
+        style={{
+          backgroundColor: "var(--kiln-surface)",
+          borderColor: "var(--kiln-border)",
+        }}
+      >
+        <button
+          ref={chatTabRef}
+          id={chatTabId}
+          type="button"
+          role="tab"
+          aria-selected={tab === "chat"}
+          aria-controls={chatPanelId}
+          tabIndex={tab === "chat" ? 0 : -1}
+          onClick={() => setTab("chat")}
+          className="kiln-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+        >
+          <MessageIcon className="h-3.5 w-3.5" />
+          <span>{t("companion.tabs.chat")}</span>
+        </button>
+        <button
+          ref={timelineTabRef}
+          id={timelineTabId}
+          type="button"
+          role="tab"
+          aria-selected={tab === "timeline"}
+          aria-controls={timelinePanelId}
+          tabIndex={tab === "timeline" ? 0 : -1}
+          onClick={() => setTab("timeline")}
+          className="kiln-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+        >
+          <HistoryIcon className="h-3.5 w-3.5" />
+          <span>{t("companion.tabs.timeline")}</span>
+          {snapshotCount > 0 && (
+            <span
+              className="font-mono-tech rounded-full px-1.5 py-0.5 text-[10px] leading-none"
+              style={{
+                backgroundColor: "var(--kiln-surface-muted)",
+                color: "var(--kiln-ink-muted)",
+              }}
+            >
+              {snapshotCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* 4. Panel Body */}
+      <div
+        id={chatPanelId}
+        role="tabpanel"
+        aria-labelledby={chatTabId}
+        hidden={tab !== "chat"}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <div
+          ref={chatScrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickToBottomRef.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+          }}
+          className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3"
+        >
+          {/* Build-Error Fallback Banner */}
+          {session?.rebuild_warning && (
+            <section
+              role="alert"
+              className="space-y-2 rounded-xl border p-3 text-xs"
+              style={{
+                borderColor: "var(--kiln-amber)",
+                backgroundColor: "var(--kiln-amber-soft)",
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <AlertIcon
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{ color: "var(--kiln-amber)" }}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold" style={{ color: "var(--kiln-amber)" }}>
+                    {t("companion.chat.rebuildWarningTitle")}
+                  </p>
+                  <p className="font-mono-tech mt-1 max-h-24 overflow-auto break-words whitespace-pre-wrap text-[11px]">
+                    {session.rebuild_warning}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isBusy || sending}
+                onClick={() =>
+                  void submitPrompt(
+                    t("companion.chat.fixBuildPrompt", {
+                      error: session.rebuild_warning,
+                    }),
+                  )
+                }
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--kiln-accent)",
+                  color: "var(--kiln-accent-ink)",
+                }}
+              >
+                <HammerIcon className="h-3.5 w-3.5" />
+                <span>{t("companion.chat.fixBuildCta")}</span>
+              </button>
+            </section>
+          )}
+
+          {/* Dev-server rebuild banner */}
+          {session &&
+            session.kind === "web" &&
+            session.serve_mode === "dev_server" &&
+            !session.rebuild_warning && (
+              <div
+                className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: "var(--kiln-border)",
+                  backgroundColor: "var(--kiln-surface)",
+                }}
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold">{t("companion.chat.rebuildBannerTitle")}</p>
+                  <p className="mt-0.5" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("companion.chat.rebuildBannerBody")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={rebuilding || isBusy}
+                  onClick={() => void handleRebuildStatic()}
+                  className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-55"
+                  style={{
+                    backgroundColor: "var(--kiln-accent-soft)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  {rebuilding ? (
+                    <RefreshIcon className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <HammerIcon className="h-3 w-3" />
+                  )}
+                  <span>
+                    {rebuilding
+                      ? t("companion.chat.rebuilding")
+                      : t("companion.chat.rebuildAction")}
+                  </span>
+                </button>
+              </div>
+            )}
+
+          {statusNotice && (
+            <div
+              role="status"
+              className="flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium"
+              style={{
+                borderColor: "var(--kiln-sage)",
+                backgroundColor: "var(--kiln-sage-soft)",
+                color: "var(--kiln-sage)",
+              }}
+            >
+              <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>{statusNotice}</span>
+            </div>
+          )}
+
+          {/* Empty state */}
+          {(!session || session.messages.length === 0) &&
+            !session?.streaming_text &&
+            !session?.pending_approval && (
+              <div
+                className="rounded-2xl border px-4 py-7 text-center"
+                style={{
+                  borderColor: "var(--kiln-border)",
+                  backgroundColor: "var(--kiln-surface)",
+                }}
+              >
+                <SparkIcon
+                  className="mx-auto h-6 w-6"
+                  style={{ color: "var(--kiln-accent)" }}
+                />
+                <p className="mt-2.5 text-sm font-semibold">
+                  {t("companion.chat.emptyTitle")}
+                </p>
+                <p
+                  className="mt-1 text-xs leading-relaxed"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("companion.chat.emptyBody")}
+                </p>
+              </div>
+            )}
+
+          {/* Messages */}
+          {session?.messages.map((msg) => {
+            const isUser = msg.role === "user";
+            return (
+              <article
+                key={msg.id}
+                className={`rounded-2xl border px-3 py-2.5 text-xs ${
+                  isUser ? "ms-6" : "me-4"
+                }`}
+                style={
+                  isUser
+                    ? {
+                        borderColor: "var(--kiln-accent)",
+                        backgroundColor: "var(--kiln-accent-soft)",
+                      }
+                    : {
+                        borderColor: "var(--kiln-border)",
+                        backgroundColor: "var(--kiln-surface)",
+                      }
+                }
+              >
+                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                  <span style={{ color: isUser ? "var(--kiln-accent)" : "var(--kiln-ink-muted)" }}>
+                    {isUser
+                      ? t("companion.chat.roleUser")
+                      : msg.role === "assistant"
+                        ? t("companion.chat.roleAssistant")
+                        : t("companion.chat.roleSystem")}
+                  </span>
+                  {msg.has_screenshot && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px]"
+                      style={{
+                        backgroundColor: "var(--kiln-surface)",
+                        color: "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      <CameraIcon className="h-2.5 w-2.5" />
+                      <span>{t("companion.chat.attachedScreenshot")}</span>
+                    </span>
+                  )}
+                </div>
+                {msg.picked_element && (
+                  <p
+                    className="font-mono-tech mb-1.5 break-all rounded-md px-2 py-1 text-[10px]"
+                    style={{
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {formatPickedElementSummary(msg.picked_element, 60)}
+                  </p>
+                )}
+                <p className="whitespace-pre-wrap break-words leading-relaxed">
+                  {msg.text}
+                </p>
+              </article>
+            );
+          })}
+
+          {/* Collapsible Tool Activities */}
+          {session && session.tool_activities.length > 0 && (
+            <details
+              className="rounded-xl border px-3 py-2 text-xs"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--kiln-surface-muted)",
+              }}
+            >
+              <summary className="kiln-summary flex items-center gap-1.5 text-[11px] font-semibold">
+                <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("companion.chat.toolsToggle", {
+                    count: session.tool_activities.length,
+                  })}
+                </span>
+              </summary>
+              <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto">
+                {session.tool_activities.map((item, idx) => (
+                  <li
+                    key={`${item.timestamp_ms}-${idx}`}
+                    className="flex items-start gap-1.5 text-[11px]"
+                    style={{
+                      color: item.is_error ? "var(--kiln-danger)" : "var(--kiln-ink)",
+                    }}
+                  >
+                    <span className="font-mono-tech shrink-0 font-semibold">
+                      {item.tool_name}
+                    </span>
+                    <span
+                      className="min-w-0 break-words"
+                      style={{
+                        color: item.is_error ? "var(--kiln-danger)" : "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {item.summary}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {/* Streaming assistant bubble */}
+          {session?.streaming_text && (
+            <article
+              aria-live="polite"
+              className="me-4 rounded-2xl border px-3 py-2.5 text-xs"
+              style={{
+                borderColor: "var(--kiln-accent)",
+                backgroundColor: "var(--kiln-surface)",
+              }}
+            >
+              <p
+                className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold"
+                style={{ color: "var(--kiln-accent)" }}
+              >
+                <RefreshIcon className="h-3 w-3 animate-spin" />
+                <span>{t("companion.chat.roleAssistant")}</span>
+              </p>
+              <p className="whitespace-pre-wrap break-words leading-relaxed">
+                {session.streaming_text}
+              </p>
+            </article>
+          )}
+
+          {/* Inline Yellow ApprovalCard */}
+          {session?.pending_approval && (() => {
+            const pendingApproval = session.pending_approval;
+            return (
+              <ApprovalCard
+                request={pendingApproval}
+                onSubmitDecision={async (decision) => {
+                  await respondCompanionApproval(
+                    appId,
+                    pendingApproval.id,
+                    decision,
+                  );
+                }}
+                onResolved={() => {
+                  void syncSession();
+                }}
+              />
+            );
+          })()}
+
+          {/* Session error banner */}
+          {session?.error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
+              style={{
+                borderColor: "var(--kiln-danger)",
+                backgroundColor: "var(--kiln-danger-soft)",
+                color: "var(--kiln-danger)",
+              }}
+            >
+              <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">{session.error}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Prompt Composer */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitPrompt(prompt);
+          }}
+          className="shrink-0 border-t px-3 py-2.5"
+          style={{
+            backgroundColor: "var(--kiln-surface)",
+            borderColor: "var(--kiln-border)",
+          }}
+        >
+          {session?.has_uncommitted_edits && (
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: "var(--kiln-amber-soft)",
+                  color: "var(--kiln-amber)",
+                }}
+              >
+                {t("companion.chat.uncommittedBadge")}
+              </span>
+              {session.kind === "web" && session.serve_mode === "dev_server" && (
+                <button
+                  type="button"
+                  disabled={rebuilding || isBusy}
+                  onClick={() => void handleRebuildStatic()}
+                  className="text-[10px] font-semibold underline disabled:opacity-50"
+                  style={{ color: "var(--kiln-accent)" }}
+                >
+                  {rebuilding
+                    ? t("companion.chat.rebuilding")
+                    : t("companion.chat.rebuildAction")}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="min-h-5">
+            {actionError && (
+              <p
+                role="alert"
+                className="mb-1 flex items-center gap-1 text-[11px] font-medium"
+                style={{ color: "var(--kiln-danger)" }}
+              >
+                <AlertIcon className="h-3 w-3 shrink-0" />
+                <span className="min-w-0 flex-1 break-words">{actionError}</span>
+                <button
+                  type="button"
+                  aria-label={t("common.close")}
+                  onClick={() => setActionError(null)}
+                  className="shrink-0 rounded p-0.5"
+                >
+                  <CloseIcon className="h-3 w-3" />
+                </button>
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-end gap-2">
+            <label htmlFor={composerId} className="visually-hidden">
+              {t("companion.chat.composerLabel")}
+            </label>
+            <textarea
+              ref={composerRef}
+              id={composerId}
+              rows={2}
+              value={prompt}
+              disabled={sending}
+              placeholder={t("companion.chat.placeholder")}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              className="kiln-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs leading-relaxed"
+            />
+            {isBusy ? (
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => void handleCancelTurn()}
+                className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-60"
+                style={{
+                  borderColor: "var(--kiln-danger)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-danger)",
+                }}
+              >
+                <StopIcon className="h-3.5 w-3.5" />
+                <span>
+                  {cancelling
+                    ? t("companion.chat.cancelling")
+                    : t("companion.chat.cancel")}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={sending || !prompt.trim()}
+                className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs font-semibold transition disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--kiln-accent)",
+                  color: "var(--kiln-accent-ink)",
+                }}
+              >
+                {sending ? (
+                  <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <SendIcon className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {sending ? t("companion.chat.sending") : t("companion.chat.send")}
+                </span>
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+
+      {/* Timeline View */}
+      <div
+        id={timelinePanelId}
+        role="tabpanel"
+        aria-labelledby={timelineTabId}
+        hidden={tab !== "timeline"}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <SnapshotTimeline
+          appId={appId}
+          active={tab === "timeline"}
+          busy={Boolean(isBusy)}
+          refreshToken={timelineRefreshToken}
+          onSnapshotCountChange={setSnapshotCount}
+          onRollbackComplete={() => {
+            setAnnotatedBase64(null);
+            void syncSession();
+          }}
+        />
+      </div>
+
+      {/* HiDPI Red-Box / Brush Screenshot Annotator Modal */}
+      {baseCapture && (
+        <ScreenshotAnnotator
+          open={annotatorOpen}
+          screenshotBase64={baseCapture.png_base64}
+          width={baseCapture.width}
+          height={baseCapture.height}
+          onClose={() => setAnnotatorOpen(false)}
+          onApply={(resultBase64) => {
+            setAnnotatedBase64(stripDataUrlPrefix(resultBase64));
+          }}
+        />
+      )}
+    </div>
+  );
+}

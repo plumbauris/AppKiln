@@ -118,6 +118,62 @@
     accent-color: var(--kiln-accent);
   }
 
+  .kiln-switch {
+    appearance: none;
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    width: 2.35rem;
+    height: 1.3rem;
+    border-radius: 9999px;
+    border: 1.5px solid var(--kiln-border-strong);
+    background-color: var(--kiln-surface-muted);
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .kiln-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 0.85rem;
+    height: 0.85rem;
+    border-radius: 9999px;
+    background-color: var(--kiln-ink-muted);
+    transition: transform 140ms ease, background-color 140ms ease;
+  }
+
+  .kiln-switch:checked {
+    background-color: var(--kiln-accent);
+    border-color: var(--kiln-accent);
+  }
+
+  .kiln-switch:checked::after {
+    transform: translateX(1.02rem);
+    background-color: var(--kiln-accent-ink);
+  }
+
+  .kiln-switch:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .kiln-switch:focus-visible {
+    outline: 2.5px solid var(--kiln-accent);
+    outline-offset: 3px;
+  }
+
+  .kiln-drag-strip {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .kiln-canvas {
+    touch-action: none;
+    cursor: crosshair;
+  }
+
   .kiln-dialog {
     margin: auto;
     padding: 0;
@@ -233,6 +289,19 @@ dialog::backdrop {
   }
   .kiln-input {
     border: 1px solid CanvasText;
+  }
+  .kiln-switch {
+    border: 1px solid CanvasText;
+  }
+  .kiln-switch::after {
+    background-color: CanvasText;
+  }
+  .kiln-switch:checked {
+    background-color: Highlight;
+    border-color: Highlight;
+  }
+  .kiln-switch:checked::after {
+    background-color: HighlightText;
   }
   :focus-visible {
     outline: 2px solid Highlight;
