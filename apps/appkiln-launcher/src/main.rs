@@ -8,34 +8,46 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, HWND,
+};
 use windows::Win32::System::Threading::{
-    CreateProcessW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW, CREATE_NO_WINDOW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PING_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const LAUNCH_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
     PingOnly,
     App(String),
     Studio,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
     mode: LaunchMode,
     pipe: Option<String>,
     daemon_bin: Option<PathBuf>,
     kiln_root: Option<PathBuf>,
     idle_secs: Option<u64>,
+    no_ui: bool,
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
-    let mut args = std::env::args().skip(1);
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(raw_args: impl IntoIterator<Item = String>) -> Result<Option<CliArgs>, String> {
+    let mut args = raw_args.into_iter();
     let mut mode: Option<LaunchMode> = None;
     let mut pipe = None;
     let mut daemon_bin = None;
     let mut kiln_root = None;
     let mut idle_secs = None;
+    let mut no_ui = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -78,9 +90,12 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                     .map_err(|_| format!("invalid --idle-secs value: {val}"))?;
                 idle_secs = Some(parsed);
             }
+            "--no-ui" => {
+                no_ui = true;
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>]"
+                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>] [--no-ui]"
                 );
                 return Ok(None);
             }
@@ -96,16 +111,27 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         daemon_bin,
         kiln_root,
         idle_secs,
+        no_ui,
     }))
+}
+
+fn normalize_and_validate_app_id(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    kiln_core::validate_app_id(&normalized).map_err(|e| format!("invalid --app id: {e}"))?;
+    Ok(normalized)
+}
+
+fn resolve_sibling_bin(file_name: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("failed to locate current executable: {e}"))?;
+    Ok(exe.with_file_name(file_name))
 }
 
 fn resolve_daemon_bin(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         return Ok(path);
     }
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("failed to locate current executable: {e}"))?;
-    Ok(exe.with_file_name("appkilnd.exe"))
+    resolve_sibling_bin("appkilnd.exe")
 }
 
 fn quote_windows_arg(arg: &str) -> String {
@@ -151,6 +177,42 @@ fn os_arg(value: &OsStr) -> String {
     value.to_string_lossy().into_owned()
 }
 
+fn spawn_process_detached(
+    program: &Path,
+    args: &[String],
+    creation_flags: PROCESS_CREATION_FLAGS,
+    label: &str,
+) -> Result<(), String> {
+    let mut cmd_line = build_command_line_utf16(program, args)?;
+    let mut si = STARTUPINFOW::default();
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut pi = PROCESS_INFORMATION::default();
+
+    // Pass `bInheritHandles = false` so callers capturing launcher stdout/stderr
+    // pipes (e.g. Command::output() or Tauri shells) never block until child exit.
+    // SAFETY: `cmd_line` is valid null-terminated UTF-16 living across the call,
+    // and `si`/`pi` are properly sized output structures.
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            PWSTR(cmd_line.as_mut_ptr()),
+            None,
+            None,
+            false,
+            creation_flags,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("failed to spawn {label} {}: {e}", program.display()))?;
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
+
+    Ok(())
+}
+
 fn spawn_daemon_detached(cli: &CliArgs, pipe_name: &str) -> Result<(), String> {
     let daemon_bin = resolve_daemon_bin(cli.daemon_bin.clone())?;
     let mut args = vec!["--pipe".to_string(), pipe_name.to_string()];
@@ -162,35 +224,135 @@ fn spawn_daemon_detached(cli: &CliArgs, pipe_name: &str) -> Result<(), String> {
         args.push("--idle-secs".to_string());
         args.push(idle_secs.to_string());
     }
+    spawn_process_detached(&daemon_bin, &args, CREATE_NO_WINDOW, "daemon")
+}
 
-    let mut cmd_line = build_command_line_utf16(&daemon_bin, &args)?;
-    let mut si = STARTUPINFOW::default();
-    si.cb = size_of::<STARTUPINFOW>() as u32;
-    let mut pi = PROCESS_INFORMATION::default();
+fn normalize_exe_path_for_compare(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    stripped.to_lowercase()
+}
 
-    // Pass `bInheritHandles = false` so callers capturing launcher stdout/stderr
-    // pipes (e.g. Command::output() or Tauri shells) never block until daemon exit.
-    // SAFETY: `cmd_line` is valid null-terminated UTF-16 living across the call,
-    // and `si`/`pi` are properly sized output structures.
-    unsafe {
-        CreateProcessW(
-            PCWSTR::null(),
-            PWSTR(cmd_line.as_mut_ptr()),
-            None,
-            None,
-            false,
-            CREATE_NO_WINDOW,
-            None,
-            PCWSTR::null(),
-            &si,
-            &mut pi,
-        )
-        .map_err(|e| format!("failed to spawn daemon {}: {e}", daemon_bin.display()))?;
-        let _ = CloseHandle(pi.hThread);
-        let _ = CloseHandle(pi.hProcess);
+fn find_visible_studio_window(studio_exe: &Path) -> Option<HWND> {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+        GW_OWNER,
+    };
+
+    let canonical_target = std::fs::canonicalize(studio_exe).unwrap_or_else(|_| studio_exe.to_path_buf());
+    let target_norm = normalize_exe_path_for_compare(&canonical_target);
+
+    struct SearchState {
+        target_norm: String,
+        primary: Option<HWND>,
+        owned_fallback: Option<HWND>,
     }
 
-    Ok(())
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to the live stack-allocated `SearchState` passed into `EnumWindows`.
+        let state = &mut *(lparam.0 as *mut SearchState);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if class_name.eq_ignore_ascii_case("ConsoleWindowClass") {
+                return BOOL(1);
+            }
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return BOOL(1);
+        };
+        let mut path_buf = vec![0u16; 4096];
+        let mut path_len = path_buf.len() as u32;
+        let queried = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut path_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        if !queried || path_len == 0 {
+            return BOOL(1);
+        }
+        let image_path = PathBuf::from(String::from_utf16_lossy(&path_buf[..path_len as usize]));
+        if normalize_exe_path_for_compare(&image_path) != state.target_norm {
+            return BOOL(1);
+        }
+        let has_owner = GetWindow(hwnd, GW_OWNER)
+            .map(|owner| !owner.0.is_null())
+            .unwrap_or(false);
+        if has_owner {
+            if state.owned_fallback.is_none() {
+                state.owned_fallback = Some(hwnd);
+            }
+            return BOOL(1);
+        }
+        state.primary = Some(hwnd);
+        BOOL(0)
+    }
+
+    let mut state = SearchState {
+        target_norm,
+        primary: None,
+        owned_fallback: None,
+    };
+    // SAFETY: `state` outlives `EnumWindows`, which invokes `enum_proc` synchronously on this thread.
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM((&mut state as *mut SearchState) as isize),
+        );
+    }
+    state.primary.or(state.owned_fallback)
+}
+
+fn focus_hwnd(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
+    };
+    // SAFETY: Win32 window activation APIs safely tolerate stale HWNDs.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+fn launch_or_focus_studio() -> Result<(), String> {
+    let studio_exe = resolve_sibling_bin("appkiln-studio.exe")?;
+    if let Some(hwnd) = find_visible_studio_window(&studio_exe) {
+        focus_hwnd(hwnd);
+        return Ok(());
+    }
+    if !studio_exe.is_file() {
+        return Err(format!(
+            "appkiln-studio.exe not found next to launcher ({})",
+            studio_exe.display()
+        ));
+    }
+    spawn_process_detached(&studio_exe, &[], PROCESS_CREATION_FLAGS(0), "studio")
 }
 
 fn is_disconnect_error(err: &IpcError) -> bool {
@@ -209,30 +371,34 @@ fn is_disconnect_error(err: &IpcError) -> bool {
     }
 }
 
-async fn run(cli: CliArgs) -> Result<(), String> {
-    if let LaunchMode::App(ref app_id) = cli.mode {
-        if app_id.trim().is_empty() {
-            return Err("--app value must not be empty".to_string());
-        }
-    }
-
+async fn call_daemon_rpc(
+    cli: &CliArgs,
+    method: &str,
+    params: serde_json::Value,
+    rpc_timeout: Duration,
+) -> Result<(), String> {
     let pipe_name = match &cli.pipe {
         Some(name) => name.clone(),
         None => default_pipe_name()
             .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
     };
 
-    // M0 implements liveness verification (`ping`); M1/M3 will dispatch `--app`
-    // and `--studio` to launch/focus RPCs once those handlers land in appkilnd.
-    let (method, params) = match &cli.mode {
-        LaunchMode::PingOnly | LaunchMode::App(_) | LaunchMode::Studio => ("ping", json!({})),
-    };
-
     let should_spawn = match IpcClient::connect_once(&pipe_name).await {
-        Ok(mut client) => match client.call(method, params.clone()).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_disconnect_error(&err) => true,
-            Err(err) => return Err(format!("daemon RPC '{method}' failed: {err}")),
+        Ok(mut client) => match tokio::time::timeout(rpc_timeout, client.call(method, params.clone())).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(err)) if is_disconnect_error(&err) => true,
+            Ok(Err(IpcError::Rpc(rpc_err))) => {
+                return Err(format!("daemon RPC '{method}' failed: {rpc_err}"));
+            }
+            Ok(Err(err)) => {
+                return Err(format!("daemon RPC '{method}' failed: {err}"));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "daemon RPC '{method}' timed out after {}s",
+                    rpc_timeout.as_secs()
+                ));
+            }
         },
         Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => true,
         Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => false,
@@ -240,18 +406,65 @@ async fn run(cli: CliArgs) -> Result<(), String> {
     };
 
     if should_spawn {
-        spawn_daemon_detached(&cli, &pipe_name)?;
+        spawn_daemon_detached(cli, &pipe_name)?;
     }
 
     let mut client = IpcClient::connect_with_retry(&pipe_name, CONNECT_TIMEOUT)
         .await
         .map_err(|e| format!("timed out waiting for appkilnd on {pipe_name}: {e}"))?;
-    client
-        .call(method, params)
-        .await
-        .map_err(|e| format!("daemon RPC '{method}' failed: {e}"))?;
+    match tokio::time::timeout(rpc_timeout, client.call(method, params)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(err)) => Err(format!("daemon RPC '{method}' failed: {err}")),
+        Err(_) => Err(format!(
+            "daemon RPC '{method}' timed out after {}s",
+            rpc_timeout.as_secs()
+        )),
+    }
+}
 
-    Ok(())
+async fn run(cli: &CliArgs) -> Result<(), String> {
+    match &cli.mode {
+        LaunchMode::PingOnly => call_daemon_rpc(cli, "ping", json!({}), PING_RPC_TIMEOUT).await,
+        LaunchMode::App(raw_app_id) => {
+            let app_id = normalize_and_validate_app_id(raw_app_id)?;
+            call_daemon_rpc(
+                cli,
+                "launch_app",
+                json!({
+                    "app_id": app_id,
+                    "open_window": true,
+                }),
+                LAUNCH_RPC_TIMEOUT,
+            )
+            .await
+        }
+        LaunchMode::Studio => launch_or_focus_studio(),
+    }
+}
+
+fn show_error_dialog(title: &str, message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+    };
+    let title_w: Vec<u16> = title
+        .replace('\0', "")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let msg_w: Vec<u16> = message
+        .replace('\0', "")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: both buffers are valid null-terminated UTF-16 and live across the call.
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(msg_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
 }
 
 #[tokio::main]
@@ -265,8 +478,70 @@ async fn main() {
         }
     };
 
-    if let Err(err) = run(cli).await {
+    if let Err(err) = run(&cli).await {
         eprintln!("appkiln-launcher: {err}");
+        if !cli.no_ui {
+            let dialog_msg = match &cli.mode {
+                LaunchMode::App(app_id) => format!("Failed to launch AppKiln app '{app_id}'.\n\n{err}"),
+                LaunchMode::Studio => format!("Failed to open AppKiln Studio.\n\n{err}"),
+                LaunchMode::PingOnly => err.clone(),
+            };
+            show_error_dialog("AppKiln", &dialog_msg);
+        }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_supports_modes_and_no_ui() {
+        let app_cli = parse_args_from(
+            ["--app", "Demo01", "--pipe", r"\\.\pipe\p", "--no-ui"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(app_cli.mode, LaunchMode::App("Demo01".into()));
+        assert!(app_cli.no_ui);
+        assert_eq!(app_cli.pipe.as_deref(), Some(r"\\.\pipe\p"));
+
+        let default_cli = parse_args_from(std::iter::empty()).unwrap().unwrap();
+        assert_eq!(default_cli.mode, LaunchMode::PingOnly);
+        assert!(!default_cli.no_ui);
+
+        let studio_cli = parse_args_from(["--studio"].into_iter().map(String::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(studio_cli.mode, LaunchMode::Studio);
+    }
+
+    #[test]
+    fn normalize_and_validate_app_id_lowercases_and_rejects_invalid() {
+        assert_eq!(
+            normalize_and_validate_app_id(" Demo-App_01 ").unwrap(),
+            "demo-app_01"
+        );
+        for bad in ["", "   ", "../bad", "a/b", "-lead", "foo bar"] {
+            assert!(
+                normalize_and_validate_app_id(bad).is_err(),
+                "expected invalid app_id {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_exe_path_for_compare_strips_verbatim_prefixes() {
+        assert_eq!(
+            normalize_exe_path_for_compare(Path::new(r"\\?\C:\AppKiln\appkiln-studio.exe")),
+            normalize_exe_path_for_compare(Path::new(r"c:\appkiln\AppKiln-Studio.exe"))
+        );
+        assert_eq!(
+            normalize_exe_path_for_compare(Path::new(r"\\?\UNC\server\share\appkiln-studio.exe")),
+            normalize_exe_path_for_compare(Path::new(r"\\SERVER\share\appkiln-studio.exe"))
+        );
     }
 }

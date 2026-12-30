@@ -336,9 +336,10 @@ async fn launcher_reuses_warm_daemon_without_respawn_and_refreshes_idle_timer() 
         .unwrap() as u32;
     drop(client);
 
-    // Wait halfway through idle window, then invoke launcher in both --ping-only and --app modes.
+    // Wait halfway through idle window, then invoke launcher in --ping-only, default,
+    // and --app (missing sandbox -> clean RPC error, no respawn, no dialog with --no-ui) modes.
     tokio::time::sleep(Duration::from_millis(1600)).await;
-    for extra_args in [vec!["--ping-only"], vec!["--app", "demo-app"]] {
+    for extra_args in [vec!["--ping-only"], vec![]] {
         let out = Command::new(&launcher_bin)
             .args(["--pipe", &pipe, "--daemon-bin", daemon_bin])
             .args(&extra_args)
@@ -351,6 +352,27 @@ async fn launcher_reuses_warm_daemon_without_respawn_and_refreshes_idle_timer() 
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let app_out = Command::new(&launcher_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--daemon-bin",
+            daemon_bin,
+            "--app",
+            "demo-app",
+            "--no-ui",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !app_out.status.success(),
+        "missing sandbox --app should return non-zero RPC error"
+    );
+    let app_stderr = String::from_utf8_lossy(&app_out.stderr);
+    assert!(
+        app_stderr.contains("sandbox not found"),
+        "expected sandbox not found RPC error, got: {app_stderr}"
+    );
 
     // Total elapsed since start is now >3s after sleeping 1.7s more, yet warm RPC
     // must have kept the exact same daemon PID alive without respawning.

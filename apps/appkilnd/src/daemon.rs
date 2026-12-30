@@ -463,7 +463,15 @@ impl DaemonHandler {
 
         let outcome = self
             .supervisor
-            .launch_app(&root, &settings, &app_id, app_state, open_window, false)
+            .launch_app(
+                &root,
+                &settings,
+                &app_id,
+                app_state,
+                open_window,
+                false,
+                &self.window_hub,
+            )
             .await
             .map_err(|err| {
                 if err == "manifest start command requires re-approval" {
@@ -1164,6 +1172,7 @@ impl DaemonHandler {
                     app_state,
                     was_window_open,
                     force_dev,
+                    &self.window_hub,
                 )
                 .await
                 .map_err(|err| {

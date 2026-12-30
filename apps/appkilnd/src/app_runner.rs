@@ -1,3 +1,4 @@
+use crate::window_hub::WindowHub;
 use kiln_agent::{
     is_safe_manifest_start_command, matches_approved_start, resolve_trusted_runtime_stem,
     wait_for_visible_window, AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
@@ -672,6 +673,7 @@ impl ManagedAppSupervisor {
         app_state: Option<AppState>,
         open_window: bool,
         force_dev_mode: bool,
+        window_hub: &WindowHub,
     ) -> Result<LaunchOutcome, String> {
         if self.is_shutting_down() {
             return Err("daemon is shutting down".into());
@@ -756,6 +758,10 @@ impl ManagedAppSupervisor {
                     } else {
                         runner_pid = Some(spawned_pid);
                     }
+                } else if open_window && snap.kind == AppKind::Web && runner_pid.is_some() {
+                    if let Err(err) = window_hub.focus_window(app_id).await {
+                        eprintln!("appkilnd: failed to focus runner window for '{app_id}': {err}");
+                    }
                 }
                 return Ok(LaunchOutcome {
                     app_id: app_id.to_string(),
@@ -817,42 +823,46 @@ impl ManagedAppSupervisor {
                         }
                     }
                 }
-                if open_window && snap.kind == AppKind::Web && runner_pid.is_none() {
-                    let origin_url = snap
-                        .origin
-                        .clone()
-                        .unwrap_or_else(|| GatewayServer::app_origin(app_id));
-                    let (spawned_pid, stop_token, watch_task) = self.spawn_runner_window(
-                        app_id,
-                        snap.generation,
-                        &manifest,
-                        &sandbox_dir,
-                        &origin_url,
-                        settings,
-                    )?;
-                    let unattached = {
-                        let mut guard = self
-                            .apps
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        match guard.get_mut(app_id) {
-                            Some(entry)
-                                if entry.generation == snap.generation
-                                    && !self.is_shutting_down() =>
-                            {
-                                entry.runner_pid = Some(spawned_pid);
-                                entry.runner_stop = Some(stop_token);
-                                entry.runner_task = Some(watch_task);
-                                None
+                if open_window && snap.kind == AppKind::Web {
+                    if runner_pid.is_none() {
+                        let origin_url = snap
+                            .origin
+                            .clone()
+                            .unwrap_or_else(|| GatewayServer::app_origin(app_id));
+                        let (spawned_pid, stop_token, watch_task) = self.spawn_runner_window(
+                            app_id,
+                            snap.generation,
+                            &manifest,
+                            &sandbox_dir,
+                            &origin_url,
+                            settings,
+                        )?;
+                        let unattached = {
+                            let mut guard = self
+                                .apps
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            match guard.get_mut(app_id) {
+                                Some(entry)
+                                    if entry.generation == snap.generation
+                                        && !self.is_shutting_down() =>
+                                {
+                                    entry.runner_pid = Some(spawned_pid);
+                                    entry.runner_stop = Some(stop_token);
+                                    entry.runner_task = Some(watch_task);
+                                    None
+                                }
+                                _ => Some((stop_token, watch_task)),
                             }
-                            _ => Some((stop_token, watch_task)),
+                        };
+                        if let Some((stop_tok, task)) = unattached {
+                            stop_tok.cancel();
+                            let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+                        } else {
+                            runner_pid = Some(spawned_pid);
                         }
-                    };
-                    if let Some((stop_tok, task)) = unattached {
-                        stop_tok.cancel();
-                        let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
-                    } else {
-                        runner_pid = Some(spawned_pid);
+                    } else if let Err(err) = window_hub.focus_window(app_id).await {
+                        eprintln!("appkilnd: failed to focus runner window for '{app_id}': {err}");
                     }
                 }
                 return Ok(LaunchOutcome {
@@ -1882,48 +1892,31 @@ impl ManagedAppSupervisor {
         fs::create_dir_all(&user_data_dir)
             .map_err(|e| format!("failed to create webview data dir: {e}"))?;
 
-        let width = manifest.window.width.max(320).to_string();
-        let height = manifest.window.height.max(240).to_string();
         let title = if manifest.window.title.trim().is_empty() {
             &manifest.name
         } else {
             &manifest.window.title
         };
         let border = BorderStyle::new(settings.border_visible, settings.border_width_px);
-        let border_width = border.width_px.to_string();
-        let border_visible = if border.visible { "true" } else { "false" };
+        let args = build_web_runner_args(
+            app_id,
+            title,
+            origin_url,
+            &user_data_dir,
+            self.gateway.pac_url(),
+            manifest.window.width,
+            manifest.window.height,
+            &self.daemon_pipe,
+            border,
+            sandbox_dir,
+        );
 
         let mut cmd = Command::new(&runner_exe);
-        cmd.args([
-            "--mode",
-            "web",
-            "--app-id",
-            app_id,
-            "--title",
-            title,
-            "--url",
-            origin_url,
-        ])
-        .arg("--user-data-dir")
-        .arg(&user_data_dir)
-        .args([
-            "--pac-url",
-            self.gateway.pac_url(),
-            "--width",
-            &width,
-            "--height",
-            &height,
-            "--pipe",
-            &self.daemon_pipe,
-            "--border-width",
-            &border_width,
-            "--border-visible",
-            border_visible,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
 
         let mut child = cmd
             .spawn()
@@ -2523,6 +2516,51 @@ pub(crate) fn webview2_user_data_dir(sandbox_dir: &Path) -> PathBuf {
     sandbox_dir.join("webview2")
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_web_runner_args(
+    app_id: &str,
+    title: &str,
+    origin_url: &str,
+    user_data_dir: &Path,
+    pac_url: &str,
+    width: u32,
+    height: u32,
+    daemon_pipe: &str,
+    border: BorderStyle,
+    sandbox_dir: &Path,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--mode".into(),
+        "web".into(),
+        "--app-id".into(),
+        app_id.into(),
+        "--title".into(),
+        title.into(),
+        "--url".into(),
+        origin_url.into(),
+        "--user-data-dir".into(),
+        user_data_dir.as_os_str().to_os_string(),
+        "--pac-url".into(),
+        pac_url.into(),
+        "--width".into(),
+        width.max(320).to_string().into(),
+        "--height".into(),
+        height.max(240).to_string().into(),
+        "--pipe".into(),
+        daemon_pipe.into(),
+        "--border-width".into(),
+        border.width_px.to_string().into(),
+        "--border-visible".into(),
+        if border.visible { "true" } else { "false" }.into(),
+    ];
+    let icon_path = sandbox_dir.join(".kiln").join("icon.ico");
+    if is_safe_file_within(sandbox_dir, &icon_path) {
+        args.push("--icon".into());
+        args.push(icon_path.into_os_string());
+    }
+    args
+}
+
 pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<KilnManifest, String> {
     let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
     if !is_safe_file_within(sandbox_dir, &sandbox_manifest) {
@@ -2763,6 +2801,272 @@ fn focus_visible_window_for_pids(_pids: &[u32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_web_runner_args_passes_icon_only_when_safe_file_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sb = tmp.path().join("sandbox");
+        let kiln_dir = sb.join(".kiln");
+        let udata = webview2_user_data_dir(&sb);
+        fs::create_dir_all(&kiln_dir).unwrap();
+
+        let args_without_icon = build_web_runner_args(
+            "demo",
+            "Demo",
+            "http://demo.kiln.local",
+            &udata,
+            "http://127.0.0.1:9999/proxy.pac",
+            1000,
+            700,
+            r"\\.\pipe\appkilnd-test",
+            BorderStyle::new(true, 2),
+            &sb,
+        );
+        assert!(
+            !args_without_icon.iter().any(|a| a == "--icon"),
+            "missing icon.ico must not emit --icon"
+        );
+
+        let icon_path = kiln_dir.join("icon.ico");
+        fs::write(&icon_path, b"ico-bytes").unwrap();
+        let args_with_icon = build_web_runner_args(
+            "demo",
+            "Demo",
+            "http://demo.kiln.local",
+            &udata,
+            "http://127.0.0.1:9999/proxy.pac",
+            1000,
+            700,
+            r"\\.\pipe\appkilnd-test",
+            BorderStyle::new(true, 2),
+            &sb,
+        );
+        let icon_idx = args_with_icon
+            .iter()
+            .position(|a| a == "--icon")
+            .expect("safe icon.ico must emit --icon");
+        assert_eq!(args_with_icon[icon_idx + 1], icon_path.as_os_str());
+    }
+
+    #[tokio::test]
+    async fn launch_app_focuses_already_running_static_dist_web_runner() {
+        use async_trait::async_trait;
+        use kiln_ipc::{IpcServer, RpcError, RpcHandler};
+        use serde_json::Value;
+
+        struct FocusHandler {
+            calls: Arc<StdMutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl RpcHandler for FocusHandler {
+            async fn handle(&self, method: &str, _params: Value) -> Result<Value, RpcError> {
+                self.calls.lock().unwrap().push(method.to_string());
+                Ok(serde_json::json!({ "ok": true }))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "focus-static";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        fs::create_dir_all(sandbox_dir.join("workspace")).unwrap();
+        let manifest = KilnManifest::sample_web(app_id, "Focus Static");
+        manifest.save(&sandbox_dir.join("kiln.manifest.json")).unwrap();
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let settings = Settings::default();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), settings.clone()));
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(driver),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-focus-static".into(),
+            CancellationToken::new(),
+        ));
+
+        let control_pipe = format!(r"\\.\pipe\appkiln-runner-static-{}", uuid::Uuid::new_v4());
+        let server = IpcServer::bind(&control_pipe).unwrap();
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let handler = Arc::new(FocusHandler {
+            calls: Arc::clone(&calls),
+        });
+        let shutdown = CancellationToken::new();
+        let srv_shutdown = shutdown.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = server.serve(handler, srv_shutdown).await;
+        });
+
+        let window_hub = WindowHub::new();
+        window_hub.register_control(app_id, 5555, 0, control_pipe, kiln_window::WindowMode::Web);
+        supervisor.apps.lock().unwrap().insert(
+            app_id.to_string(),
+            ManagedAppEntry {
+                app_id: app_id.to_string(),
+                kind: AppKind::Web,
+                serve_mode: ServeMode::StaticDist,
+                handle_id: None,
+                root_pid: 0,
+                origin: Some(GatewayServer::app_origin(app_id)),
+                runner_pid: Some(5555),
+                runner_stop: None,
+                runner_task: None,
+                overlay_pid: None,
+                overlay_stop: None,
+                overlay_task: None,
+                generation: 1,
+                backend_watch_stop: CancellationToken::new(),
+                backend_watch_task: None,
+            },
+        );
+
+        let outcome = supervisor
+            .launch_app(
+                &root,
+                &settings,
+                app_id,
+                Some(AppState::Installed),
+                true,
+                false,
+                &window_hub,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.serve_mode, ServeMode::StaticDist);
+        assert_eq!(outcome.runner_pid, Some(5555));
+        assert_eq!(*calls.lock().unwrap(), vec!["focus_window".to_string()]);
+
+        shutdown.cancel();
+        let _ = srv_task.await;
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_app_focuses_already_running_dev_server_web_runner() {
+        use async_trait::async_trait;
+        use kiln_ipc::{IpcServer, RpcError, RpcHandler};
+        use serde_json::Value;
+
+        struct FocusHandler {
+            calls: Arc<StdMutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl RpcHandler for FocusHandler {
+            async fn handle(&self, method: &str, _params: Value) -> Result<Value, RpcError> {
+                self.calls.lock().unwrap().push(method.to_string());
+                Ok(serde_json::json!({ "ok": true }))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "focus-dev";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        let workspace = sandbox_dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("keep.js"), "setTimeout(() => {}, 10000);\n").unwrap();
+        let mut manifest = KilnManifest::sample_web(app_id, "Focus Dev");
+        manifest.start.cmd = "node".into();
+        manifest.start.args = vec!["keep.js".into()];
+        manifest.save(&sandbox_dir.join("kiln.manifest.json")).unwrap();
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let settings = Settings::default();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), settings.clone()));
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(Arc::clone(&driver)),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-focus-dev".into(),
+            CancellationToken::new(),
+        ));
+
+        let sandbox_ctx = SandboxContext {
+            app_id: app_id.to_string(),
+            sandbox_dir: sandbox_dir.clone(),
+            manifest: manifest.clone(),
+            settings: settings.clone(),
+            extra_env: HashMap::new(),
+        };
+        let handle = driver
+            .launch_app(
+                &sandbox_ctx,
+                &LaunchSpec {
+                    program: PathBuf::from("node"),
+                    args: vec!["keep.js".into()],
+                    cwd: workspace,
+                    env: HashMap::new(),
+                    hide_window: true,
+                    allocate_port: true,
+                    log_file: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let control_pipe = format!(r"\\.\pipe\appkiln-runner-dev-{}", uuid::Uuid::new_v4());
+        let server = IpcServer::bind(&control_pipe).unwrap();
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let handler = Arc::new(FocusHandler {
+            calls: Arc::clone(&calls),
+        });
+        let shutdown = CancellationToken::new();
+        let srv_shutdown = shutdown.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = server.serve(handler, srv_shutdown).await;
+        });
+
+        let window_hub = WindowHub::new();
+        window_hub.register_control(app_id, 6666, 0, control_pipe, kiln_window::WindowMode::Web);
+        supervisor.apps.lock().unwrap().insert(
+            app_id.to_string(),
+            ManagedAppEntry {
+                app_id: app_id.to_string(),
+                kind: AppKind::Web,
+                serve_mode: ServeMode::DevServer,
+                handle_id: Some(handle.id.clone()),
+                root_pid: handle.root_pid,
+                origin: Some(GatewayServer::app_origin(app_id)),
+                runner_pid: Some(6666),
+                runner_stop: None,
+                runner_task: None,
+                overlay_pid: None,
+                overlay_stop: None,
+                overlay_task: None,
+                generation: 1,
+                backend_watch_stop: CancellationToken::new(),
+                backend_watch_task: None,
+            },
+        );
+
+        let outcome = supervisor
+            .launch_app(
+                &root,
+                &settings,
+                app_id,
+                Some(AppState::Draft),
+                true,
+                false,
+                &window_hub,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.serve_mode, ServeMode::DevServer);
+        assert_eq!(outcome.runner_pid, Some(6666));
+        assert_eq!(*calls.lock().unwrap(), vec!["focus_window".to_string()]);
+
+        let _ = driver.terminate_tree(&handle.id).await;
+        shutdown.cancel();
+        let _ = srv_task.await;
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
 
     #[test]
     fn focus_visible_window_for_empty_pids_returns_false() {

@@ -297,6 +297,32 @@ impl WindowHub {
         }
     }
 
+    pub async fn focus_window(&self, app_id: &str) -> Result<bool, String> {
+        let Some(control_hwnd) = ({
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.controls.get(app_id).map(|e| e.hwnd)
+        }) else {
+            return Ok(false);
+        };
+
+        match self.call_runner_control(app_id, "focus_window", json!({})).await {
+            Ok(_) => Ok(true),
+            Err(rpc_err) => {
+                if control_hwnd != 0 {
+                    if let Ok(true) =
+                        tokio::task::spawn_blocking(move || focus_hwnd(control_hwnd)).await
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(rpc_err)
+            }
+        }
+    }
+
     pub async fn set_element_pick_mode(&self, app_id: &str, enabled: bool) -> Result<bool, String> {
         let mode = {
             let inner = self
@@ -490,9 +516,91 @@ fn query_window_visibility(_hwnd: usize) -> (bool, bool) {
     (false, false)
 }
 
+#[cfg(windows)]
+fn focus_hwnd(hwnd: usize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindow, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
+    };
+    let handle = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: Win32 window queries and activation APIs tolerate invalid/stale HWNDs.
+    unsafe {
+        if !IsWindow(handle).as_bool() {
+            return false;
+        }
+        if IsIconic(handle).as_bool() {
+            let _ = ShowWindowAsync(handle, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(handle);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_hwnd(_hwnd: usize) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use kiln_ipc::{IpcServer, RpcError, RpcHandler};
+    use tokio_util::sync::CancellationToken;
+
+    struct FocusMockHandler {
+        methods: Arc<StdMutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl RpcHandler for FocusMockHandler {
+        async fn handle(&self, method: &str, _params: Value) -> Result<Value, RpcError> {
+            self.methods.lock().unwrap().push(method.to_string());
+            match method {
+                "focus_window" => Ok(json!({ "ok": true })),
+                other => Err(RpcError::method_not_found(other)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn focus_window_returns_false_when_unregistered_and_calls_runner_rpc() {
+        let hub = WindowHub::new();
+        assert_eq!(hub.focus_window("missing").await.unwrap(), false);
+
+        let pipe = format!(r"\\.\pipe\appkiln-runner-focus-{}", uuid::Uuid::new_v4());
+        let server = IpcServer::bind(&pipe).unwrap();
+        let methods = Arc::new(StdMutex::new(Vec::new()));
+        let handler = Arc::new(FocusMockHandler {
+            methods: Arc::clone(&methods),
+        });
+        let shutdown = CancellationToken::new();
+        let srv_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            let _ = server.serve(handler, srv_shutdown).await;
+        });
+
+        hub.register_control("focus-demo", 1234, 0, pipe, WindowMode::Web);
+        assert_eq!(hub.focus_window("focus-demo").await.unwrap(), true);
+        assert_eq!(*methods.lock().unwrap(), vec!["focus_window".to_string()]);
+
+        shutdown.cancel();
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn focus_window_returns_err_and_drops_stale_entry_when_pipe_dead_and_hwnd_zero() {
+        let hub = WindowHub::new();
+        let pipe = format!(r"\\.\pipe\appkiln-runner-dead-{}", uuid::Uuid::new_v4());
+        hub.register_control("stale-demo", 9999, 0, pipe, WindowMode::Web);
+        assert!(hub.focus_window("stale-demo").await.is_err());
+        assert_eq!(hub.focus_window("stale-demo").await.unwrap(), false);
+    }
+
+    #[test]
+    fn focus_hwnd_returns_false_for_zero() {
+        assert!(!focus_hwnd(0));
+    }
 
     #[test]
     fn validate_local_pipe_name_rejects_remote_or_malformed_pipes() {
