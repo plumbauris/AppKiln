@@ -331,6 +331,14 @@ async fn win_userland_sandbox_resolves_managed_runtime_execs_and_terminates_tree
     assert!(caps.supports_job_objects);
     assert!(caps.supports_gui_windows);
 
+    // Stage cached managed Python under <KilnRoot>/store/uv-python so ensure_runtimes stays offline.
+    let cached_py_dir = root
+        .store_dir()
+        .join("uv-python")
+        .join("cpython-3.12.0-windows-x86_64-none");
+    std::fs::create_dir_all(&cached_py_dir).unwrap();
+    std::fs::write(cached_py_dir.join("python.exe"), b"cached-python").unwrap();
+
     // Cached runtime passes ensure_runtimes without hitting network
     driver
         .ensure_runtimes(

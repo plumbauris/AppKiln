@@ -13,9 +13,12 @@ pub use importer::{
     import_source, list_builtin_templates, BuiltinTemplateInfo, ImportResult, ImportSource,
 };
 pub use onboarding::{
-    wait_for_visible_window, ByokProxyProvisioner, OnboardingConfig, OnboardingDeps,
-    OnboardingEvent, OnboardingEventSink, OnboardingOrchestrator, OnboardingOutcome,
-    OnboardingPhase, SecretPrompter, SecretSubmission,
+    approved_start_path, is_safe_manifest_start_command, load_approved_start,
+    matches_approved_start, resolve_trusted_runtime_stem, save_approved_start,
+    wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner, OnboardingConfig,
+    OnboardingDeps, OnboardingEvent, OnboardingEventSink, OnboardingOrchestrator,
+    OnboardingOutcome, OnboardingPhase, SecretPrompter, SecretSubmission,
+    APPROVED_START_FILENAME,
 };
 pub use policy::{
     ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate,

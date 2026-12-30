@@ -230,7 +230,7 @@ export function AppSecretsModal({
           e.preventDefault();
         }
       }}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
     >
       <div
         className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
@@ -422,6 +422,20 @@ export function AppSecretsModal({
                 </button>
               )}
             </div>
+            {status !== null && !status.byok_supported && (
+              <p
+                role="note"
+                className="mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs leading-relaxed"
+                style={{
+                  borderColor: "var(--kiln-amber)",
+                  backgroundColor: "var(--kiln-amber-soft)",
+                  color: "var(--kiln-amber)",
+                }}
+              >
+                <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{t("secrets.byok.unsupportedProviderNotice")}</span>
+              </p>
+            )}
           </section>
 
           {/* Declared / detected secrets */}

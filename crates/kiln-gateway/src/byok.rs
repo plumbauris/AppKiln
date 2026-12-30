@@ -140,6 +140,39 @@ impl ByokRegistry {
         guard.contains_key(&normalize_app_id(app_id))
     }
 
+    pub(crate) fn update_upstream(
+        &self,
+        app_id: &str,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<(), GatewayError> {
+        if upstream.provider == AiProviderKind::OpenAiCompatible {
+            validate_upstream_base_url(&upstream.base_url)?;
+        }
+        let normalized = normalize_app_id(app_id);
+        let redactor = SecretRedactor::new([upstream.api_key.clone()]);
+        let mut guard = self.inner.leases.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(&normalized) {
+            entry.upstream = upstream;
+            entry.redactor = redactor;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_all_upstreams(
+        &self,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<(), GatewayError> {
+        if upstream.provider == AiProviderKind::OpenAiCompatible {
+            validate_upstream_base_url(&upstream.base_url)?;
+        }
+        let mut guard = self.inner.leases.write().unwrap_or_else(|e| e.into_inner());
+        for entry in guard.values_mut() {
+            entry.upstream = upstream.clone();
+            entry.redactor = SecretRedactor::new([upstream.api_key.clone()]);
+        }
+        Ok(())
+    }
+
     fn verify(&self, app_id: &str, presented_token: &str) -> AuthResult {
         let guard = self.inner.leases.read().unwrap_or_else(|e| e.into_inner());
         let mut matched: Option<(String, ByokEntry)> = None;

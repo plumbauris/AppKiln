@@ -1048,6 +1048,17 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         serde_json::to_vec_pretty(&slow_manifest).unwrap(),
     )
     .unwrap();
+    fs::create_dir_all(sandbox_dir.join(".kiln")).unwrap();
+    fs::write(
+        sandbox_dir.join(".kiln").join("approved_start.json"),
+        serde_json::to_vec_pretty(&json!({
+            "cmd": "python",
+            "args": ["-u", "slow.py", "{{PORT}}"],
+            "cwd": "."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 
     // Start slow launch on a dedicated client connection.
     let launch_pipe = pipe.clone();
@@ -1107,4 +1118,171 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
     drop(client);
     assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
     let _ = daemon.wait();
+}
+
+#[tokio::test]
+async fn launch_app_rejects_tampered_yellow_start_and_byok_live_updates_and_status_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let fixture = tmp.path().join("byok-live-py");
+    write_byok_python_fixture(&fixture);
+
+    let (mock_url_1, seen_auth_1, mock_task_1) = spawn_mock_openai_server().await;
+    let (mock_url_2, seen_auth_2, mock_task_2) = spawn_mock_openai_server().await;
+    let pipe = format!(r"\\.\pipe\appkilnd-m1-livebyok-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 30);
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+    let gateway_port = status["gateway_port"].as_u64().unwrap() as u16;
+
+    client
+        .call(
+            "update_settings",
+            json!({
+                "ai": { "provider": "openai_compatible", "model": "gpt-4o-mini", "baseUrl": mock_url_1 }
+            }),
+        )
+        .await
+        .unwrap();
+    client
+        .call("set_secret", json!({ "key": "OPENAI_API_KEY", "value": "sk-key-one-111" }))
+        .await
+        .unwrap();
+
+    let imported = client
+        .call(
+            "import_source",
+            json!({ "source_type": "local_dir", "path": fixture.to_string_lossy(), "name": "LiveByok" }),
+        )
+        .await
+        .unwrap();
+    let job_id = imported["job_id"].as_str().unwrap().to_string();
+    let app_id = imported["app_id"].as_str().unwrap().to_string();
+
+    wait_for_job_condition(&mut client, &job_id, Duration::from_secs(15), |j| {
+        j["phase"]["phase"] == "awaiting_secrets"
+    })
+    .await;
+    client
+        .call(
+            "submit_app_secrets",
+            json!({
+                "app_id": app_id,
+                "job_id": job_id,
+                "secrets": { "MY_APP_SECRET": "app-sec-1" },
+                "enable_byok_proxy": true
+            }),
+        )
+        .await
+        .unwrap();
+    let waiting_approval = wait_for_job_condition(&mut client, &job_id, Duration::from_secs(15), |j| {
+        j["pending_approval"].is_object()
+    })
+    .await;
+    client
+        .call(
+            "respond_approval",
+            json!({
+                "job_id": job_id,
+                "approval_id": waiting_approval["pending_approval"]["id"],
+                "decision": "allow_once"
+            }),
+        )
+        .await
+        .unwrap();
+    let ready = poll_job(&mut client, &job_id, Duration::from_secs(20)).await;
+    assert_eq!(ready["phase"]["phase"], "ready", "job failed: {ready}");
+
+    let sec_status_openai = client
+        .call("get_app_secret_status", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(sec_status_openai["byok_supported"], true);
+
+    let http = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{gateway_port}")).unwrap())
+        .build()
+        .unwrap();
+    let origin = format!("http://{app_id}.kiln.local/probe-byok");
+    let p1: Value = http.get(&origin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(p1["status"], 200);
+    assert!(seen_auth_1.lock().unwrap().iter().any(|h| h == "Bearer sk-key-one-111"));
+
+    // Live-update settings.ai AND OPENAI_API_KEY without restarting the app!
+    client
+        .call(
+            "update_settings",
+            json!({
+                "ai": { "provider": "openai_compatible", "model": "gpt-4o-mini", "baseUrl": mock_url_2 }
+            }),
+        )
+        .await
+        .unwrap();
+    client
+        .call("set_secret", json!({ "key": "OPENAI_API_KEY", "value": "sk-key-two-222" }))
+        .await
+        .unwrap();
+    let p2: Value = http.get(&origin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(p2["status"], 200);
+    assert!(
+        seen_auth_2.lock().unwrap().iter().any(|h| h == "Bearer sk-key-two-222"),
+        "expected live-updated BYOK lease to hit upstream 2 with key 2; saw {:?}",
+        seen_auth_2.lock().unwrap()
+    );
+
+    // Switching to Anthropic flips byok_supported to false and active proxy returns 501.
+    client
+        .call(
+            "update_settings",
+            json!({ "ai": { "provider": "anthropic", "model": "claude-sonnet-4-5", "baseUrl": null } }),
+        )
+        .await
+        .unwrap();
+    let sec_status_ant = client
+        .call("get_app_secret_status", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(sec_status_ant["byok_supported"], false);
+    let p3: Value = http.get(&origin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(p3["status"], 501);
+
+    // Stop app, tamper with kiln.manifest.json start args without updating approved_start.json -> rejected.
+    client.call("stop_app", json!({ "app_id": app_id })).await.unwrap();
+    let sandbox_dir = root.join("sandboxes").join(&app_id);
+    let manifest_path = sandbox_dir.join("kiln.manifest.json");
+    let mut manifest_val: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest_val["start"]["args"] = json!(["-c", "print('tampered')"]);
+    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest_val).unwrap()).unwrap();
+
+    let err = client
+        .call("launch_app", json!({ "app_id": app_id, "open_window": false }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("requires re-approval"),
+        "expected re-approval error, got: {err}"
+    );
+
+    // Deleting sandbox root kiln.manifest.json must NOT fall back to workspace/kiln.manifest.json.
+    fs::remove_file(&manifest_path).unwrap();
+    let err_missing = client
+        .call("launch_app", json!({ "app_id": app_id, "open_window": false }))
+        .await
+        .unwrap_err();
+    assert!(
+        err_missing.to_string().contains("no safe kiln.manifest.json"),
+        "expected missing sandbox manifest error, got: {err_missing}"
+    );
+
+    client.call("delete_app", json!({ "app_id": app_id })).await.unwrap();
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+    mock_task_1.abort();
+    mock_task_2.abort();
 }

@@ -682,3 +682,25 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         other => panic!("expected Unsupported Rust repo with helper script, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn import_local_dir_rejects_self_recursive_destination_inside_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("my-src");
+    write_file(&src.join("index.html"), "<h1>ok</h1>");
+    let nested_root = KilnRoot::new(src.join("nested-kiln")).unwrap();
+
+    let err = import_source(
+        &nested_root,
+        &ImportSource::LocalDir { path: src.clone() },
+        None,
+        &git_exe(),
+        &MirrorConfig::default(),
+    )
+    .await
+    .expect_err("importing source into a KilnRoot inside itself must fail");
+    assert!(
+        matches!(err, kiln_agent::AgentError::InvalidConfig(_)),
+        "expected InvalidConfig, got {err:?}"
+    );
+}

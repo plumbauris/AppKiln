@@ -9,8 +9,9 @@ use crate::scanner::{scan_workspace, CompatibilityVerdict, ScanReport};
 use crate::tools::WorkspaceToolbox;
 use async_trait::async_trait;
 use kiln_core::{
-    AppKind, KilnManifest, KilnRoot, ManifestCommand, ReadinessSpec, RuntimeSpec,
-    SecretRequirement, SecretRedactor, SecretStore, Settings, WindowSpec,
+    is_protected_manifest_env_key, AppKind, KilnManifest, KilnRoot, ManifestCommand,
+    ReadinessSpec, RuntimeSpec, SecretRequirement, SecretRedactor, SecretStore, Settings,
+    WindowSpec,
 };
 use kiln_sandbox::{
     CommandSpec, LaunchSpec, PortBroker, ProgressEvent, ProgressSink, RunningSandboxHandle,
@@ -34,6 +35,111 @@ const MAX_LOG_TAIL_BYTES: usize = 32 * 1024;
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_TOOL_SUMMARY_CHARS: usize = 240;
+const OVERSIZED_LOG_LINE_PLACEHOLDER: &str =
+    "...[single log line exceeded tail buffer; omitted for secret safety]...";
+pub const APPROVED_START_FILENAME: &str = "approved_start.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedStartRecord {
+    pub cmd: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+}
+
+impl ApprovedStartRecord {
+    pub fn from_manifest(manifest: &KilnManifest) -> Self {
+        let cwd = normalize_approved_cwd(manifest.start.cwd.as_deref());
+        Self {
+            cmd: manifest.start.cmd.trim().to_string(),
+            args: manifest.start.args.clone(),
+            cwd,
+        }
+    }
+}
+
+fn normalize_approved_cwd(raw: Option<&str>) -> String {
+    let normalized = raw.unwrap_or(".").trim().replace('\\', "/");
+    if normalized.is_empty() {
+        ".".into()
+    } else {
+        normalized
+    }
+}
+
+pub fn approved_start_path(sandbox_dir: &Path) -> PathBuf {
+    sandbox_dir.join(".kiln").join(APPROVED_START_FILENAME)
+}
+
+pub fn save_approved_start(
+    sandbox_dir: &Path,
+    manifest: &KilnManifest,
+) -> Result<(), AgentError> {
+    let sb_meta = fs::symlink_metadata(sandbox_dir)
+        .map_err(|e| AgentError::ToolExecution(format!("cannot inspect sandbox dir: {e}")))?;
+    if is_reparse_or_symlink(&sb_meta) {
+        return Err(AgentError::PolicyDenied(
+            "sandbox directory must not be a symlink or reparse point".into(),
+        ));
+    }
+    let kiln_dir = sandbox_dir.join(".kiln");
+    if let Ok(meta) = fs::symlink_metadata(&kiln_dir) {
+        if is_reparse_or_symlink(&meta) {
+            return Err(AgentError::PolicyDenied(
+                ".kiln directory must not be a symlink or reparse point".into(),
+            ));
+        }
+    } else {
+        fs::create_dir_all(&kiln_dir)
+            .map_err(|e| AgentError::ToolExecution(format!("failed creating .kiln dir: {e}")))?;
+    }
+    let path = approved_start_path(sandbox_dir);
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if is_reparse_or_symlink(&meta) {
+            return Err(AgentError::PolicyDenied(
+                "approved_start.json must not be a symlink or reparse point".into(),
+            ));
+        }
+    }
+    let record = ApprovedStartRecord::from_manifest(manifest);
+    let bytes = serde_json::to_vec_pretty(&record)
+        .map_err(|e| AgentError::ToolExecution(format!("failed encoding approved start: {e}")))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)
+        .map_err(|e| AgentError::ToolExecution(format!("failed writing approved start: {e}")))?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AgentError::ToolExecution(format!(
+            "failed committing approved start: {err}"
+        )));
+    }
+    Ok(())
+}
+
+pub fn load_approved_start(sandbox_dir: &Path) -> Option<ApprovedStartRecord> {
+    let sb_meta = fs::symlink_metadata(sandbox_dir).ok()?;
+    if is_reparse_or_symlink(&sb_meta) || !sb_meta.is_dir() {
+        return None;
+    }
+    let kiln_dir = sandbox_dir.join(".kiln");
+    let kiln_meta = fs::symlink_metadata(&kiln_dir).ok()?;
+    if is_reparse_or_symlink(&kiln_meta) || !kiln_meta.is_dir() {
+        return None;
+    }
+    let path = approved_start_path(sandbox_dir);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn matches_approved_start(sandbox_dir: &Path, manifest: &KilnManifest) -> bool {
+    let Some(saved) = load_approved_start(sandbox_dir) else {
+        return false;
+    };
+    saved == ApprovedStartRecord::from_manifest(manifest)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
@@ -292,6 +398,7 @@ impl OnboardingOrchestrator {
             .collect();
         let mut byok_env: HashMap<String, String> = HashMap::new();
         let mut byok_enabled = false;
+        let mut dismissed_optional_secrets: HashSet<String> = HashSet::new();
         *redactor = build_secret_redactor(&secret_env, &byok_env);
 
         let mut initial_reqs = report.detected_secrets.clone();
@@ -305,6 +412,7 @@ impl OnboardingOrchestrator {
             &mut secret_env,
             &mut byok_env,
             &mut byok_enabled,
+            &mut dismissed_optional_secrets,
             redactor,
             &cancel,
         )
@@ -398,6 +506,7 @@ impl OnboardingOrchestrator {
                         &mut secret_env,
                         &mut byok_env,
                         &mut byok_enabled,
+                        &mut dismissed_optional_secrets,
                         redactor,
                         &cancel,
                     )
@@ -407,10 +516,15 @@ impl OnboardingOrchestrator {
 
             match attempt_result {
                 Ok((manifest, running_handle, origin)) => {
-                    // Commit final snapshot before declaring Ready; clean up process if commit/cancel fails.
+                    // Persist approved start record and commit final snapshot before declaring Ready;
+                    // clean up process if either step or cancellation fails.
                     if cancel.is_cancelled() {
                         terminate_tree_quiet(self.deps.driver.as_ref(), &running_handle.id).await;
                         return Err(AgentError::Cancelled);
+                    }
+                    if let Err(err) = save_approved_start(&imported.sandbox_dir, &manifest) {
+                        terminate_tree_quiet(self.deps.driver.as_ref(), &running_handle.id).await;
+                        return Err(err);
                     }
                     if let Err(err) = commit_snapshot_blocking(
                         snapshot.clone(),
@@ -533,6 +647,7 @@ impl OnboardingOrchestrator {
         secret_env: &mut HashMap<String, String>,
         byok_env: &mut HashMap<String, String>,
         byok_enabled: &mut bool,
+        dismissed_optional_secrets: &mut HashSet<String>,
         redactor: &mut SecretRedactor,
         cancel: &CancellationToken,
     ) -> Result<(KilnManifest, RunningSandboxHandle, Option<String>), AttemptFailure> {
@@ -544,6 +659,7 @@ impl OnboardingOrchestrator {
             secret_env,
             byok_env,
             byok_enabled,
+            dismissed_optional_secrets,
             redactor,
             cancel,
         )
@@ -761,6 +877,7 @@ impl OnboardingOrchestrator {
         secret_env: &mut HashMap<String, String>,
         byok_env: &mut HashMap<String, String>,
         byok_enabled: &mut bool,
+        dismissed_optional_secrets: &mut HashSet<String>,
         redactor: &mut SecretRedactor,
         cancel: &CancellationToken,
     ) -> Result<(), AgentError> {
@@ -768,6 +885,9 @@ impl OnboardingOrchestrator {
         let mut missing = Vec::new();
         for req in reqs {
             if !seen.insert(req.env.clone()) {
+                continue;
+            }
+            if req.optional && dismissed_optional_secrets.contains(&req.env) {
                 continue;
             }
             let already_set = secret_env
@@ -807,9 +927,10 @@ impl OnboardingOrchestrator {
         let submission = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-            res = prompter.request_secrets(app_id, missing) => res?,
+            res = prompter.request_secrets(app_id, missing.clone()) => res?,
         };
 
+        let mut provided_keys = HashSet::new();
         for (key, value) in submission.env_values {
             let trimmed_key = key.trim();
             if trimmed_key.is_empty() || trimmed_key.contains('\0') || trimmed_key.contains('=') {
@@ -823,7 +944,17 @@ impl OnboardingOrchestrator {
             SecretStore::set_secret(secrets_path, trimmed_key, &value).map_err(|e| {
                 AgentError::ToolExecution(format!("failed to persist secret {trimmed_key}: {e}"))
             })?;
+            provided_keys.insert(trimmed_key.to_string());
             secret_env.insert(trimmed_key.to_string(), value);
+        }
+
+        for req in &missing {
+            if req.optional
+                && !provided_keys.contains(&req.env)
+                && !(submission.enable_byok_proxy && req.supports_byok_proxy)
+            {
+                dismissed_optional_secrets.insert(req.env.clone());
+            }
         }
 
         if submission.enable_byok_proxy {
@@ -1093,9 +1224,9 @@ pub async fn wait_for_visible_window(
 
 #[cfg(windows)]
 fn has_visible_window_for_pids(pids: &[u32]) -> Result<bool, AgentError> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
     };
 
     struct EnumCtx<'a> {
@@ -1105,15 +1236,30 @@ fn has_visible_window_for_pids(pids: &[u32]) -> Result<bool, AgentError> {
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut EnumCtx<'_>);
-        if IsWindowVisible(hwnd).as_bool() {
-            let mut pid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if ctx.pids.contains(&pid) {
-                ctx.found = true;
-                return BOOL(0);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !ctx.pids.contains(&pid) {
+            return BOOL(1);
+        }
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if class_name.eq_ignore_ascii_case("ConsoleWindowClass") {
+                return BOOL(1);
             }
         }
-        BOOL(1)
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && (rect.right <= rect.left || rect.bottom <= rect.top)
+        {
+            return BOOL(1);
+        }
+        ctx.found = true;
+        BOOL(0)
     }
 
     let pid_set: HashSet<u32> = pids.iter().copied().collect();
@@ -1207,7 +1353,19 @@ fn load_and_normalize_manifest(
         return (None, None);
     };
 
-    let mut manifest = match KilnManifest::load(&path) {
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) => {
+            return (
+                None,
+                Some(format!(
+                    "Ignoring unreadable kiln.manifest.json at {}: {err}",
+                    path.display()
+                )),
+            );
+        }
+    };
+    let mut manifest: KilnManifest = match serde_json::from_str(&raw) {
         Ok(m) => m,
         Err(err) => {
             return (
@@ -1223,6 +1381,15 @@ fn load_and_normalize_manifest(
     let id_changed = manifest.id != app_id;
     if id_changed {
         manifest.id = app_id.to_string();
+    }
+    if let Err(err) = manifest.validate() {
+        return (
+            None,
+            Some(format!(
+                "Ignoring invalid kiln.manifest.json at {}: {err}",
+                path.display()
+            )),
+        );
     }
     if from_workspace || id_changed {
         if let Err(err) = manifest.save(&sandbox_manifest) {
@@ -1285,6 +1452,24 @@ async fn validate_manifest_safety(
     manifest: &KilnManifest,
     cancel: &CancellationToken,
 ) -> Result<(), AgentError> {
+    // Reject manifests attempting to override sandbox-protected environment variables.
+    for (idx, step) in manifest.setup.iter().enumerate() {
+        for key in step.env.keys() {
+            if is_protected_manifest_env_key(key) {
+                return Err(AgentError::PolicyDenied(format!(
+                    "manifest setup[{idx}].env must not set protected environment variable {key:?}"
+                )));
+            }
+        }
+    }
+    for key in manifest.start.env.keys() {
+        if is_protected_manifest_env_key(key) {
+            return Err(AgentError::PolicyDenied(format!(
+                "manifest start.env must not set protected environment variable {key:?}"
+            )));
+        }
+    }
+
     if let Some(cwd) = &manifest.start.cwd {
         policy.check_read_path(cwd)?;
     }
@@ -1293,52 +1478,68 @@ async fn validate_manifest_safety(
         if let Some(cwd) = &step.cwd {
             policy.check_read_path(cwd)?;
         }
-        match policy.classify_command(&step.cmd, &step.args) {
+        let trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &step.cmd);
+        let classify_cmd = trusted_stem.as_deref().unwrap_or(step.cmd.as_str());
+        match policy.classify_command(classify_cmd, &step.args) {
             PolicyDecision::Allow => {}
             PolicyDecision::Deny { reason } => {
                 return Err(AgentError::PolicyDenied(format!(
                     "manifest setup command denied by policy: {reason}"
                 )));
             }
-            PolicyDecision::RequireApproval(req) => {
-                let exempt_green_runtime = req.action_kind == "command_exec"
-                    && resolve_trusted_runtime_stem(root, sandbox_dir, &step.cmd).is_some_and(
-                        |stem| matches!(policy.classify_command(&stem, &step.args), PolicyDecision::Allow),
-                    );
-                if !exempt_green_runtime {
-                    request_approval_cancellable(policy, req, cancel).await?;
+            PolicyDecision::RequireApproval(mut req) => {
+                if classify_cmd != step.cmd {
+                    req.raw_command = format_display_command(&step.cmd, &step.args);
                 }
+                request_approval_cancellable(policy, req, cancel).await?;
             }
         }
     }
 
     ensure_not_cancelled(cancel)?;
-    match policy.classify_command(&manifest.start.cmd, &manifest.start.args) {
+    let start_trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &manifest.start.cmd);
+    let start_classify_cmd = start_trusted_stem
+        .as_deref()
+        .unwrap_or(manifest.start.cmd.as_str());
+    match policy.classify_command(start_classify_cmd, &manifest.start.args) {
         PolicyDecision::Allow => {}
         PolicyDecision::Deny { reason } => {
             return Err(AgentError::PolicyDenied(format!(
                 "manifest start command denied by policy: {reason}"
             )));
         }
-        PolicyDecision::RequireApproval(req) => {
+        PolicyDecision::RequireApproval(mut req) => {
             let start_cwd_rel = manifest.start.cwd.as_deref().unwrap_or(".");
             let exempt_safe_start = req.action_kind == "command_exec"
-                && resolve_trusted_runtime_stem(root, sandbox_dir, &manifest.start.cmd).is_some_and(
-                    |stem| {
-                        is_safe_manifest_start_command(
-                            policy,
-                            &stem,
-                            start_cwd_rel,
-                            &manifest.start.args,
-                        )
-                    },
-                );
+                && start_trusted_stem.as_deref().is_some_and(|stem| {
+                    is_safe_manifest_start_command(
+                        policy,
+                        stem,
+                        start_cwd_rel,
+                        &manifest.start.args,
+                    )
+                });
             if !exempt_safe_start {
+                if start_classify_cmd != manifest.start.cmd {
+                    req.raw_command = format_display_command(&manifest.start.cmd, &manifest.start.args);
+                }
                 request_approval_cancellable(policy, req, cancel).await?;
             }
         }
     }
     Ok(())
+}
+
+fn format_display_command(cmd: &str, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    for token in std::iter::once(cmd).chain(args.iter().map(String::as_str)) {
+        if token.is_empty() || token.chars().any(char::is_whitespace) {
+            parts.push(format!("\"{}\"", token.replace('"', "\\\"")));
+        } else {
+            parts.push(token.to_string());
+        }
+    }
+    parts.join(" ")
 }
 
 async fn request_approval_cancellable(
@@ -1353,11 +1554,11 @@ async fn request_approval_cancellable(
     }
 }
 
-/// Returns the normalized lowercase runtime stem (`python`, `python3`, `node`,
-/// `pnpm`, `npm`, `uv`, etc.) when `cmd` is either a bare command name or a
-/// pre-resolved executable residing in AppKiln's managed `runtimes/` directory
-/// or on the host `PATH` (never inside `sandbox_dir`).
-fn resolve_trusted_runtime_stem(
+/// Returns the normalized lowercase runtime stem (`python`, `python3`, `pythonw`,
+/// `node`, `pnpm`, `npm`, `npx`, `uv`, `git`) when `cmd` is either a bare command
+/// name or a canonical non-reparse executable residing in AppKiln's managed
+/// `runtimes/`, `store/uv-python/`, or on the host `PATH` (never inside `sandbox_dir`).
+pub fn resolve_trusted_runtime_stem(
     root: &KilnRoot,
     sandbox_dir: &Path,
     cmd: &str,
@@ -1379,6 +1580,13 @@ fn resolve_trusted_runtime_stem(
         return Some(stem);
     }
 
+    if !matches!(
+        stem.as_str(),
+        "python" | "python3" | "pythonw" | "node" | "pnpm" | "npm" | "npx" | "uv" | "git"
+    ) {
+        return None;
+    }
+
     let cmd_path = Path::new(trimmed);
     if !cmd_path.is_file() {
         return None;
@@ -1394,6 +1602,11 @@ fn resolve_trusted_runtime_stem(
     }
     if let Ok(canon_runtimes) = fs::canonicalize(root.runtimes_dir()) {
         if canon_cmd.starts_with(&canon_runtimes) {
+            return Some(stem);
+        }
+    }
+    if let Ok(canon_uv_python) = fs::canonicalize(root.store_dir().join("uv-python")) {
+        if canon_cmd.starts_with(&canon_uv_python) {
             return Some(stem);
         }
     }
@@ -1415,7 +1628,7 @@ fn resolve_trusted_runtime_stem(
     None
 }
 
-fn is_safe_manifest_start_command(
+pub fn is_safe_manifest_start_command(
     policy: &ToolPolicyGate,
     stem: &str,
     start_cwd_rel: &str,
@@ -1580,6 +1793,9 @@ fn merge_command_env(
 ) -> HashMap<String, String> {
     let mut env = HashMap::new();
     for (k, v) in cmd_env {
+        if is_protected_manifest_env_key(k) {
+            continue;
+        }
         if secret_overrides.keys().any(|sk| sk.eq_ignore_ascii_case(k)) {
             continue;
         }
@@ -1629,7 +1845,7 @@ fn read_log_tail_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usi
         if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             &buf[pos + 1..]
         } else {
-            &buf[..]
+            return OVERSIZED_LOG_LINE_PLACEHOLDER.to_string();
         }
     } else {
         &buf[..]
@@ -1712,4 +1928,25 @@ fn build_repair_prompt(
          Error summary (redacted):\n{scrubbed_error}{log_section}\n\n\
          Diagnose and fix the root cause with minimal changes using the workspace tools. Do not start long-running servers directly; AppKiln will relaunch and verify readiness after you finish."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_log_tail_redacted_omits_oversized_single_line_secret() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("app.log");
+        let secret = "sk-oversized-single-line-secret-999999";
+        let mut content = vec![b'A'; (MAX_LOG_READ_BYTES as usize) + 64];
+        content.extend_from_slice(secret.as_bytes());
+        fs::write(&log_path, content).unwrap();
+
+        let redactor = SecretRedactor::new([secret.to_string()]);
+        let tail = read_log_tail_redacted(&log_path, &redactor, 50);
+        assert_eq!(tail, OVERSIZED_LOG_LINE_PLACEHOLDER);
+        assert!(!tail.contains(secret));
+        assert!(!tail.contains("999999"));
+    }
 }

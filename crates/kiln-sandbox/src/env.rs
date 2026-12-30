@@ -30,6 +30,10 @@ pub struct EnvBuilder;
 impl EnvBuilder {
     /// Builds a redirected environment map isolating the sandboxed process from
     /// host user profiles, caches, and global Python/Node installations.
+    ///
+    /// Note: `extra_env` is AppKiln's trusted injection channel (secrets and
+    /// BYOK proxy coordinates). Callers must filter untrusted manifest `env`
+    /// maps with `kiln_core::is_protected_manifest_env_key` before merging.
     pub fn build(
         root: &KilnRoot,
         sandbox_dir: &Path,

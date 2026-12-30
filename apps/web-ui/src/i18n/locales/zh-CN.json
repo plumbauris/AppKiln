@@ -317,7 +317,8 @@
       "description": "向应用注入受限的短期回环代理令牌（OPENAI_BASE_URL / OPENAI_API_KEY），真实 AI 服务密钥绝不进入应用进程。",
       "enabledBadge": "代理已启用",
       "revoke": "撤销代理令牌",
-      "revoking": "撤销中…"
+      "revoking": "撤销中…",
+      "unsupportedProviderNotice": "提示：当前激活的是原生 Anthropic/Gemini 协议。M1 的 BYOK 本地代理目前仅转发 OpenAI 兼容接口（非兼容协议请求将返回 501）；如需使用 BYOK 代理，请先在 AI 模型设置中切换为 OpenAI 兼容协议。"
     },
     "onboardingHint": "保存后将立即把配置同步给正在等待的装配任务并继续运行。",
     "errors": {

@@ -150,7 +150,23 @@ export function StudioDashboard({
         });
       void listApps()
         .then((list) => {
-          if (active) setApps(list);
+          if (!active) return;
+          setApps(list);
+          setActiveJobsByApp((prev) => {
+            const importingIds = new Set(
+              list.filter((app) => app.state === "importing").map((app) => app.id),
+            );
+            let changed = false;
+            const next: Record<string, string> = {};
+            for (const [id, jid] of Object.entries(prev)) {
+              if (importingIds.has(id)) {
+                next[id] = jid;
+              } else {
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
         })
         .catch(() => {
           // Ignore transient poll error.

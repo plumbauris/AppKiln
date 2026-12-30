@@ -76,15 +76,21 @@ impl GeminiProvider {
                                     "data": data,
                                 }
                             })),
-                            ContentPart::ToolResult(tr) => out.push(json!({
-                                "functionResponse": {
-                                    "name": tr.name,
-                                    "response": {
+                            ContentPart::ToolResult(tr) => {
+                                let mut fr = serde_json::Map::new();
+                                if !tr.call_id.is_empty() && !tr.call_id.starts_with("gemini-call-") {
+                                    fr.insert("id".into(), json!(tr.call_id));
+                                }
+                                fr.insert("name".into(), json!(tr.name));
+                                fr.insert(
+                                    "response".into(),
+                                    json!({
                                         "result": tr.content,
                                         "is_error": tr.is_error,
-                                    }
-                                }
-                            })),
+                                    }),
+                                );
+                                out.push(json!({ "functionResponse": Value::Object(fr) }));
+                            }
                             ContentPart::ToolCall(_) => {}
                         }
                     }
@@ -95,12 +101,15 @@ impl GeminiProvider {
                     for part in &msg.parts {
                         match part {
                             ContentPart::Text(s) => out.push(json!({ "text": s })),
-                            ContentPart::ToolCall(tc) => out.push(json!({
-                                "functionCall": {
-                                    "name": tc.name,
-                                    "args": tc.arguments,
+                            ContentPart::ToolCall(tc) => {
+                                let mut fc = serde_json::Map::new();
+                                if !tc.id.is_empty() && !tc.id.starts_with("gemini-call-") {
+                                    fc.insert("id".into(), json!(tc.id));
                                 }
-                            })),
+                                fc.insert("name".into(), json!(tc.name));
+                                fc.insert("args".into(), tc.arguments.clone());
+                                out.push(json!({ "functionCall": Value::Object(fc) }));
+                            }
                             _ => {}
                         }
                     }
@@ -143,7 +152,7 @@ impl GeminiProvider {
                     json!({
                         "name": t.name,
                         "description": t.description,
-                        "parameters": t.parameters_schema,
+                        "parametersJsonSchema": t.parameters_schema,
                     })
                 })
                 .collect();
@@ -233,6 +242,9 @@ impl LlmProvider for GeminiProvider {
                     .and_then(Value::as_array)
                 {
                     for part in parts {
+                        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
                         if let Some(text) = part.get("text").and_then(Value::as_str) {
                             if !text.is_empty() {
                                 full_text.push_str(text);

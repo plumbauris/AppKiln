@@ -7,8 +7,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
+use tokio::time::timeout;
 use uuid::Uuid;
 use zip::ZipArchive;
 
@@ -17,6 +18,7 @@ const MAX_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_APP_ID_ALLOC_ATTEMPTS: usize = 32;
 const MAX_STDERR_CHARS: usize = 1024;
+const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
 const UNIX_FILE_TYPE_MASK: u32 = 0o170000;
 const UNIX_REGULAR_FILE_TYPE: u32 = 0o100000;
 const UNIX_DIR_TYPE: u32 = 0o040000;
@@ -517,12 +519,13 @@ async fn clone_git_repo(
     #[cfg(not(windows))]
     let hooks_path = "core.hooksPath=/dev/null";
 
-    let output = Command::new(git_exe)
+    let clone_future = Command::new(git_exe)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
         .env("GIT_ALLOW_PROTOCOL", allow_protocols)
         .args([
             "-c",
@@ -543,8 +546,16 @@ async fn clone_git_repo(
             clone_url,
         ])
         .arg(workspace_dir)
-        .output()
+        .output();
+
+    let output = timeout(GIT_CLONE_TIMEOUT, clone_future)
         .await
+        .map_err(|_| {
+            AgentError::ToolExecution(format!(
+                "git clone timed out after {} seconds",
+                GIT_CLONE_TIMEOUT.as_secs()
+            ))
+        })?
         .map_err(|e| AgentError::ToolExecution(format!("failed to invoke git clone: {e}")))?;
 
     if !output.status.success() {
@@ -643,6 +654,21 @@ fn copy_local_dir_safely(src_root: &Path, dst_root: &Path) -> Result<(), AgentEr
     validate_local_dir_root(src_root)?;
     let canonical_src_root = fs::canonicalize(src_root)
         .map_err(|e| AgentError::ToolExecution(format!("cannot canonicalize source dir: {e}")))?;
+    let first_missing = find_first_missing_ancestor(dst_root);
+    fs::create_dir_all(dst_root)
+        .map_err(|e| AgentError::ToolExecution(format!("failed to create destination dir: {e}")))?;
+    let canonical_dst_root = fs::canonicalize(dst_root)
+        .map_err(|e| AgentError::ToolExecution(format!("cannot canonicalize destination dir: {e}")))?;
+    if canonical_dst_root.starts_with(&canonical_src_root) {
+        if let Some(created_dir) = first_missing {
+            let _ = fs::remove_dir_all(&created_dir);
+        }
+        return Err(AgentError::InvalidConfig(format!(
+            "destination directory ({}) must not be inside source directory ({})",
+            dst_root.display(),
+            src_root.display()
+        )));
+    }
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
     copy_dir_recursive(
@@ -652,6 +678,16 @@ fn copy_local_dir_safely(src_root: &Path, dst_root: &Path) -> Result<(), AgentEr
         &mut file_count,
         &mut total_bytes,
     )
+}
+
+fn find_first_missing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut missing = None;
+    let mut cur = path;
+    while !cur.exists() {
+        missing = Some(cur.to_path_buf());
+        cur = cur.parent()?;
+    }
+    missing
 }
 
 fn copy_dir_recursive(

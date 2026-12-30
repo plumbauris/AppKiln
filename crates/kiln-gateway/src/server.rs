@@ -137,6 +137,21 @@ impl GatewayServer {
         self.byok.has_token(app_id)
     }
 
+    pub fn update_byok_upstream(
+        &self,
+        app_id: &str,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<(), GatewayError> {
+        self.byok.update_upstream(app_id, upstream)
+    }
+
+    pub fn update_all_byok_upstreams(
+        &self,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<(), GatewayError> {
+        self.byok.update_all_upstreams(upstream)
+    }
+
     pub async fn shutdown(self) {
         self.shutdown.cancel();
         let _ = self.task.await;

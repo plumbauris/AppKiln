@@ -9,6 +9,85 @@ pub const MANIFEST_SCHEMA_URL: &str = "https://appkiln.dev/schemas/manifest-v1.j
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_APP_ID_LEN: usize = 64;
 
+/// Environment variable names that manifests (`setup[*].env` and `start.env`)
+/// must never set or override because they control sandbox isolation, dynamic
+/// loaders, package registries/caches, proxies, TLS trust roots, or model
+/// endpoints/credentials. AppKiln's own trusted secret/BYOK layer injects
+/// credentials separately via `SandboxContext.extra_env`.
+pub const PROTECTED_MANIFEST_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "SYSTEMROOT",
+    "WINDIR",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "APPKILN_DATA_DIR",
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "UV_INDEX_URL",
+    "UV_PYTHON_INSTALL_MIRROR",
+    "PIP_CACHE_DIR",
+    "PIP_INDEX_URL",
+    "NPM_CONFIG_CACHE",
+    "NPM_CONFIG_REGISTRY",
+    "PNPM_HOME",
+    "PNPM_STORE_DIR",
+    "PNPM_STORE_PATH",
+    "COREPACK_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONUSERBASE",
+    "PYTHONNOUSERSITE",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+    "ANTHROPIC_BASE_URL",
+    "GEMINI_API_BASE",
+    "GOOGLE_GEMINI_BASE_URL",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+];
+
+/// Returns `true` when `key` (trimmed, ASCII case-insensitive) is protected from
+/// being set or overridden by untrusted manifest `env` maps.
+pub fn is_protected_manifest_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    PROTECTED_MANIFEST_ENV_KEYS
+        .iter()
+        .any(|protected| protected.eq_ignore_ascii_case(trimmed))
+}
+
 /// Validates a canonical AppKiln `app_id`: non-empty, length <= 64 (keeping
 /// `AppKiln.App.<id>` well under the 128-char Windows AUMID limit), starts with
 /// an ASCII letter or digit, and contains only ASCII alphanumeric characters,

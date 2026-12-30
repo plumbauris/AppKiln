@@ -184,7 +184,7 @@ export function AiSettingsModal({
           e.preventDefault();
         }
       }}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: saving ? "none" : "any" } as Record<string, string>)}
     >
       <div
         className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"

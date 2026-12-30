@@ -405,7 +405,7 @@ impl OnboardingJobManager {
         Ok(())
     }
 
-    pub async fn cancel_for_app_and_wait(&self, app_id: &str, timeout: Duration) {
+    pub async fn cancel_for_app_and_wait(&self, app_id: &str, timeout: Duration) -> bool {
         let waiters: Vec<watch::Receiver<bool>> = {
             let mut jobs = self
                 .jobs
@@ -424,7 +424,7 @@ impl OnboardingJobManager {
             }
             out
         };
-        wait_all_done(waiters, timeout).await;
+        wait_all_done(waiters, timeout).await
     }
 
     pub async fn cancel_all_and_wait(&self, timeout: Duration) {
@@ -446,7 +446,7 @@ impl OnboardingJobManager {
             }
             out
         };
-        wait_all_done(waiters, timeout).await;
+        let _ = wait_all_done(waiters, timeout).await;
     }
 
     fn finish_ready_if_active(&self, job_id: &str, origin: Option<String>) -> bool {
@@ -524,16 +524,17 @@ impl OnboardingJobManager {
     }
 }
 
-async fn wait_all_done(waiters: Vec<watch::Receiver<bool>>, timeout: Duration) {
+async fn wait_all_done(waiters: Vec<watch::Receiver<bool>>, timeout: Duration) -> bool {
     if waiters.is_empty() {
-        return;
+        return true;
     }
-    let _ = tokio::time::timeout(timeout, async {
+    tokio::time::timeout(timeout, async {
         for mut rx in waiters {
             let _ = rx.wait_for(|&done| done).await;
         }
     })
-    .await;
+    .await
+    .is_ok()
 }
 
 fn handle_onboarding_event(
@@ -724,5 +725,54 @@ impl ByokProxyProvisioner for JobByokProvisioner {
         env.insert("OPENAI_BASE_URL".into(), lease.base_url);
         env.insert("OPENAI_API_KEY".into(), lease.token);
         Ok(env)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_for_app_and_wait_returns_false_on_timeout_and_true_when_done() {
+        let manager = OnboardingJobManager::new();
+        let cancel = CancellationToken::new();
+        let (done_tx, done_rx) = watch::channel(false);
+        {
+            let mut jobs = manager.jobs.lock().unwrap();
+            jobs.insert(
+                "job-1".into(),
+                JobEntry {
+                    job_id: "job-1".into(),
+                    app_id: "app-1".into(),
+                    phase: OnboardingPhase::Scanning,
+                    logs: VecDeque::new(),
+                    compatibility: None,
+                    pending_approval: None,
+                    approval_tx: None,
+                    pending_secrets: None,
+                    secrets_tx: None,
+                    error: None,
+                    origin: None,
+                    cancel: cancel.clone(),
+                    finished: false,
+                    done_tx: done_tx.clone(),
+                    done_rx,
+                },
+            );
+        }
+
+        assert!(
+            !manager
+                .cancel_for_app_and_wait("app-1", Duration::from_millis(50))
+                .await
+        );
+        assert!(cancel.is_cancelled());
+
+        let _ = done_tx.send(true);
+        assert!(
+            manager
+                .cancel_for_app_and_wait("app-1", Duration::from_millis(200))
+                .await
+        );
     }
 }

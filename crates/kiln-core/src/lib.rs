@@ -8,8 +8,9 @@ pub mod settings;
 
 pub use error::KilnCoreError;
 pub use manifest::{
-    validate_app_id, AppKind, BuildSpec, KilnManifest, ManifestCommand, ReadinessSpec, RuntimeSpec,
-    SecretRequirement, SourceMeta, WindowSpec, MAX_APP_ID_LEN,
+    is_protected_manifest_env_key, validate_app_id, AppKind, BuildSpec, KilnManifest,
+    ManifestCommand, ReadinessSpec, RuntimeSpec, SecretRequirement, SourceMeta, WindowSpec,
+    MAX_APP_ID_LEN, PROTECTED_MANIFEST_ENV_KEYS,
 };
 pub use redactor::{SecretRedactor, REDACTED_PLACEHOLDER};
 pub use registry::{AppRecord, AppState, RegistryDb};

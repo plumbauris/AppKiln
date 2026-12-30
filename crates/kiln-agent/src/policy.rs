@@ -403,8 +403,8 @@ impl ToolPolicyGate {
             ));
         }
 
-        // 2. Non-loopback bind addresses (0.0.0.0 or ::).
-        if args.iter().any(|a| binds_non_loopback(a)) {
+        // 2. Non-loopback bind addresses (0.0.0.0, ::, ::0, 0:0:0:0:0:0:0:0, *, :<port>).
+        if args_bind_non_loopback(args) {
             return Some(self.new_approval_request(
                 "network_bind",
                 "需要确认监听局域网地址",
@@ -935,17 +935,77 @@ fn contains_shell_metachar(s: &str) -> bool {
         || s.contains('\n')
 }
 
+fn args_bind_non_loopback(args: &[String]) -> bool {
+    let mut prev_is_bind_flag = false;
+    for arg in args {
+        if binds_non_loopback(arg) {
+            return true;
+        }
+        let unquoted = arg.trim().trim_matches(|c| c == '"' || c == '\'');
+        if prev_is_bind_flag && is_wildcard_or_bare_port_value(unquoted) {
+            return true;
+        }
+        let lower = unquoted.to_ascii_lowercase();
+        prev_is_bind_flag = matches!(
+            lower.as_str(),
+            "--host" | "--bind" | "-b" | "--listen" | "--addr"
+        ) || unquoted == "-H";
+    }
+    false
+}
+
+fn is_wildcard_or_bare_port_value(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "*" || lower.starts_with("*:") {
+        return true;
+    }
+    if lower.starts_with(':')
+        && lower != "::1"
+        && !lower.starts_with("::1:")
+        && lower != "[::1]"
+        && !lower.starts_with("[::1]:")
+    {
+        return true;
+    }
+    false
+}
+
+fn is_star_port_token(lower: &str) -> bool {
+    lower
+        .strip_prefix("*:")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn binds_non_loopback(arg: &str) -> bool {
-    let lower = arg.trim().to_ascii_lowercase();
-    if lower.contains("0.0.0.0") {
+    let lower = arg
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_ascii_lowercase();
+    if lower.contains("0.0.0.0")
+        || lower.contains("0:0:0:0:0:0:0:0")
+        || lower.contains("[::]")
+        || lower.contains("[::0]")
+        || lower.contains("*=")
+    {
         return true;
     }
     if lower == "::"
-        || lower == "[::]"
-        || lower.contains("[::]")
+        || lower == "::0"
+        || lower.starts_with("::0:")
         || lower.ends_with("=::")
+        || lower.ends_with("=::0")
+        || is_star_port_token(&lower)
     {
         return true;
+    }
+    if let Some((flag, val)) = lower.split_once('=') {
+        let trimmed_flag = flag.trim();
+        let trimmed_val = val.trim().trim_matches(|c| c == '"' || c == '\'');
+        if matches!(trimmed_flag, "--host" | "--bind" | "--listen" | "--addr")
+            && is_wildcard_or_bare_port_value(trimmed_val)
+        {
+            return true;
+        }
     }
     false
 }

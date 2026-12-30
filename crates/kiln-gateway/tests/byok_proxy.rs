@@ -646,3 +646,96 @@ async fn byok_does_not_follow_upstream_redirects() {
     target_task.abort();
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn byok_update_all_upstreams_refreshes_endpoint_and_key_without_rotating_token() {
+    let up1 = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            axum::Json(serde_json::json!({ "upstream": 1, "auth": auth }))
+        }),
+    );
+    let up2 = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            axum::Json(serde_json::json!({ "upstream": 2, "auth": auth }))
+        }),
+    );
+
+    let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1 = l1.local_addr().unwrap().port();
+    let t1 = tokio::spawn(async move { axum::serve(l1, up1).await.unwrap() });
+    let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p2 = l2.local_addr().unwrap().port();
+    let t2 = tokio::spawn(async move { axum::serve(l2, up2).await.unwrap() });
+
+    let gateway = GatewayServer::start().await.unwrap();
+    let lease = gateway
+        .issue_byok_token(
+            "live-app",
+            openai_upstream_config(format!("http://127.0.0.1:{p1}/v1"), "sk-old-key"),
+        )
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let r1: serde_json::Value = client
+        .get(format!("{}/models", lease.base_url))
+        .bearer_auth(&lease.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r1["upstream"], 1);
+    assert_eq!(r1["auth"], "Bearer sk-old-key");
+
+    gateway
+        .update_all_byok_upstreams(openai_upstream_config(
+            format!("http://127.0.0.1:{p2}/v1"),
+            "sk-new-key",
+        ))
+        .unwrap();
+
+    let r2: serde_json::Value = client
+        .get(format!("{}/models", lease.base_url))
+        .bearer_auth(&lease.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r2["upstream"], 2);
+    assert_eq!(r2["auth"], "Bearer sk-new-key");
+
+    gateway
+        .update_all_byok_upstreams(ByokUpstreamConfig {
+            provider: AiProviderKind::Anthropic,
+            base_url: "https://api.anthropic.com".into(),
+            api_key: "sk-ant-1".into(),
+            default_model: None,
+        })
+        .unwrap();
+    let r3 = client
+        .get(format!("{}/models", lease.base_url))
+        .bearer_auth(&lease.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::NOT_IMPLEMENTED);
+
+    t1.abort();
+    t2.abort();
+    gateway.shutdown().await;
+}

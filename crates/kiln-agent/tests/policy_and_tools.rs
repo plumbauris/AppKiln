@@ -1180,3 +1180,132 @@ async fn write_manifest_rejects_dropping_userdata_escaping_paths_and_red_command
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn write_manifest_blocks_protected_env_keys_and_allows_benign_env() {
+    let (_sb, _outside, sandbox_dir, _ws) = make_sandbox("demo-app");
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::AllowOnce,
+    ));
+    let driver = Arc::new(FakeSandboxDriver::new(CommandOutput {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    }));
+    let (_gate, toolbox) = make_toolbox(
+        sandbox_dir.clone(),
+        "demo-app",
+        prompter,
+        driver,
+        SecretRedactor::default(),
+    );
+
+    for bad_key in [
+        "NODE_OPTIONS",
+        "node_options",
+        "PYTHONSTARTUP",
+        "PATH",
+        "APPDATA",
+        "PYTHONPATH",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "PNPM_STORE_DIR",
+        "LD_PRELOAD",
+        "GIT_SSH_COMMAND",
+    ] {
+        let mut bad_start = KilnManifest::sample_web("demo-app", "Demo App");
+        bad_start.start.env.insert(bad_key.into(), "evil".into());
+        let err = toolbox
+            .execute(
+                "write_manifest",
+                json!({ "manifest": serde_json::to_value(bad_start).unwrap() }),
+            )
+            .await
+            .expect_err(&format!("start.env key {bad_key} must be denied"));
+        assert!(
+            matches!(err, AgentError::PolicyDenied(_)),
+            "expected PolicyDenied for start.env {bad_key}, got {err:?}"
+        );
+
+        let mut bad_setup = KilnManifest::sample_web("demo-app", "Demo App");
+        bad_setup.setup[0].env.insert(bad_key.into(), "evil".into());
+        let err = toolbox
+            .execute(
+                "write_manifest",
+                json!({ "manifest": serde_json::to_value(bad_setup).unwrap() }),
+            )
+            .await
+            .expect_err(&format!("setup.env key {bad_key} must be denied"));
+        assert!(
+            matches!(err, AgentError::PolicyDenied(_)),
+            "expected PolicyDenied for setup.env {bad_key}, got {err:?}"
+        );
+    }
+
+    let mut good = KilnManifest::sample_web("demo-app", "Demo App");
+    good.start.env.insert("APP_MODE".into(), "demo".into());
+    good.setup[0].env.insert("APP_MODE".into(), "demo".into());
+    toolbox
+        .execute(
+            "write_manifest",
+            json!({ "manifest": serde_json::to_value(good).unwrap() }),
+        )
+        .await
+        .expect("benign APP_MODE=demo must be allowed");
+    let loaded = KilnManifest::load(&sandbox_dir.join("kiln.manifest.json")).unwrap();
+    assert_eq!(loaded.start.env.get("APP_MODE").map(String::as_str), Some("demo"));
+}
+
+#[test]
+fn command_classifier_catches_extended_non_loopback_bind_forms() {
+    let (_sb, _outside, sandbox_dir, _ws) = make_sandbox("demo-app");
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::Deny,
+    ));
+    let gate = ToolPolicyGate::new(sandbox_dir, "demo-app".into(), prompter);
+
+    for (cmd, a) in [
+        ("python", args(&["-m", "http.server", "--bind", "::0"])),
+        ("python", args(&["-m", "http.server", "--bind", "[::0]"])),
+        ("python", args(&["-m", "http.server", "--bind", "0:0:0:0:0:0:0:0"])),
+        ("python", args(&["-m", "http.server", "--bind", "[0:0:0:0:0:0:0:0]"])),
+        ("node", args(&["server.js", "--listen", "*:8080"])),
+        ("node", args(&["server.js", "--host=*=8080"])),
+        ("node", args(&["server.js", "--host=:8080"])),
+        ("node", args(&["server.js", "--bind=:9000"])),
+        ("node", args(&["server.js", "--listen=:3000"])),
+        ("node", args(&["server.js", "--addr=:4000"])),
+        ("node", args(&["server.js", "--host", ":8080"])),
+        ("node", args(&["server.js", "--bind", ":8080"])),
+        ("node", args(&["server.js", "-b", ":8080"])),
+        ("node", args(&["server.js", "-H", ":8080"])),
+        ("node", args(&["server.js", "--listen", ":8080"])),
+        ("node", args(&["server.js", "--addr", ":8080"])),
+    ] {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(req) => assert_eq!(
+                req.action_kind, "network_bind",
+                "expected network_bind for {cmd} {a:?}, got {}",
+                req.action_kind
+            ),
+            other => panic!("expected Yellow network_bind for {cmd} {a:?}, got {other:?}"),
+        }
+    }
+
+    // Loopback IPv6 ::1 and [::1] must NOT trigger network_bind.
+    for (cmd, a) in [
+        ("node", args(&["--check", "server.js"])),
+        ("python", args(&["-m", "http.server", "--bind", "::1"])),
+        ("node", args(&["server.js", "--host=[::1]"])),
+        ("node", args(&["server.js", "--host=::1"])),
+    ] {
+        if let PolicyDecision::RequireApproval(req) = gate.classify_command(cmd, &a) {
+            assert_ne!(
+                req.action_kind, "network_bind",
+                "loopback IPv6 must not trigger network_bind for {cmd} {a:?}"
+            );
+        }
+    }
+}

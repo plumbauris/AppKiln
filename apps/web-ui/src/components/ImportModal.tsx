@@ -244,7 +244,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
           e.preventDefault();
         }
       }}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: submitting ? "none" : "any" } as Record<string, string>)}
     >
       <div
         className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"

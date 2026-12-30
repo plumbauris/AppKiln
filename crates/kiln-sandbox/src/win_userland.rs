@@ -1,5 +1,5 @@
 use crate::driver::{
-    CommandOutput, CommandSpec, LaunchSpec, ProgressSink, RunningSandboxHandle,
+    CommandOutput, CommandSpec, LaunchSpec, ProgressEvent, ProgressSink, RunningSandboxHandle,
     SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
 };
 use crate::env::EnvBuilder;
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -21,10 +21,12 @@ use uuid::Uuid;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const UV_PYTHON_FIND_TIMEOUT: Duration = Duration::from_secs(15);
+const UV_PYTHON_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct WinUserlandSandbox {
     root: KilnRoot,
-    settings: Settings,
+    settings: Arc<RwLock<Settings>>,
     runtime_manager: RuntimeManager,
     active_jobs: Arc<Mutex<HashMap<SandboxHandleId, JobObjectGuard>>>,
 }
@@ -38,24 +40,40 @@ impl WinUserlandSandbox {
         let runtime_manager = RuntimeManager::new(root.clone(), catalog);
         Self {
             root,
-            settings,
+            settings: Arc::new(RwLock::new(settings)),
             runtime_manager,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn update_settings(&self, next: Settings) {
+        let mut guard = self
+            .settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = next;
+    }
+
+    pub fn current_settings(&self) -> Settings {
+        self.settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn runtime_manager(&self) -> &RuntimeManager {
         &self.runtime_manager
     }
 
-    /// Resolves bare managed runtime command names (`uv`, `node`, `pnpm`, `git`)
-    /// to their full path under `<KilnRoot>/runtimes/` because `CreateProcessW`
-    /// with `lpApplicationName = NULL` searches the parent `PATH`, not child `lpEnvironment`.
+    /// Resolves bare managed runtime command names (`uv`, `node`, `pnpm`, `git`,
+    /// `python`, `python3`, `pythonw`) to their full path under `<KilnRoot>/runtimes/`
+    /// or `<KilnRoot>/store/uv-python/` because `CreateProcessW` with
+    /// `lpApplicationName = NULL` searches the parent `PATH`, not child `lpEnvironment`.
     fn resolve_program(&self, program: &Path) -> PathBuf {
         if program.components().count() == 1 {
             let raw = program.to_string_lossy();
-            let stem = strip_exe_suffix(&raw);
-            let kind = match stem.to_ascii_lowercase().as_str() {
+            let stem = strip_exe_suffix(&raw).to_ascii_lowercase();
+            let kind = match stem.as_str() {
                 "uv" => Some(RuntimeKind::Uv),
                 "node" => Some(RuntimeKind::Node),
                 "pnpm" => Some(RuntimeKind::Pnpm),
@@ -67,8 +85,107 @@ impl WinUserlandSandbox {
                     return resolved;
                 }
             }
+            if matches!(stem.as_str(), "python" | "python3" | "pythonw") {
+                let exe_name = if stem == "pythonw" {
+                    "pythonw.exe"
+                } else {
+                    "python.exe"
+                };
+                if let Some(managed) = find_managed_python_in_store(&self.root, None, exe_name) {
+                    return managed;
+                }
+            }
         }
         program.to_path_buf()
+    }
+
+    async fn ensure_managed_python(
+        &self,
+        uv_bin: &Path,
+        raw_version: &str,
+        settings: &Settings,
+        progress: Option<ProgressSink>,
+    ) -> Result<PathBuf, SandboxError> {
+        let version = raw_version.trim();
+        validate_python_version_spec(version)?;
+
+        if let Some(existing) = find_managed_python_in_store(&self.root, Some(version), "python.exe")
+        {
+            emit_python_progress(&progress, "cached");
+            return Ok(existing);
+        }
+
+        let temp_dir = self.root.temp_dir();
+        let _ = fs::create_dir_all(&temp_dir);
+        let uv_python_dir = self.root.store_dir().join("uv-python");
+        let _ = fs::create_dir_all(&uv_python_dir);
+        let mut env = EnvBuilder::build(&self.root, &temp_dir, settings, &HashMap::new());
+        env.insert("UV_PYTHON_PREFERENCE".into(), "only-managed".into());
+
+        // Check via `uv python find <ver>` with UV_PYTHON_PREFERENCE=only-managed first.
+        if let Ok(found) = run_uv_python_cmd(
+            uv_bin,
+            &["python", "find", version],
+            &env,
+            UV_PYTHON_FIND_TIMEOUT,
+        )
+        .await
+        {
+            if found.exit_code == 0 {
+                let candidate = PathBuf::from(found.stdout.trim());
+                if candidate.is_file() {
+                    emit_python_progress(&progress, "cached");
+                    return Ok(candidate);
+                }
+            }
+        }
+
+        emit_python_progress(&progress, "downloading");
+        let install_out = run_uv_python_cmd(
+            uv_bin,
+            &["python", "install", version],
+            &env,
+            UV_PYTHON_INSTALL_TIMEOUT,
+        )
+        .await?;
+        if install_out.exit_code != 0 {
+            let detail = if install_out.stderr.trim().is_empty() {
+                install_out.stdout.trim()
+            } else {
+                install_out.stderr.trim()
+            };
+            return Err(SandboxError::Runtime(format!(
+                "uv python install {version} failed (exit {}): {detail}",
+                install_out.exit_code
+            )));
+        }
+
+        if let Some(installed) =
+            find_managed_python_in_store(&self.root, Some(version), "python.exe")
+        {
+            emit_python_progress(&progress, "ready");
+            return Ok(installed);
+        }
+
+        let after_find = run_uv_python_cmd(
+            uv_bin,
+            &["python", "find", version],
+            &env,
+            UV_PYTHON_FIND_TIMEOUT,
+        )
+        .await?;
+        if after_find.exit_code == 0 {
+            let candidate = PathBuf::from(after_find.stdout.trim());
+            if candidate.is_file() {
+                emit_python_progress(&progress, "ready");
+                return Ok(candidate);
+            }
+        }
+
+        Err(SandboxError::Runtime(format!(
+            "uv python install {version} completed but managed python executable was not found in {}",
+            uv_python_dir.display()
+        )))
     }
 }
 
@@ -92,16 +209,20 @@ impl SandboxDriver for WinUserlandSandbox {
         spec: &RuntimeSpec,
         progress: Option<ProgressSink>,
     ) -> Result<(), SandboxError> {
-        let mirror = self.settings.mirror_preset;
-        let mirror_config = &self.settings.mirror_config;
-        if spec.python.is_some() {
-            self.runtime_manager
+        let settings = self.current_settings();
+        let mirror = settings.mirror_preset;
+        let mirror_config = &settings.mirror_config;
+        if let Some(py_ver) = spec.python.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let uv_bin = self
+                .runtime_manager
                 .ensure_runtime_with_config(
                     RuntimeKind::Uv,
                     mirror,
                     mirror_config,
                     progress.clone(),
                 )
+                .await?;
+            self.ensure_managed_python(&uv_bin, py_ver, &settings, progress.clone())
                 .await?;
         }
         if spec.node.is_some() {
@@ -298,6 +419,139 @@ fn ensure_sandbox_dirs(sandbox_dir: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
+fn validate_python_version_spec(version: &str) -> Result<(), SandboxError> {
+    if version.is_empty()
+        || !version.as_bytes()[0].is_ascii_digit()
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+    {
+        return Err(SandboxError::InvalidConfig(format!(
+            "invalid managed Python version spec: {version:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn emit_python_progress(progress: &Option<ProgressSink>, stage: &str) {
+    if let Some(sink) = progress {
+        sink(ProgressEvent {
+            runtime: "python".into(),
+            stage: stage.into(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+        });
+    }
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Searches `<KilnRoot>/store/uv-python/` for an installed standalone Python
+/// executable (skipping symlinks/reparse points). When `version_prefix` is
+/// provided (e.g. `"3.12"`), matches directory names like `cpython-3.12.*`.
+fn find_managed_python_in_store(
+    root: &KilnRoot,
+    version_prefix: Option<&str>,
+    exe_name: &str,
+) -> Option<PathBuf> {
+    let base = root.store_dir().join("uv-python");
+    let entries = fs::read_dir(&base).ok()?;
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    let expected_tag = version_prefix.map(|v| format!("-{v}"));
+
+    for entry in entries.flatten() {
+        let dir_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&dir_path) else {
+            continue;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if let Some(ref tag) = expected_tag {
+            let tag_lower = tag.to_ascii_lowercase();
+            let matches_ver = dir_name.find(&tag_lower).is_some_and(|idx| {
+                let after = &dir_name[idx + tag_lower.len()..];
+                after.is_empty() || after.starts_with('.') || after.starts_with('-')
+            });
+            if !matches_ver {
+                continue;
+            }
+        }
+        let exe_path = dir_path.join(exe_name);
+        if let Ok(exe_meta) = fs::symlink_metadata(&exe_path) {
+            if !is_reparse_or_symlink(&exe_meta) && exe_meta.is_file() {
+                candidates.push((dir_name, exe_path));
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+async fn run_uv_python_cmd(
+    uv_bin: &Path,
+    args: &[&str],
+    env: &HashMap<String, String>,
+    cmd_timeout: Duration,
+) -> Result<CommandOutput, SandboxError> {
+    let mut cmd = Command::new(uv_bin);
+    cmd.args(args)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW.0);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        SandboxError::ProcessSpawn(format!("failed to spawn {}: {e}", uv_bin.display()))
+    })?;
+    let stdout_task = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_task = child.stderr.take().map(spawn_pipe_reader);
+
+    match timeout(cmd_timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            let stdout = finish_pipe_reader(stdout_task).await;
+            let stderr = finish_pipe_reader(stderr_task).await;
+            Ok(CommandOutput {
+                exit_code: status.code().unwrap_or(-1),
+                stdout,
+                stderr,
+            })
+        }
+        Ok(Err(err)) => {
+            abort_pipe_reader(stdout_task);
+            abort_pipe_reader(stderr_task);
+            Err(SandboxError::Io(err))
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            abort_pipe_reader(stdout_task);
+            abort_pipe_reader(stderr_task);
+            Err(SandboxError::Timeout(format!(
+                "uv {:?} timed out after {:?}",
+                args, cmd_timeout
+            )))
+        }
+    }
+}
+
 fn strip_exe_suffix(name: &str) -> &str {
     let bytes = name.as_bytes();
     if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
@@ -337,6 +591,7 @@ fn abort_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_core::MirrorPreset;
 
     #[test]
     fn strip_exe_suffix_handles_non_ascii_without_panicking() {
@@ -345,5 +600,65 @@ mod tests {
         assert_eq!(strip_exe_suffix("node.exe"), "node");
         assert_eq!(strip_exe_suffix(".exe"), "");
         assert_eq!(strip_exe_suffix("uv"), "uv");
+    }
+
+    #[test]
+    fn update_settings_mutates_existing_sandbox_and_preserves_active_jobs_map() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        let sandbox = WinUserlandSandbox::new(root, Settings::default());
+        let jobs_ptr_before = Arc::as_ptr(&sandbox.active_jobs);
+
+        let mut next = Settings::default();
+        next.mirror_preset = MirrorPreset::China;
+        next.mirror_config.uv_python_mirror = Some("https://mirror.example/uv".into());
+        sandbox.update_settings(next.clone());
+
+        assert_eq!(sandbox.current_settings().mirror_preset, MirrorPreset::China);
+        assert_eq!(
+            sandbox.current_settings().mirror_config.uv_python_mirror.as_deref(),
+            Some("https://mirror.example/uv")
+        );
+        assert_eq!(Arc::as_ptr(&sandbox.active_jobs), jobs_ptr_before);
+    }
+
+    #[test]
+    fn resolve_program_prefers_managed_python_under_store_uv_python() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let sandbox = WinUserlandSandbox::new(root.clone(), Settings::default());
+
+        // Without managed Python installed, bare `python` falls back unchanged for parent PATH lookup.
+        assert_eq!(sandbox.resolve_program(Path::new("python")), PathBuf::from("python"));
+
+        // Stage two managed Python versions; newest matching entry wins.
+        let py311 = root
+            .store_dir()
+            .join("uv-python")
+            .join("cpython-3.11.9-windows-x86_64-none");
+        let py312 = root
+            .store_dir()
+            .join("uv-python")
+            .join("cpython-3.12.7-windows-x86_64-none");
+        fs::create_dir_all(&py311).unwrap();
+        fs::create_dir_all(&py312).unwrap();
+        fs::write(py311.join("python.exe"), b"py311").unwrap();
+        fs::write(py312.join("python.exe"), b"py312").unwrap();
+        fs::write(py312.join("pythonw.exe"), b"py312w").unwrap();
+
+        assert_eq!(sandbox.resolve_program(Path::new("python")), py312.join("python.exe"));
+        assert_eq!(sandbox.resolve_program(Path::new("python3")), py312.join("python.exe"));
+        assert_eq!(sandbox.resolve_program(Path::new("pythonw")), py312.join("pythonw.exe"));
+        assert_eq!(
+            find_managed_python_in_store(&root, Some("3.11"), "python.exe"),
+            Some(py311.join("python.exe"))
+        );
+        assert_eq!(
+            find_managed_python_in_store(&root, Some("3.13"), "python.exe"),
+            None
+        );
+        assert!(validate_python_version_spec("3.12").is_ok());
+        assert!(validate_python_version_spec("--flag").is_err());
     }
 }

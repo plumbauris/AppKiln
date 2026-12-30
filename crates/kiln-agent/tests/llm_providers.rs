@@ -166,7 +166,8 @@ fn sample_request() -> LlmRequest {
                     "path": { "type": "string" },
                     "content": { "type": "string" }
                 },
-                "required": ["path", "content"]
+                "required": ["path", "content"],
+                "additionalProperties": false
             }),
         }],
         max_tokens: Some(512),
@@ -503,10 +504,10 @@ async fn anthropic_streams_cache_control_images_and_input_json_delta_tool_calls(
 async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call() {
     let chunks = vec![
         Bytes::from_static(
-            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Checking app\"}]}}]}\n\n",
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"internal reasoning secret\"},{\"text\":\"Checking app\"}]}}]}\n\n",
         ),
         Bytes::from_static(
-            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"patch_file\",\"args\":{\"path\":\"app.py\",\"content\":\"fixed\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":90,\"candidatesTokenCount\":22,\"cachedContentTokenCount\":15}}\n\n",
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"fc-real-1\",\"name\":\"patch_file\",\"args\":{\"path\":\"app.py\",\"content\":\"fixed\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":90,\"candidatesTokenCount\":22,\"cachedContentTokenCount\":15}}\n\n",
         ),
     ];
 
@@ -554,6 +555,7 @@ async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call()
         .unwrap();
 
     assert_eq!(resp.text, "Checking app");
+    assert!(!resp.text.contains("internal reasoning"));
     assert_eq!(resp.stop_reason.as_deref(), Some("STOP"));
     assert_eq!(
         resp.usage,
@@ -565,6 +567,7 @@ async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call()
         }
     );
     assert_eq!(resp.tool_calls.len(), 1);
+    assert_eq!(resp.tool_calls[0].id, "fc-real-1");
     assert_eq!(resp.tool_calls[0].name, "patch_file");
     assert_eq!(
         resp.tool_calls[0].arguments,
@@ -573,7 +576,8 @@ async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call()
 
     let evs = events.lock().unwrap();
     assert!(evs.iter().any(|e| matches!(e, LlmStreamEvent::TextDelta(t) if t == "Checking app")));
-    assert!(evs.iter().any(|e| matches!(e, LlmStreamEvent::ToolCallReady(tc) if tc.name == "patch_file")));
+    assert!(!evs.iter().any(|e| matches!(e, LlmStreamEvent::TextDelta(t) if t.contains("internal reasoning"))));
+    assert!(evs.iter().any(|e| matches!(e, LlmStreamEvent::ToolCallReady(tc) if tc.id == "fc-real-1" && tc.name == "patch_file")));
     assert!(matches!(evs.last(), Some(LlmStreamEvent::Done)));
 
     let reqs = captured.lock().unwrap();
@@ -592,6 +596,11 @@ async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call()
             "data": "iVBORw0KGgo="
         })
     );
+    let decl = &req.body["tools"][0]["functionDeclarations"][0];
+    assert!(decl.get("parameters").is_none(), "Gemini must use parametersJsonSchema, not parameters: {decl}");
+    assert_eq!(decl["parametersJsonSchema"]["additionalProperties"], json!(false));
+    assert_eq!(req.body["contents"][1]["parts"][0]["functionCall"]["id"], json!("call_prev"));
+    assert_eq!(req.body["contents"][2]["parts"][0]["functionResponse"]["id"], json!("call_prev"));
 }
 
 #[test]

@@ -4,7 +4,7 @@ use crate::policy::{
     ToolPolicyGate,
 };
 use crate::provider::ToolDefinition;
-use kiln_core::{KilnManifest, SecretRedactor};
+use kiln_core::{is_protected_manifest_env_key, KilnManifest, SecretRedactor};
 use kiln_sandbox::{CommandSpec, SandboxContext, SandboxDriver};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -688,6 +688,24 @@ impl WorkspaceToolbox {
         manifest
             .validate()
             .map_err(|e| AgentError::ToolExecution(format!("manifest validation failed: {e}")))?;
+
+        // Block untrusted manifest env overrides for sandbox isolation, loader, proxy, or model keys.
+        for (idx, step) in manifest.setup.iter().enumerate() {
+            for key in step.env.keys() {
+                if is_protected_manifest_env_key(key) {
+                    return Err(AgentError::PolicyDenied(format!(
+                        "manifest setup[{idx}].env must not set protected environment variable {key:?}"
+                    )));
+                }
+            }
+        }
+        for key in manifest.start.env.keys() {
+            if is_protected_manifest_env_key(key) {
+                return Err(AgentError::PolicyDenied(format!(
+                    "manifest start.env must not set protected environment variable {key:?}"
+                )));
+            }
+        }
 
         // Prevent erasing existing protected userdata_paths entries.
         let existing_userdata = self

@@ -535,6 +535,7 @@ export interface LaunchAppResult {
 export interface AppSecretStatus {
   configured_keys: string[];
   byok_proxy_enabled: boolean;
+  byok_supported: boolean;
   required: SecretRequirement[];
 }
 

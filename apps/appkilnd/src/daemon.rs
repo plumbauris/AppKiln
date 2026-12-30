@@ -8,8 +8,8 @@ use kiln_agent::{
     ImportSource, LlmProvider, SecretSubmission,
 };
 use kiln_core::{
-    AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot, RegistryDb,
-    SecretRequirement, SecretStore, Settings,
+    AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
+    RegistryDb, SecretRequirement, SecretStore, Settings,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
@@ -430,7 +430,13 @@ impl DaemonHandler {
             .supervisor
             .launch_app(&root, &settings, &app_id, open_window)
             .await
-            .map_err(RpcError::internal)?;
+            .map_err(|err| {
+                if err == "manifest start command requires re-approval" {
+                    RpcError::invalid_request(err)
+                } else {
+                    RpcError::internal(err)
+                }
+            })?;
         self.touch_activity().await;
         serde_json::to_value(outcome)
             .map_err(|e| RpcError::internal(format!("failed to serialize launch outcome: {e}")))
@@ -459,7 +465,7 @@ impl DaemonHandler {
 
     async fn handle_get_app_secret_status(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        let (root, _, _, _) = self.snapshot_context().await?;
+        let (root, settings, _, _) = self.snapshot_context().await?;
         let sandbox_dir = root
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -474,6 +480,7 @@ impl DaemonHandler {
         let configured_keys = SecretStore::list_keys(&secrets_path)
             .map_err(|e| RpcError::internal(format!("failed to list app secrets: {e}")))?;
         let byok_proxy_enabled = self.supervisor.is_byok_enabled(&root, &app_id);
+        let byok_supported = settings.ai.provider == AiProviderKind::OpenAiCompatible;
 
         let mut required: Vec<SecretRequirement> = read_manifest_if_present(&sandbox_dir)
             .map(|m| m.required_secrets)
@@ -493,6 +500,7 @@ impl DaemonHandler {
         Ok(json!({
             "configured_keys": configured_keys,
             "byok_proxy_enabled": byok_proxy_enabled,
+            "byok_supported": byok_supported,
             "required": required,
         }))
     }
@@ -512,9 +520,15 @@ impl DaemonHandler {
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
 
         // Cancel active onboarding jobs for this app first so nothing writes to <sandbox> during deletion.
-        self.jobs
+        if !self
+            .jobs
             .cancel_for_app_and_wait(&app_id, DELETE_JOB_WAIT_TIMEOUT)
-            .await;
+            .await
+        {
+            return Err(RpcError::internal(
+                "onboarding job is still cancelling; retry delete_app shortly",
+            ));
+        }
 
         // Mark deleting and cancel any in-flight launch before holding the per-app launch lock
         // across stop -> revoke -> sandbox deletion -> registry deletion.
@@ -616,6 +630,11 @@ impl DaemonHandler {
                 let next: Settings = serde_json::from_value(merged).map_err(|e| {
                     RpcError::invalid_params(format!("invalid settings payload: {e}"))
                 })?;
+                if patch.contains_key("ai") {
+                    self.supervisor
+                        .sync_byok_upstreams(&ctx.root, &next)
+                        .map_err(RpcError::invalid_params)?;
+                }
                 let settings_path = settings_file_path(&ctx.root);
                 next.save(&settings_path)
                     .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
@@ -624,6 +643,7 @@ impl DaemonHandler {
                     .settings_cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+                self.supervisor.update_settings(next.clone());
                 state.touch_activity();
                 serde_json::to_value(next)
                     .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
@@ -668,6 +688,14 @@ impl DaemonHandler {
                     KilnCoreError::InvalidSecretKey(msg) => RpcError::invalid_params(msg),
                     other => RpcError::internal(format!("failed to save secret: {other}")),
                 })?;
+                if matches!(
+                    key.to_ascii_uppercase().as_str(),
+                    "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" | "GEMINI_API_KEY"
+                ) {
+                    self.supervisor
+                        .sync_byok_upstreams(&ctx.root, &ctx.settings)
+                        .map_err(RpcError::internal)?;
+                }
                 Ok(json!({ "ok": true, "key": key }))
             }
             "list_secret_keys" => {

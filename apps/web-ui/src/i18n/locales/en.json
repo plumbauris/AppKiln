@@ -317,7 +317,8 @@
       "description": "Injects a scoped short-lived loopback token (OPENAI_BASE_URL / OPENAI_API_KEY) so your real provider API key never enters the app process.",
       "enabledBadge": "Proxy active",
       "revoke": "Revoke Proxy",
-      "revoking": "Revoking…"
+      "revoking": "Revoking…",
+      "unsupportedProviderNotice": "Note: A native Anthropic/Gemini provider is currently active. The M1 BYOK local proxy currently forwards OpenAI-compatible endpoints only (other providers return 501). Switch to an OpenAI-compatible provider in AI Settings to use the BYOK proxy."
     },
     "onboardingHint": "Saving delivers these settings to the paused onboarding job and resumes automatically.",
     "errors": {

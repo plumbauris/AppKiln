@@ -1,10 +1,11 @@
 use kiln_agent::{
+    is_safe_manifest_start_command, matches_approved_start, resolve_trusted_runtime_stem,
     wait_for_visible_window, AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
     PolicyDecision, ToolPolicyGate,
 };
 use kiln_core::{
-    AiProviderKind, AppKind, KilnManifest, KilnRoot, ReadinessSpec, SecretRedactor, SecretStore,
-    Settings, REDACTED_PLACEHOLDER,
+    is_protected_manifest_env_key, AiProviderKind, AppKind, KilnManifest, KilnRoot, ReadinessSpec,
+    SecretRedactor, SecretStore, Settings, REDACTED_PLACEHOLDER,
 };
 use kiln_gateway::{ByokLease, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget};
 use kiln_sandbox::{
@@ -32,6 +33,8 @@ const EXIT_WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const READINESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const RUNNER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const BYOK_MARKER_FILE: &str = "byok_enabled";
+const OVERSIZED_LOG_LINE_PLACEHOLDER: &str =
+    "...[single log line exceeded tail buffer; omitted for secret safety]...";
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -118,6 +121,36 @@ impl GatewayHolder {
         guard
             .as_ref()
             .is_some_and(|gateway| gateway.has_byok_token(app_id))
+    }
+
+    pub fn update_byok_upstream(
+        &self,
+        app_id: &str,
+        upstream: ByokUpstreamConfig,
+    ) -> Result<(), String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gateway) = guard.as_ref() else {
+            return Err("gateway is shutting down".into());
+        };
+        gateway
+            .update_byok_upstream(app_id, upstream)
+            .map_err(format_gateway_error)
+    }
+
+    pub fn update_all_byok_upstreams(&self, upstream: ByokUpstreamConfig) -> Result<(), String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gateway) = guard.as_ref() else {
+            return Err("gateway is shutting down".into());
+        };
+        gateway
+            .update_all_byok_upstreams(upstream)
+            .map_err(format_gateway_error)
     }
 
     pub fn take(&self) -> Option<GatewayServer> {
@@ -222,6 +255,12 @@ impl ManagedAppSupervisor {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub fn update_settings(&self, next: Settings) {
+        if let Some(driver) = self.driver() {
+            driver.update_settings(next);
+        }
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -330,29 +369,7 @@ impl ManagedAppSupervisor {
         app_id: &str,
     ) -> Result<ByokLease, String> {
         let marker = Self::byok_marker_path(root, app_id)?;
-        let api_key = SecretStore::get_secret(
-            &root.secrets_path(),
-            settings.ai.provider.secret_key_name(),
-        )
-        .map_err(|e| format!("failed to read global AI secret: {e}"))?
-        .unwrap_or_default();
-
-        let base_url = settings
-            .ai
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| default_byok_base_url(settings.ai.provider))
-            .to_string();
-
-        let upstream = ByokUpstreamConfig {
-            provider: settings.ai.provider,
-            base_url,
-            api_key,
-            default_model: (!settings.ai.model.trim().is_empty())
-                .then(|| settings.ai.model.clone()),
-        };
+        let upstream = build_byok_upstream_config(root, settings)?;
 
         let lease = self.gateway.issue_byok_token(app_id, upstream)?;
         if let Some(parent) = marker.parent() {
@@ -377,6 +394,11 @@ impl ManagedAppSupervisor {
         Ok(lease)
     }
 
+    pub fn sync_byok_upstreams(&self, root: &KilnRoot, settings: &Settings) -> Result<(), String> {
+        let upstream = build_byok_upstream_config(root, settings)?;
+        self.gateway.update_all_byok_upstreams(upstream)
+    }
+
     pub fn get_or_enable_byok_proxy(
         &self,
         root: &KilnRoot,
@@ -391,6 +413,8 @@ impl ManagedAppSupervisor {
                 .get(app_id)
                 .and_then(|list| list.last().cloned());
             if let Some(token) = cached {
+                let upstream = build_byok_upstream_config(root, settings)?;
+                self.gateway.update_byok_upstream(app_id, upstream)?;
                 return Ok(ByokLease {
                     app_id: app_id.to_string(),
                     token,
@@ -627,7 +651,11 @@ impl ManagedAppSupervisor {
                 let mut runner_pid = snap.runner_pid;
                 if open_window && snap.kind == AppKind::NativeGui {
                     if let Some(pids) = alive_pids.as_deref() {
-                        focus_visible_window_for_pids(pids);
+                        let pids_owned = pids.to_vec();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            focus_visible_window_for_pids(&pids_owned)
+                        })
+                        .await;
                     }
                 }
                 if open_window && snap.kind == AppKind::Web && runner_pid.is_none() {
@@ -690,19 +718,56 @@ impl ManagedAppSupervisor {
             }
         }
 
-        // Enforce Red policy denials and workspace cwd containment before launching.
+        // Enforce protected env-key rules, Red denials, Yellow approval matching,
+        // and workspace cwd containment before launching.
+        for (idx, step) in manifest.setup.iter().enumerate() {
+            for key in step.env.keys() {
+                if is_protected_manifest_env_key(key) {
+                    return Err(format!(
+                        "manifest setup[{idx}].env must not set protected environment variable {key:?}"
+                    ));
+                }
+            }
+        }
+        for key in manifest.start.env.keys() {
+            if is_protected_manifest_env_key(key) {
+                return Err(format!(
+                    "manifest start.env must not set protected environment variable {key:?}"
+                ));
+            }
+        }
         let policy = ToolPolicyGate::new(
             sandbox_dir.clone(),
             app_id.to_string(),
             Arc::new(DenyAllPrompter),
         );
+        let start_cwd_rel = manifest.start.cwd.as_deref().unwrap_or(".");
         let start_cwd = policy
-            .check_read_path(manifest.start.cwd.as_deref().unwrap_or("."))
+            .check_read_path(start_cwd_rel)
             .map_err(|e| format!("invalid start.cwd: {e}"))?;
-        if let PolicyDecision::Deny { reason } =
-            policy.classify_command(&manifest.start.cmd, &manifest.start.args)
-        {
-            return Err(format!("launch command denied by policy: {reason}"));
+        let trusted_stem = resolve_trusted_runtime_stem(root, &sandbox_dir, &manifest.start.cmd);
+        let classify_cmd = trusted_stem
+            .as_deref()
+            .unwrap_or(manifest.start.cmd.as_str());
+        match policy.classify_command(classify_cmd, &manifest.start.args) {
+            PolicyDecision::Allow => {}
+            PolicyDecision::Deny { reason } => {
+                return Err(format!("launch command denied by policy: {reason}"));
+            }
+            PolicyDecision::RequireApproval(req) => {
+                let exempt_safe_start = req.action_kind == "command_exec"
+                    && trusted_stem.as_deref().is_some_and(|stem| {
+                        is_safe_manifest_start_command(
+                            &policy,
+                            stem,
+                            start_cwd_rel,
+                            &manifest.start.args,
+                        )
+                    });
+                if !exempt_safe_start && !matches_approved_start(&sandbox_dir, &manifest) {
+                    return Err("manifest start command requires re-approval".into());
+                }
+            }
         }
 
         let secrets_path = root
@@ -1014,7 +1079,7 @@ impl ManagedAppSupervisor {
                 runner_exe.display()
             ));
         }
-        let user_data_dir = sandbox_dir.join(".kiln").join("webview");
+        let user_data_dir = webview2_user_data_dir(sandbox_dir);
         fs::create_dir_all(&user_data_dir)
             .map_err(|e| format!("failed to create webview data dir: {e}"))?;
 
@@ -1188,6 +1253,34 @@ async fn stop_entry_tasks_only(mut entry: ManagedAppEntry) {
     }
 }
 
+fn build_byok_upstream_config(
+    root: &KilnRoot,
+    settings: &Settings,
+) -> Result<ByokUpstreamConfig, String> {
+    let api_key = SecretStore::get_secret(
+        &root.secrets_path(),
+        settings.ai.provider.secret_key_name(),
+    )
+    .map_err(|e| format!("failed to read global AI secret: {e}"))?
+    .unwrap_or_default();
+
+    let base_url = settings
+        .ai
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_byok_base_url(settings.ai.provider))
+        .to_string();
+
+    Ok(ByokUpstreamConfig {
+        provider: settings.ai.provider,
+        base_url,
+        api_key,
+        default_model: (!settings.ai.model.trim().is_empty()).then(|| settings.ai.model.clone()),
+    })
+}
+
 fn default_byok_base_url(provider: AiProviderKind) -> &'static str {
     match provider {
         AiProviderKind::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL,
@@ -1285,30 +1378,28 @@ pub(crate) fn is_safe_file_within(sandbox_dir: &Path, target: &Path) -> bool {
     canon_target.starts_with(&canon_sb)
 }
 
+pub(crate) fn webview2_user_data_dir(sandbox_dir: &Path) -> PathBuf {
+    sandbox_dir.join("webview2")
+}
+
 pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<KilnManifest, String> {
     let sandbox_manifest = sandbox_dir.join("kiln.manifest.json");
-    let workspace_manifest = sandbox_dir.join("workspace").join("kiln.manifest.json");
-
-    let (path, from_workspace) = if is_safe_file_within(sandbox_dir, &sandbox_manifest) {
-        (sandbox_manifest.clone(), false)
-    } else if is_safe_file_within(sandbox_dir, &workspace_manifest) {
-        (workspace_manifest, true)
-    } else {
+    if !is_safe_file_within(sandbox_dir, &sandbox_manifest) {
         return Err(format!("no safe kiln.manifest.json found for app '{app_id}'"));
-    };
+    }
 
-    let mut manifest = KilnManifest::load(&path)
-        .map_err(|e| format!("failed to load manifest {}: {e}", path.display()))?;
+    let raw = fs::read_to_string(&sandbox_manifest)
+        .map_err(|e| format!("failed to read manifest {}: {e}", sandbox_manifest.display()))?;
+    let mut manifest: KilnManifest = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse manifest {}: {e}", sandbox_manifest.display()))?;
     let id_changed = manifest.id != app_id;
     if id_changed {
         manifest.id = app_id.to_string();
     }
-    if from_workspace || id_changed {
-        if let Ok(meta) = fs::symlink_metadata(&sandbox_manifest) {
-            if is_reparse_or_symlink(&meta) {
-                return Err("sandbox kiln.manifest.json must not be a symlink or reparse point".into());
-            }
-        }
+    manifest
+        .validate()
+        .map_err(|e| format!("invalid manifest {}: {e}", sandbox_manifest.display()))?;
+    if id_changed {
         manifest
             .save(&sandbox_manifest)
             .map_err(|e| format!("failed to normalize manifest: {e}"))?;
@@ -1333,6 +1424,9 @@ fn merge_command_env(
 ) -> HashMap<String, String> {
     let mut env = HashMap::new();
     for (k, v) in cmd_env {
+        if is_protected_manifest_env_key(k) {
+            continue;
+        }
         if overrides.keys().any(|ok| ok.eq_ignore_ascii_case(k)) {
             continue;
         }
@@ -1452,7 +1546,7 @@ fn read_log_lines_redacted(
         if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             &buf[pos + 1..]
         } else {
-            &buf[..]
+            return vec![OVERSIZED_LOG_LINE_PLACEHOLDER.to_string()];
         }
     } else {
         &buf[..]
@@ -1469,8 +1563,8 @@ fn read_log_lines_redacted(
 fn focus_visible_window_for_pids(pids: &[u32]) -> bool {
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-        ShowWindow, SW_RESTORE,
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
     };
 
     if pids.is_empty() {
@@ -1490,11 +1584,19 @@ fn focus_visible_window_for_pids(pids: &[u32]) -> bool {
         }
         let mut window_pid: u32 = 0;
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
-        if state.pids.contains(&window_pid) {
-            state.found = Some(hwnd);
-            return BOOL(0);
+        if window_pid == 0 || !state.pids.contains(&window_pid) {
+            return BOOL(1);
         }
-        BOOL(1)
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if class_name.eq_ignore_ascii_case("ConsoleWindowClass") {
+                return BOOL(1);
+            }
+        }
+        state.found = Some(hwnd);
+        BOOL(0)
     }
 
     let mut state = SearchState { pids, found: None };
@@ -1503,7 +1605,7 @@ fn focus_visible_window_for_pids(pids: &[u32]) -> bool {
         let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut SearchState<'_>) as isize));
         if let Some(hwnd) = state.found {
             if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
             return true;
@@ -1550,5 +1652,30 @@ mod tests {
         assert!(!is_safe_file_within(&sb, &outside));
         assert!(!is_safe_file_within(&sb, &sb.join("..").join("outside.txt")));
         assert!(!is_safe_file_within(&sb, &sb.join("missing.log")));
+    }
+
+    #[test]
+    fn webview2_user_data_dir_matches_sandbox_webview2_bucket() {
+        let sb = Path::new(r"D:\AppKiln\sandboxes\abc12345");
+        assert_eq!(webview2_user_data_dir(sb), sb.join("webview2"));
+    }
+
+    #[test]
+    fn read_log_lines_redacted_omits_oversized_single_line_secret() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sb = tmp.path().join("sandbox");
+        let log_dir = sb.join(".kiln").join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let log_path = log_dir.join("app.log");
+        let secret = "sk-app-oversized-single-line-secret-888888";
+        let mut content = vec![b'B'; (MAX_LOG_READ_BYTES as usize) + 64];
+        content.extend_from_slice(secret.as_bytes());
+        fs::write(&log_path, content).unwrap();
+
+        let redactor = SecretRedactor::new([secret.to_string()]);
+        let lines = read_log_lines_redacted(&sb, &log_path, &redactor, 50);
+        assert_eq!(lines, vec![OVERSIZED_LOG_LINE_PLACEHOLDER.to_string()]);
+        assert!(!lines[0].contains(secret));
+        assert!(!lines[0].contains("888888"));
     }
 }

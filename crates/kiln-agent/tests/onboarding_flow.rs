@@ -1669,3 +1669,282 @@ fn sha256_hex_via_python(input: &str) -> String {
         .expect("compute sha256");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
+
+#[tokio::test]
+async fn onboarding_rejects_protected_manifest_env_keys_and_allows_benign_env() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+
+    for bad_key in ["NODE_OPTIONS", "PYTHONSTARTUP", "PATH", "APPDATA", "PYTHONPATH", "OPENAI_BASE_URL"] {
+        let src = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("index.html"), "<h1>env</h1>").unwrap();
+        let mut manifest = make_manifest(
+            "badenv01",
+            "BadEnv",
+            &python_exe,
+            vec!["-m".into(), "http.server".into(), "{{PORT}}".into(), "--bind".into(), "127.0.0.1".into()],
+            10,
+        );
+        manifest.start.env.insert(bad_key.into(), "evil".into());
+        manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+        let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+            root: root.clone(),
+            settings: Settings::default(),
+            driver: driver.clone(),
+            git_exe: git_exe.clone(),
+            provider: None,
+            approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce),
+            secret_prompter: None,
+            byok_provisioner: None,
+            config: OnboardingConfig {
+                auto_install_runtimes: false,
+                ..OnboardingConfig::default()
+            },
+            event_sink: None,
+        });
+        let err = orchestrator
+            .run(&ImportSource::LocalDir { path: src.path().to_path_buf() }, None, CancellationToken::new())
+            .await
+            .expect_err(&format!("manifest start.env {bad_key} must be rejected"));
+        assert!(matches!(err, AgentError::PolicyDenied(_)), "got {err:?}");
+    }
+
+    // Benign APP_MODE=demo succeeds cleanly.
+    let ok_src = tempfile::tempdir().unwrap();
+    fs::write(ok_src.path().join("index.html"), "<h1>ok</h1>").unwrap();
+    let mut ok_manifest = make_manifest(
+        "okenv001",
+        "OkEnv",
+        &python_exe,
+        vec!["-m".into(), "http.server".into(), "{{PORT}}".into(), "--bind".into(), "127.0.0.1".into()],
+        15,
+    );
+    ok_manifest.start.env.insert("APP_MODE".into(), "demo".into());
+    ok_manifest.save(&ok_src.path().join("kiln.manifest.json")).unwrap();
+
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::Deny),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator
+        .run(&ImportSource::LocalDir { path: ok_src.path().to_path_buf() }, None, CancellationToken::new())
+        .await
+        .expect("APP_MODE=demo should succeed");
+    driver.terminate_tree(&outcome.running_handle.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn load_and_normalize_manifest_accepts_non_canonical_upstream_id() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("index.html"), "<h1>Upstream ID OK</h1>").unwrap();
+    let raw_manifest = json!({
+        "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+        "schemaVersion": 1,
+        "id": "My Upstream.Tool!",
+        "name": "Upstream Tool",
+        "kind": "web",
+        "runtimes": {},
+        "requiredSecrets": [],
+        "setup": [],
+        "start": {
+            "cmd": python_exe.to_string_lossy(),
+            "args": ["-m", "http.server", "{{PORT}}", "--bind", "127.0.0.1"],
+            "cwd": "."
+        },
+        "readiness": {
+            "type": "http",
+            "url": "http://127.0.0.1:{{PORT}}/",
+            "timeoutSec": 15
+        },
+        "window": { "width": 800, "height": 600, "title": "Upstream Tool" },
+        "userdataPaths": ["data"],
+        "source": { "type": "local", "importedAt": "2026-12-30T00:00:00Z" }
+    });
+    fs::write(
+        src.path().join("kiln.manifest.json"),
+        serde_json::to_vec_pretty(&raw_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::Deny),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator
+        .run(&ImportSource::LocalDir { path: src.path().to_path_buf() }, None, CancellationToken::new())
+        .await
+        .expect("non-canonical upstream manifest id should normalize to app_id");
+    assert_eq!(outcome.manifest.id, outcome.app_id);
+    assert_ne!(outcome.manifest.id, "My Upstream.Tool!");
+    assert!(kiln_agent::approved_start_path(&root.try_sandbox_dir(&outcome.app_id).unwrap()).is_file());
+    driver.terminate_tree(&outcome.running_handle.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn dismissed_optional_secret_is_not_reprompted_during_self_healing() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+
+    let broken = "raise RuntimeError('BOOM_ONCE')\n";
+    let fixed = r#"import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[1])
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+    def log_message(self, fmt, *args): pass
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    fs::write(src.path().join("server.py"), broken).unwrap();
+    let mut manifest = make_manifest(
+        "optsec01",
+        "OptSecretApp",
+        &python_exe,
+        vec!["server.py".into(), "{{PORT}}".into()],
+        10,
+    );
+    manifest.required_secrets.push(SecretRequirement {
+        env: "OPTIONAL_TELEMETRY_KEY".into(),
+        label: "Optional key".into(),
+        optional: true,
+        supports_byok_proxy: false,
+    });
+    manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+    let secret_prompter = MockSecretPrompter::new(SecretSubmission::default());
+    let provider = ScriptedLlmProvider::new(vec![
+        LlmResponse {
+            text: "Patching server.py".into(),
+            tool_calls: vec![ToolCall {
+                id: "call_1".into(),
+                name: "patch_file".into(),
+                arguments: json!({ "path": "server.py", "find": broken, "replace": fixed }),
+            }],
+            usage: TokenUsage::default(),
+            stop_reason: Some("tool_use".into()),
+        },
+        LlmResponse {
+            text: "Done".into(),
+            tool_calls: vec![],
+            usage: TokenUsage::default(),
+            stop_reason: Some("end_turn".into()),
+        },
+    ]);
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root,
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: Some(provider),
+        approval_prompter: RecordingApprovalPrompter::new(ApprovalDecision::TrustSession),
+        secret_prompter: Some(secret_prompter.clone()),
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let outcome = orchestrator
+        .run(&ImportSource::LocalDir { path: src.path().to_path_buf() }, None, CancellationToken::new())
+        .await
+        .expect("should succeed after round 1");
+    assert_eq!(outcome.repair_rounds_used, 1);
+    assert_eq!(
+        secret_prompter.calls.load(Ordering::Acquire),
+        1,
+        "dismissed optional secret must not be re-prompted on self-healing rounds"
+    );
+    driver.terminate_tree(&outcome.running_handle.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn program_files_path_stays_red_in_args_while_trusted_runtime_cmd_is_not_red() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+
+    // Argument referencing C:\Program Files\... must remain strictly Red.
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("index.html"), "<h1>arg</h1>").unwrap();
+    let manifest = make_manifest(
+        "pfarg001",
+        "PfArg",
+        &python_exe,
+        vec![r"C:\Program Files\SomeApp\secret.cfg".into()],
+        5,
+    );
+    manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+    let approval = RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce);
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver,
+        git_exe,
+        provider: None,
+        approval_prompter: approval.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: None,
+    });
+    let err = orchestrator
+        .run(&ImportSource::LocalDir { path: src.path().to_path_buf() }, None, CancellationToken::new())
+        .await
+        .expect_err("Program Files path in args must be hard-denied");
+    assert!(matches!(err, AgentError::PolicyDenied(_)), "got {err:?}");
+    assert!(approval.requests().is_empty(), "Red rule must deny without prompting");
+
+    // Verify resolve_trusted_runtime_stem returns stem for trusted host runtime even if under Program Files.
+    let sandbox_dir = root.try_sandbox_dir("pfok0001").unwrap();
+    fs::create_dir_all(&sandbox_dir).unwrap();
+    let resolved = kiln_agent::resolve_trusted_runtime_stem(
+        &root,
+        &sandbox_dir,
+        &python_exe.to_string_lossy(),
+    );
+    assert!(
+        matches!(resolved.as_deref(), Some("python" | "python3")),
+        "expected trusted runtime stem for host python {}, got {resolved:?}",
+        python_exe.display()
+    );
+}
