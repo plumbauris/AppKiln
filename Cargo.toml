@@ -7,6 +7,7 @@ members = [
     "crates/kiln-sandbox",
     "crates/kiln-snapshot",
     "crates/kiln-window",
+    "crates/kiln-host",
     "crates/kiln-agent",
     "apps/appkilnd",
     "apps/appkiln-launcher",

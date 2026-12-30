@@ -376,7 +376,7 @@ pub(crate) fn commit_snapshot(
     runner.commit_with_message(trimmed, true)
 }
 
-pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {
+fn validate_milestone_tag(tag: &str) -> Result<&str, SnapshotError> {
     let trimmed = tag.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('-')
@@ -387,12 +387,42 @@ pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), Sn
             "invalid milestone tag: {tag:?}"
         )));
     }
+    Ok(trimmed)
+}
+
+pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {
+    let trimmed = validate_milestone_tag(tag)?;
     let runner = engine.git();
     if !runner.has_head()? {
         return Err(SnapshotError::RevisionNotFound("HEAD".into()));
     }
     runner.run(&["tag", trimmed, "HEAD"])?;
     Ok(())
+}
+
+pub(crate) fn ensure_milestone_tag(
+    engine: &SnapshotEngine,
+    tag: &str,
+) -> Result<bool, SnapshotError> {
+    let trimmed = validate_milestone_tag(tag)?;
+    let runner = engine.git();
+    if !runner.has_head()? {
+        return Err(SnapshotError::RevisionNotFound("HEAD".into()));
+    }
+    let ref_name = format!("refs/tags/{trimmed}");
+    let check = runner.run_raw(&["show-ref", "--verify", "--quiet", &ref_name])?;
+    match check.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => {
+            runner.run(&["tag", trimmed, "HEAD"])?;
+            Ok(true)
+        }
+        code => Err(SnapshotError::Git {
+            args: format!("show-ref --verify --quiet {ref_name}"),
+            code,
+            stderr: String::from_utf8_lossy(&check.stderr).trim().to_string(),
+        }),
+    }
 }
 
 pub(crate) fn list_snapshots(engine: &SnapshotEngine) -> Result<Vec<SnapshotInfo>, SnapshotError> {

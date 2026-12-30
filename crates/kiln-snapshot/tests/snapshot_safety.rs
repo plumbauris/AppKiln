@@ -854,3 +854,31 @@ fn backup_meta_and_preserved_untracked_with_utf8_bom_parse_cleanly() {
     let v2 = engine.commit_snapshot("v2").unwrap();
     assert!(!v2.has_data_backup);
 }
+
+#[test]
+fn ensure_milestone_tag_is_idempotent_and_preserves_original_v1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("app.js"), "console.log('v1');").unwrap();
+
+    let manifest = KilnManifest::sample_web("tag12345", "TagApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let v1 = engine.commit_snapshot("Initial v1").unwrap();
+
+    assert!(engine.ensure_milestone_tag("v1").unwrap());
+
+    std::fs::write(ws.join("app.js"), "console.log('v2');").unwrap();
+    let v2 = engine.commit_snapshot("Updated v2").unwrap();
+    assert_ne!(v1.rev, v2.rev);
+
+    assert!(!engine.ensure_milestone_tag("v1").unwrap());
+
+    let snaps = engine.list_snapshots().unwrap();
+    let snap_v1 = snaps.iter().find(|s| s.rev == v1.rev).unwrap();
+    let snap_v2 = snaps.iter().find(|s| s.rev == v2.rev).unwrap();
+    assert!(snap_v1.tags.contains(&"v1".to_string()));
+    assert!(!snap_v2.tags.contains(&"v1".to_string()));
+}

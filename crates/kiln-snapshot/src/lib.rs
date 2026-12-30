@@ -97,6 +97,12 @@ impl SnapshotEngine {
         git::tag_milestone(self, tag)
     }
 
+    /// Creates a milestone tag at `HEAD` if it does not already exist.
+    /// Returns `Ok(true)` when created, or `Ok(false)` when preserved unchanged.
+    pub fn ensure_milestone_tag(&self, tag: &str) -> Result<bool, SnapshotError> {
+        git::ensure_milestone_tag(self, tag)
+    }
+
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotInfo>, SnapshotError> {
         git::list_snapshots(self)
     }
