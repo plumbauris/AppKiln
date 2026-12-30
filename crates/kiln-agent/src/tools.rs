@@ -31,14 +31,20 @@ const MAX_SEARCH_RESULTS: usize = 500;
 const DEFAULT_CMD_TIMEOUT_SEC: u64 = 120;
 const MAX_CMD_TIMEOUT_SEC: u64 = 600;
 
+pub type BeforeFirstWriteHook = Arc<dyn Fn() -> Result<(), AgentError> + Send + Sync>;
+
 pub struct WorkspaceToolbox {
     policy: Arc<ToolPolicyGate>,
     driver: Arc<dyn SandboxDriver>,
     sandbox_ctx: SandboxContext,
     current_manifest: Mutex<KilnManifest>,
     redactor: SecretRedactor,
+    before_first_write: Option<BeforeFirstWriteHook>,
+    before_write_ran: Mutex<bool>,
     created_paths: Mutex<BTreeSet<PathBuf>>,
+    modified_paths: Mutex<BTreeSet<PathBuf>>,
     has_written_files: AtomicBool,
+    manifest_changed: AtomicBool,
 }
 
 impl WorkspaceToolbox {
@@ -55,9 +61,18 @@ impl WorkspaceToolbox {
             sandbox_ctx,
             current_manifest: Mutex::new(manifest),
             redactor,
+            before_first_write: None,
+            before_write_ran: Mutex::new(false),
             created_paths: Mutex::new(BTreeSet::new()),
+            modified_paths: Mutex::new(BTreeSet::new()),
             has_written_files: AtomicBool::new(false),
+            manifest_changed: AtomicBool::new(false),
         }
+    }
+
+    pub fn with_before_first_write(mut self, hook: BeforeFirstWriteHook) -> Self {
+        self.before_first_write = Some(hook);
+        self
     }
 
     pub fn created_paths(&self) -> Vec<PathBuf> {
@@ -69,8 +84,44 @@ impl WorkspaceToolbox {
             .collect()
     }
 
+    pub fn modified_paths(&self) -> Vec<PathBuf> {
+        self.modified_paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn has_written_files(&self) -> bool {
         self.has_written_files.load(Ordering::Acquire)
+    }
+
+    pub fn manifest_changed(&self) -> bool {
+        self.manifest_changed.load(Ordering::Acquire)
+    }
+
+    pub fn current_manifest(&self) -> KilnManifest {
+        self.current_manifest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn ensure_before_first_write(&self) -> Result<(), AgentError> {
+        let Some(ref hook) = self.before_first_write else {
+            return Ok(());
+        };
+        let mut ran = self
+            .before_write_ran
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if *ran {
+            return Ok(());
+        }
+        hook()?;
+        *ran = true;
+        Ok(())
     }
 
     pub fn tool_definitions(&self) -> Vec<ToolDefinition> {
@@ -410,6 +461,8 @@ impl WorkspaceToolbox {
             }
         };
 
+        self.ensure_before_first_write()?;
+
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent).map_err(|e| {
                 AgentError::ToolExecution(format!("failed creating parent directory: {e}"))
@@ -423,6 +476,10 @@ impl WorkspaceToolbox {
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(rel.clone());
         }
+        self.modified_paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(rel.clone());
         self.has_written_files.store(true, Ordering::Release);
 
         Ok(format!(
@@ -495,7 +552,13 @@ impl WorkspaceToolbox {
             )));
         }
 
+        self.ensure_before_first_write()?;
+
         write_file_atomic(&abs, updated.as_bytes())?;
+        self.modified_paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(rel.clone());
         self.has_written_files.store(true, Ordering::Release);
 
         Ok(format!(
@@ -586,8 +649,11 @@ impl WorkspaceToolbox {
             self.policy.request_approval(req).await?;
         }
 
+        self.ensure_before_first_write()?;
+
         let mut deleted = Vec::with_capacity(targets.len());
         let mut created = self.created_paths.lock().unwrap_or_else(|p| p.into_inner());
+        let mut modified = self.modified_paths.lock().unwrap_or_else(|p| p.into_inner());
         for (abs, rel, rel_str, is_dir) in targets {
             if is_dir {
                 remove_safe_dir_tree(ws, &abs, &userdata_paths)?;
@@ -597,8 +663,10 @@ impl WorkspaceToolbox {
                     .map_err(|e| AgentError::ToolExecution(format!("failed deleting {rel_str}: {e}")))?;
                 created.remove(&rel);
             }
+            modified.insert(rel);
             deleted.push(rel_str);
         }
+        drop(modified);
         drop(created);
 
         self.has_written_files.store(true, Ordering::Release);
@@ -786,6 +854,8 @@ impl WorkspaceToolbox {
             }
         }
 
+        self.ensure_before_first_write()?;
+
         manifest
             .save(&manifest_path)
             .map_err(|e| AgentError::ToolExecution(format!("failed to save manifest: {e}")))?;
@@ -794,6 +864,7 @@ impl WorkspaceToolbox {
             .current_manifest
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = manifest;
+        self.manifest_changed.store(true, Ordering::Release);
         self.has_written_files.store(true, Ordering::Release);
 
         Ok("Saved kiln.manifest.json".into())

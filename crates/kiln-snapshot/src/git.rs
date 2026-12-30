@@ -241,12 +241,14 @@ impl<'a> GitRunner<'a> {
         let summary = parts.next().unwrap_or_default().to_string();
         let tags_by_rev = self.load_tags_by_commit()?;
         let tags = tags_by_rev.get(&rev).cloned().unwrap_or_default();
+        let has_data_backup = crate::backup::list_backed_up_revs(self.engine)?.contains(&rev);
         Ok(SnapshotInfo {
             short_rev: short_sha(&rev),
             tags,
             rev,
             summary,
             timestamp,
+            has_data_backup,
         })
     }
 
@@ -399,6 +401,7 @@ pub(crate) fn list_snapshots(engine: &SnapshotEngine) -> Result<Vec<SnapshotInfo
         return Ok(Vec::new());
     }
     let tags_by_rev = runner.load_tags_by_commit()?;
+    let backed_up_revs = crate::backup::list_backed_up_revs(engine)?;
     let output = runner.run(&["log", "HEAD", "--format=%H%x1f%cI%x1f%s%x1e"])?;
     let raw = String::from_utf8_lossy(&output.stdout);
     let mut snapshots = Vec::new();
@@ -415,15 +418,33 @@ pub(crate) fn list_snapshots(engine: &SnapshotEngine) -> Result<Vec<SnapshotInfo
         let timestamp = parts.next().unwrap_or_default().to_string();
         let summary = parts.next().unwrap_or_default().to_string();
         let tags = tags_by_rev.get(&rev).cloned().unwrap_or_default();
+        let has_data_backup = backed_up_revs.contains(&rev);
         snapshots.push(SnapshotInfo {
             short_rev: short_sha(&rev),
             rev,
             summary,
             timestamp,
             tags,
+            has_data_backup,
         });
     }
     Ok(snapshots)
+}
+
+pub(crate) fn changed_files_between(
+    engine: &SnapshotEngine,
+    from_rev: &str,
+    to_rev: &str,
+) -> Result<Vec<String>, SnapshotError> {
+    let runner = engine.git();
+    let from = runner.resolve_commit(from_rev)?;
+    let to = runner.resolve_commit(to_rev)?;
+    let entries = runner.diff_name_status_no_renames(&from, &to)?;
+    let unique: BTreeSet<String> = entries
+        .into_iter()
+        .map(|(_, path)| normalize_rel_path(&path))
+        .collect();
+    Ok(unique.into_iter().collect())
 }
 
 pub(crate) fn write_exclude_file(

@@ -8,7 +8,7 @@ use crate::{
 };
 use kiln_core::KilnManifest;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -164,6 +164,20 @@ pub(crate) fn backup_runtime_data(
     })
 }
 
+pub(crate) fn list_backed_up_revs(engine: &SnapshotEngine) -> Result<HashSet<String>, SnapshotError> {
+    let backups_root = engine.data_backups_dir();
+    if !backups_root.is_dir() {
+        return Ok(HashSet::new());
+    }
+    let backups = list_completed_backups(&backups_root)?;
+    Ok(backups.into_iter().map(|entry| entry.meta.rev).collect())
+}
+
+pub(crate) fn has_data_backup(engine: &SnapshotEngine, rev: &str) -> Result<bool, SnapshotError> {
+    let resolved = engine.git().resolve_commit(rev)?;
+    Ok(find_latest_backup(engine, &resolved, rev.trim())?.is_some())
+}
+
 pub(crate) fn find_latest_backup(
     engine: &SnapshotEngine,
     resolved_rev: &str,
@@ -252,10 +266,10 @@ fn collect_backup_plan(
     let ls_dir = sandbox.join(WEBVIEW2_LOCAL_STORAGE_REL);
     let idb_dir = sandbox.join(WEBVIEW2_INDEXED_DB_REL);
 
-    let userdata_files = collect_dir_files(&userdata_dir)?;
+    let userdata_files = collect_dir_files(&userdata_dir, false)?;
     let workspace_files = collect_workspace_userdata_files(&ws_dir, &manifest.userdata_paths)?;
-    let local_storage_files = collect_dir_files(&ls_dir)?;
-    let indexed_db_files = collect_dir_files(&idb_dir)?;
+    let local_storage_files = collect_dir_files(&ls_dir, true)?;
+    let indexed_db_files = collect_dir_files(&idb_dir, true)?;
 
     let mut total_bytes = 0u64;
     let mut file_count = 0usize;
@@ -282,10 +296,10 @@ fn collect_backup_plan(
     })
 }
 
-fn collect_dir_files(root: &Path) -> Result<Vec<PathBuf>, SnapshotError> {
+fn collect_dir_files(root: &Path, skip_webview_locks: bool) -> Result<Vec<PathBuf>, SnapshotError> {
     let mut files = BTreeSet::new();
     if root.is_dir() {
-        walk_dir_files(root, root, false, &mut files)?;
+        walk_dir_files(root, root, false, skip_webview_locks, &mut files)?;
     }
     Ok(files.into_iter().collect())
 }
@@ -298,7 +312,7 @@ fn collect_workspace_userdata_files(
         return Ok(Vec::new());
     }
     let mut all_files = BTreeSet::new();
-    walk_dir_files(ws_dir, ws_dir, true, &mut all_files)?;
+    walk_dir_files(ws_dir, ws_dir, true, false, &mut all_files)?;
 
     let mut matched = BTreeSet::new();
     for rel in all_files {
@@ -329,6 +343,7 @@ fn walk_dir_files(
     root: &Path,
     current: &Path,
     skip_workspace_dirs: bool,
+    skip_webview_locks: bool,
     out: &mut BTreeSet<PathBuf>,
 ) -> Result<(), SnapshotError> {
     for entry in fs::read_dir(current)? {
@@ -339,18 +354,23 @@ fn walk_dir_files(
         if is_reparse_or_symlink(&meta) {
             continue;
         }
-        if skip_workspace_dirs {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if SKIPPED_WORKSPACE_DIRS
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if skip_workspace_dirs
+            && SKIPPED_WORKSPACE_DIRS
                 .iter()
                 .any(|skip| name.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_dir_files(root, &path, skip_workspace_dirs, skip_webview_locks, out)?;
+        } else if meta.is_file() {
+            // Skip Chromium's live exclusive LevelDB lock sentinel and stale rotated log.
+            if skip_webview_locks
+                && (name.eq_ignore_ascii_case("LOCK") || name.eq_ignore_ascii_case("LOG.old"))
             {
                 continue;
             }
-        }
-        if meta.is_dir() {
-            walk_dir_files(root, &path, skip_workspace_dirs, out)?;
-        } else if meta.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.insert(rel.to_path_buf());
             }
@@ -399,7 +419,7 @@ fn replace_bucket_dir(
     }
     fs::create_dir_all(target_bucket)?;
     if backup_bucket.is_dir() {
-        let files = collect_dir_files(backup_bucket)?;
+        let files = collect_dir_files(backup_bucket, false)?;
         copy_relative_list(backup_bucket, target_bucket, &files)?;
     }
     Ok(())

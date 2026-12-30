@@ -6,10 +6,12 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 futures-util = "0.3"
 kiln-core = { path = "../kiln-core" }
 kiln-sandbox = { path = "../kiln-sandbox" }
 kiln-snapshot = { path = "../kiln-snapshot" }
+kiln-window = { path = "../kiln-window" }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
 serde.workspace = true
 serde_json.workspace = true

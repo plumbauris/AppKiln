@@ -707,3 +707,110 @@ fn rollback_preserves_unlisted_user_file_with_no_prior_backup() {
         "keep-me-forever"
     );
 }
+
+#[test]
+fn list_snapshots_reports_has_data_backup_and_changed_files_between() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    let userdata = sandbox.join("userdata");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&userdata).unwrap();
+    std::fs::write(ws.join("package.json"), r#"{"name":"demo","version":"1.0.0"}"#).unwrap();
+    std::fs::write(ws.join("app.js"), "console.log('v1');").unwrap();
+    std::fs::write(userdata.join("state.json"), r#"{"count":1}"#).unwrap();
+
+    let manifest = KilnManifest::sample_web("meta1234", "MetaApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let v1 = engine.commit_snapshot("v1").unwrap();
+    assert!(!v1.has_data_backup);
+    assert!(!engine.has_data_backup(&v1.rev).unwrap());
+
+    let backup = engine
+        .backup_runtime_data(&v1.rev, &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(backup.created);
+    assert!(engine.has_data_backup(&v1.rev).unwrap());
+
+    std::fs::write(ws.join("package.json"), r#"{"name":"demo","version":"2.0.0"}"#).unwrap();
+    let v2 = engine.commit_snapshot("v2").unwrap();
+    assert!(!v2.has_data_backup);
+    assert!(!engine.has_data_backup(&v2.rev).unwrap());
+
+    let snaps = engine.list_snapshots().unwrap();
+    assert_eq!(snaps.len(), 2);
+    let snap_v1 = snaps.iter().find(|s| s.rev == v1.rev).unwrap();
+    let snap_v2 = snaps.iter().find(|s| s.rev == v2.rev).unwrap();
+    assert!(snap_v1.has_data_backup);
+    assert!(!snap_v2.has_data_backup);
+
+    let json_val = serde_json::to_value(snap_v1).unwrap();
+    assert_eq!(json_val.get("hasDataBackup"), Some(&serde_json::Value::Bool(true)));
+    assert_eq!(
+        json_val.get("shortRev"),
+        Some(&serde_json::Value::String(snap_v1.short_rev.clone()))
+    );
+
+    let changed = engine.changed_files_between(&v1.rev, &v2.rev).unwrap();
+    assert_eq!(changed, vec!["package.json".to_string()]);
+}
+
+#[test]
+fn backup_runtime_data_skips_exclusively_locked_webview2_lock_sentinel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    let leveldb_dir = sandbox.join("webview2/EBWebView/Default/Local Storage/leveldb");
+    let idb_dir = sandbox.join("webview2/EBWebView/Default/IndexedDB/app.leveldb");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&leveldb_dir).unwrap();
+    std::fs::create_dir_all(&idb_dir).unwrap();
+    std::fs::write(ws.join("app.js"), "console.log('ok');").unwrap();
+    std::fs::write(leveldb_dir.join("000003.log"), "real-ls-data").unwrap();
+    std::fs::write(leveldb_dir.join("LOG.old"), "stale-log").unwrap();
+    std::fs::write(idb_dir.join("000004.log"), "real-idb-data").unwrap();
+
+    let lock_path = leveldb_dir.join("LOCK");
+    #[cfg(windows)]
+    let _lock_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&lock_path)
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    {
+        std::fs::write(&lock_path, "").unwrap();
+    }
+
+    let manifest = KilnManifest::sample_web("lock1234", "LockApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    let snap = engine.commit_snapshot("v1").unwrap();
+
+    let result = engine
+        .backup_runtime_data(&snap.rev, &manifest, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(result.created);
+    assert!(result
+        .backup_dir
+        .join("webview2/EBWebView/Default/Local Storage/leveldb/000003.log")
+        .exists());
+    assert!(result
+        .backup_dir
+        .join("webview2/EBWebView/Default/IndexedDB/app.leveldb/000004.log")
+        .exists());
+    assert!(!result
+        .backup_dir
+        .join("webview2/EBWebView/Default/Local Storage/leveldb/LOCK")
+        .exists());
+    assert!(!result
+        .backup_dir
+        .join("webview2/EBWebView/Default/Local Storage/leveldb/LOG.old")
+        .exists());
+}

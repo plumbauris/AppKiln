@@ -1,0 +1,679 @@
+use crate::error::{redact_error_message, AgentError};
+use crate::policy::{ApprovalDecision, ApprovalPrompter, ApprovalRequest, ToolPolicyGate};
+use crate::provider::{
+    ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmStreamEvent, Role, StreamSink,
+    ToolResult,
+};
+use crate::tools::{BeforeFirstWriteHook, WorkspaceToolbox};
+use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use kiln_core::{KilnManifest, SecretRedactor, Settings};
+use kiln_sandbox::{SandboxContext, SandboxDriver};
+use kiln_snapshot::{DataBackupResult, SnapshotEngine, SnapshotInfo};
+use kiln_window::{BrowserErrorEntry, PickedElementInfo};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
+
+pub const MAX_DATA_BACKUP_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_SCREENSHOT_PNG_BYTES: usize = 8 * 1024 * 1024;
+pub const DEPENDENCY_MANIFEST_FILES: &[&str] = &[
+    "package.json",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "pyproject.toml",
+    "requirements.txt",
+    "uv.lock",
+];
+
+const DEFAULT_MAX_AGENT_TURNS: u32 = 16;
+const DEFAULT_MAX_HISTORY_MESSAGES: usize = 20;
+const MAX_BACKEND_LOG_LINES: usize = 80;
+const MAX_BROWSER_ERROR_ENTRIES: usize = 40;
+const MAX_TOOL_SUMMARY_CHARS: usize = 240;
+const MAX_COMMIT_SUMMARY_CHARS: usize = 80;
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+pub fn touches_dependency_manifest(paths: &[String]) -> bool {
+    paths.iter().any(|raw| {
+        let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw.as_str());
+        DEPENDENCY_MANIFEST_FILES
+            .iter()
+            .any(|manifest| basename.eq_ignore_ascii_case(manifest))
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizerConfig {
+    pub max_agent_turns: u32,
+    pub max_history_messages: usize,
+    pub max_data_backup_bytes: u64,
+}
+
+impl Default for CustomizerConfig {
+    fn default() -> Self {
+        Self {
+            max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+            max_history_messages: DEFAULT_MAX_HISTORY_MESSAGES,
+            max_data_backup_bytes: MAX_DATA_BACKUP_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomizationTurnRequest {
+    pub user_prompt: String,
+    pub screenshot_png_base64: Option<String>,
+    pub picked_element: Option<PickedElementInfo>,
+    pub recent_backend_logs: Vec<String>,
+    pub recent_browser_errors: Vec<BrowserErrorEntry>,
+    pub conversation_history: Vec<ChatMessage>,
+    pub ui_language: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationTurnOutcome {
+    pub assistant_text: String,
+    pub modified_paths: Vec<PathBuf>,
+    pub created_paths: Vec<PathBuf>,
+    pub snapshot: Option<SnapshotInfo>,
+    pub data_backup: Option<DataBackupResult>,
+    pub deps_changed: bool,
+    pub manifest_changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CustomizerEvent {
+    AiTextDelta {
+        delta: String,
+    },
+    ToolActivity {
+        tool_name: String,
+        summary: String,
+        is_error: bool,
+    },
+    ApprovalRequested {
+        request: ApprovalRequest,
+    },
+    PreWriteBackup {
+        result: DataBackupResult,
+    },
+    SnapshotCommitted {
+        snapshot: SnapshotInfo,
+    },
+    TurnCompleted {
+        outcome: CustomizationTurnOutcome,
+    },
+    TurnFailed {
+        message: String,
+    },
+    TurnCancelled,
+}
+
+pub type CustomizerEventSink = Arc<dyn Fn(CustomizerEvent) + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct CustomizerTurnError {
+    #[source]
+    pub error: AgentError,
+    pub created_paths: Vec<PathBuf>,
+    pub has_written_files: bool,
+}
+
+pub struct CustomizerDeps {
+    pub app_id: String,
+    pub sandbox_dir: PathBuf,
+    pub manifest: KilnManifest,
+    pub settings: Settings,
+    pub extra_env: HashMap<String, String>,
+    pub driver: Arc<dyn SandboxDriver>,
+    pub git_exe: PathBuf,
+    pub provider: Arc<dyn LlmProvider>,
+    pub approval_prompter: Arc<dyn ApprovalPrompter>,
+    pub redactor: SecretRedactor,
+    pub config: CustomizerConfig,
+    pub event_sink: Option<CustomizerEventSink>,
+}
+
+pub struct CustomizerOrchestrator {
+    deps: CustomizerDeps,
+}
+
+impl CustomizerOrchestrator {
+    pub fn new(deps: CustomizerDeps) -> Self {
+        Self { deps }
+    }
+
+    pub async fn run_turn(
+        &self,
+        req: CustomizationTurnRequest,
+        cancel: CancellationToken,
+    ) -> Result<CustomizationTurnOutcome, CustomizerTurnError> {
+        let redactor = &self.deps.redactor;
+
+        if cancel.is_cancelled() {
+            self.emit(CustomizerEvent::TurnCancelled);
+            return Err(CustomizerTurnError {
+                error: AgentError::Cancelled,
+                created_paths: Vec::new(),
+                has_written_files: false,
+            });
+        }
+
+        let validated_png = match req.screenshot_png_base64.as_deref() {
+            Some(raw) => match validate_screenshot_png_base64(raw) {
+                Ok(b64) => Some(b64),
+                Err(err) => {
+                    self.emit_error(redactor, &err);
+                    return Err(CustomizerTurnError {
+                        error: err,
+                        created_paths: Vec::new(),
+                        has_written_files: false,
+                    });
+                }
+            },
+            None => None,
+        };
+
+        let forwarding_prompter = Arc::new(CustomizerApprovalPrompter {
+            inner: Arc::clone(&self.deps.approval_prompter),
+            redactor: redactor.clone(),
+            event_sink: self.deps.event_sink.clone(),
+        });
+        let policy = Arc::new(ToolPolicyGate::new(
+            self.deps.sandbox_dir.clone(),
+            self.deps.app_id.clone(),
+            forwarding_prompter,
+        ));
+        let sandbox_ctx = SandboxContext {
+            app_id: self.deps.app_id.clone(),
+            sandbox_dir: self.deps.sandbox_dir.clone(),
+            manifest: self.deps.manifest.clone(),
+            settings: self.deps.settings.clone(),
+            extra_env: self.deps.extra_env.clone(),
+        };
+
+        let backup_slot: Arc<Mutex<Option<DataBackupResult>>> = Arc::new(Mutex::new(None));
+        let hook = self.build_pre_write_hook(Arc::clone(&backup_slot));
+        let toolbox = WorkspaceToolbox::new(
+            policy,
+            Arc::clone(&self.deps.driver),
+            sandbox_ctx,
+            redactor.clone(),
+        )
+        .with_before_first_write(hook);
+
+        let result = self
+            .execute_turn_inner(&toolbox, &backup_slot, req, validated_png, &cancel)
+            .await;
+
+        match result {
+            Ok(outcome) => {
+                self.emit(CustomizerEvent::TurnCompleted {
+                    outcome: outcome.clone(),
+                });
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.emit_error(redactor, &error);
+                Err(CustomizerTurnError {
+                    error,
+                    created_paths: toolbox.created_paths(),
+                    has_written_files: toolbox.has_written_files(),
+                })
+            }
+        }
+    }
+
+    fn build_pre_write_hook(
+        &self,
+        backup_slot: Arc<Mutex<Option<DataBackupResult>>>,
+    ) -> BeforeFirstWriteHook {
+        let sandbox_dir = self.deps.sandbox_dir.clone();
+        let git_exe = self.deps.git_exe.clone();
+        let manifest = self.deps.manifest.clone();
+        let max_bytes = self.deps.config.max_data_backup_bytes;
+        let redactor = self.deps.redactor.clone();
+        let event_sink = self.deps.event_sink.clone();
+
+        Arc::new(move || {
+            let engine = SnapshotEngine::new(sandbox_dir.clone(), git_exe.clone());
+            engine.init_or_sync(&manifest).map_err(|e| {
+                AgentError::ToolExecution(format!(
+                    "pre-write snapshot sync failed: {}",
+                    redactor.redact(&e.to_string())
+                ))
+            })?;
+            let result = engine
+                .backup_runtime_data("HEAD", &manifest, max_bytes)
+                .map_err(|e| {
+                    AgentError::ToolExecution(format!(
+                        "pre-write data backup failed: {}",
+                        redactor.redact(&e.to_string())
+                    ))
+                })?;
+            *backup_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(result.clone());
+            if let Some(ref sink) = event_sink {
+                sink(CustomizerEvent::PreWriteBackup { result });
+            }
+            Ok(())
+        })
+    }
+
+    async fn execute_turn_inner(
+        &self,
+        toolbox: &WorkspaceToolbox,
+        backup_slot: &Arc<Mutex<Option<DataBackupResult>>>,
+        req: CustomizationTurnRequest,
+        validated_png: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<CustomizationTurnOutcome, AgentError> {
+        let redactor = &self.deps.redactor;
+        let system_prompt = build_customizer_system_prompt(&self.deps.app_id, &req.ui_language);
+        let mut messages =
+            trim_and_redact_history(&req.conversation_history, self.deps.config.max_history_messages, redactor);
+        let user_message = build_user_message(&req, validated_png, redactor);
+        messages.push(user_message);
+
+        let pre_turn_rev = {
+            let engine = SnapshotEngine::new(self.deps.sandbox_dir.clone(), self.deps.git_exe.clone());
+            tokio::task::spawn_blocking(move || engine.list_snapshots())
+                .await
+                .map_err(|e| AgentError::ToolExecution(format!("snapshot query task failed: {e}")))?
+                .ok()
+                .and_then(|snaps| snaps.into_iter().next().map(|s| s.rev))
+        };
+
+        let tools = toolbox.tool_definitions();
+        let max_turns = self.deps.config.max_agent_turns.max(1);
+        let mut assistant_text = String::new();
+
+        for _turn in 0..max_turns {
+            ensure_not_cancelled(cancel)?;
+
+            let sink_opt = self.deps.event_sink.clone();
+            let sink_redactor = redactor.clone();
+            let sink: StreamSink = Arc::new(move |ev| {
+                if let (Some(ref out), LlmStreamEvent::TextDelta(delta)) = (&sink_opt, ev) {
+                    out(CustomizerEvent::AiTextDelta {
+                        delta: sink_redactor.redact(&delta),
+                    });
+                }
+            });
+
+            let llm_req = LlmRequest {
+                system_prompt: Some(system_prompt.clone()),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                max_tokens: None,
+                temperature: Some(0.0),
+            };
+
+            let resp = self
+                .deps
+                .provider
+                .stream_chat(llm_req, sink, cancel.clone())
+                .await?;
+            ensure_not_cancelled(cancel)?;
+
+            let redacted_text = redactor.redact(&resp.text);
+            if !redacted_text.is_empty() {
+                assistant_text = redacted_text.clone();
+            }
+
+            let mut assistant_parts = Vec::new();
+            if !redacted_text.is_empty() {
+                assistant_parts.push(ContentPart::Text(redacted_text));
+            }
+            for call in &resp.tool_calls {
+                assistant_parts.push(ContentPart::ToolCall(call.clone()));
+            }
+            if !assistant_parts.is_empty() {
+                messages.push(ChatMessage {
+                    role: Role::Assistant,
+                    parts: assistant_parts,
+                });
+            }
+
+            if resp.tool_calls.is_empty() {
+                break;
+            }
+
+            let mut result_parts = Vec::with_capacity(resp.tool_calls.len());
+            for call in resp.tool_calls {
+                ensure_not_cancelled(cancel)?;
+                let exec_res = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                    res = toolbox.execute(&call.name, call.arguments) => res,
+                };
+                let (content, is_error) = match exec_res {
+                    Ok(out) => (redactor.redact(&out), false),
+                    Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                    Err(err) => (redact_error_message(redactor, &err.to_string()), true),
+                };
+                self.emit(CustomizerEvent::ToolActivity {
+                    tool_name: call.name.clone(),
+                    summary: truncate_chars(&content, MAX_TOOL_SUMMARY_CHARS),
+                    is_error,
+                });
+                result_parts.push(ContentPart::ToolResult(ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content,
+                    is_error,
+                }));
+            }
+            messages.push(ChatMessage {
+                role: Role::Tool,
+                parts: result_parts,
+            });
+        }
+
+        ensure_not_cancelled(cancel)?;
+
+        let has_written = toolbox.has_written_files();
+        let modified_paths = toolbox.modified_paths();
+        let created_paths = toolbox.created_paths();
+        let manifest_changed = toolbox.manifest_changed();
+
+        if !has_written {
+            return Ok(CustomizationTurnOutcome {
+                assistant_text,
+                modified_paths,
+                created_paths,
+                snapshot: None,
+                data_backup: None,
+                deps_changed: false,
+                manifest_changed: false,
+            });
+        }
+
+        let data_backup = backup_slot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let commit_summary = build_commit_summary(&assistant_text, &req.user_prompt, redactor);
+        let latest_manifest = if manifest_changed {
+            toolbox.current_manifest()
+        } else {
+            self.deps.manifest.clone()
+        };
+        let engine = SnapshotEngine::new(self.deps.sandbox_dir.clone(), self.deps.git_exe.clone());
+        let mod_strs: Vec<String> = modified_paths
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+
+        let (snapshot, committed_changed) = tokio::task::spawn_blocking(move || {
+            engine.init_or_sync(&latest_manifest)?;
+            let snap = engine.commit_snapshot(&commit_summary)?;
+            let diff_paths = match pre_turn_rev {
+                Some(ref prev) => engine.changed_files_between(prev, &snap.rev)?,
+                None => Vec::new(),
+            };
+            Ok::<_, kiln_snapshot::SnapshotError>((snap, diff_paths))
+        })
+        .await
+        .map_err(|e| AgentError::ToolExecution(format!("snapshot commit task failed: {e}")))?
+        .map_err(|e| {
+            AgentError::ToolExecution(format!(
+                "snapshot commit failed: {}",
+                redactor.redact(&e.to_string())
+            ))
+        })?;
+
+        let deps_changed =
+            touches_dependency_manifest(&mod_strs) || touches_dependency_manifest(&committed_changed);
+
+        self.emit(CustomizerEvent::SnapshotCommitted {
+            snapshot: snapshot.clone(),
+        });
+
+        Ok(CustomizationTurnOutcome {
+            assistant_text,
+            modified_paths,
+            created_paths,
+            snapshot: Some(snapshot),
+            data_backup,
+            deps_changed,
+            manifest_changed,
+        })
+    }
+
+    fn emit(&self, event: CustomizerEvent) {
+        if let Some(ref sink) = self.deps.event_sink {
+            sink(event);
+        }
+    }
+
+    fn emit_error(&self, redactor: &SecretRedactor, err: &AgentError) {
+        match err {
+            AgentError::Cancelled => self.emit(CustomizerEvent::TurnCancelled),
+            other => self.emit(CustomizerEvent::TurnFailed {
+                message: redact_error_message(redactor, &other.to_string()),
+            }),
+        }
+    }
+}
+
+struct CustomizerApprovalPrompter {
+    inner: Arc<dyn ApprovalPrompter>,
+    redactor: SecretRedactor,
+    event_sink: Option<CustomizerEventSink>,
+}
+
+#[async_trait]
+impl ApprovalPrompter for CustomizerApprovalPrompter {
+    async fn request_approval(&self, req: ApprovalRequest) -> Result<ApprovalDecision, AgentError> {
+        let redacted = ApprovalRequest {
+            id: req.id,
+            app_id: req.app_id,
+            action_kind: req.action_kind,
+            title_zh: self.redactor.redact(&req.title_zh),
+            title_en: self.redactor.redact(&req.title_en),
+            summary_zh: self.redactor.redact(&req.summary_zh),
+            summary_en: self.redactor.redact(&req.summary_en),
+            impact_zh: self.redactor.redact(&req.impact_zh),
+            impact_en: self.redactor.redact(&req.impact_en),
+            raw_command: self.redactor.redact(&req.raw_command),
+        };
+        if let Some(ref sink) = self.event_sink {
+            sink(CustomizerEvent::ApprovalRequested {
+                request: redacted.clone(),
+            });
+        }
+        self.inner.request_approval(redacted).await
+    }
+}
+
+fn validate_screenshot_png_base64(raw_b64: &str) -> Result<String, AgentError> {
+    let trimmed = raw_b64.trim();
+    if trimmed.is_empty() {
+        return Err(AgentError::InvalidConfig(
+            "screenshot_png_base64 must not be empty".into(),
+        ));
+    }
+    let max_encoded_len = MAX_SCREENSHOT_PNG_BYTES.div_ceil(3) * 4 + 4;
+    if trimmed.len() > max_encoded_len {
+        return Err(AgentError::InvalidConfig(format!(
+            "screenshot_png_base64 exceeds maximum allowed PNG size ({MAX_SCREENSHOT_PNG_BYTES} bytes)"
+        )));
+    }
+    let decoded = BASE64_STANDARD
+        .decode(trimmed)
+        .map_err(|e| AgentError::InvalidConfig(format!("invalid screenshot Base64: {e}")))?;
+    if decoded.len() > MAX_SCREENSHOT_PNG_BYTES {
+        return Err(AgentError::InvalidConfig(format!(
+            "decoded screenshot PNG size {} exceeds limit {MAX_SCREENSHOT_PNG_BYTES}",
+            decoded.len()
+        )));
+    }
+    if decoded.len() < PNG_SIGNATURE.len() || &decoded[..PNG_SIGNATURE.len()] != PNG_SIGNATURE {
+        return Err(AgentError::InvalidConfig(
+            "screenshot payload does not start with valid PNG signature".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn trim_and_redact_history(
+    history: &[ChatMessage],
+    max_messages: usize,
+    redactor: &SecretRedactor,
+) -> Vec<ChatMessage> {
+    if max_messages == 0 || history.is_empty() {
+        return Vec::new();
+    }
+    let filtered: Vec<&ChatMessage> = history.iter().filter(|m| m.role != Role::System).collect();
+    let mut start = filtered.len().saturating_sub(max_messages);
+    while start < filtered.len() && filtered[start].role == Role::Tool {
+        start += 1;
+    }
+    filtered[start..]
+        .iter()
+        .map(|msg| ChatMessage {
+            role: msg.role,
+            parts: msg
+                .parts
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text(t) => ContentPart::Text(redactor.redact(t)),
+                    ContentPart::ToolResult(r) => ContentPart::ToolResult(ToolResult {
+                        call_id: r.call_id.clone(),
+                        name: r.name.clone(),
+                        content: redactor.redact(&r.content),
+                        is_error: r.is_error,
+                    }),
+                    other => other.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn build_user_message(
+    req: &CustomizationTurnRequest,
+    validated_png: Option<String>,
+    redactor: &SecretRedactor,
+) -> ChatMessage {
+    let mut parts = Vec::new();
+    if let Some(data) = validated_png {
+        parts.push(ContentPart::ImagePngBase64 { data });
+    }
+
+    let mut sections = Vec::new();
+    sections.push(redactor.redact(&req.user_prompt));
+
+    if let Some(ref picked) = req.picked_element {
+        let picked_json = serde_json::to_string_pretty(picked).unwrap_or_default();
+        sections.push(format!(
+            "Picked UI element:\n```json\n{}\n```",
+            redactor.redact(&picked_json)
+        ));
+    }
+
+    if !req.recent_backend_logs.is_empty() {
+        let start = req
+            .recent_backend_logs
+            .len()
+            .saturating_sub(MAX_BACKEND_LOG_LINES);
+        let redacted_lines: Vec<String> = req.recent_backend_logs[start..]
+            .iter()
+            .map(|line| redactor.redact(line))
+            .collect();
+        sections.push(format!(
+            "Recent backend logs (redacted):\n{}",
+            redacted_lines.join("\n")
+        ));
+    }
+
+    if !req.recent_browser_errors.is_empty() {
+        let start = req
+            .recent_browser_errors
+            .len()
+            .saturating_sub(MAX_BROWSER_ERROR_ENTRIES);
+        let lines: Vec<String> = req.recent_browser_errors[start..]
+            .iter()
+            .map(|err| {
+                let source = err.source.as_deref().unwrap_or("-");
+                let status = err
+                    .status
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let raw = format!(
+                    "[{:?}] status={} source={} {}",
+                    err.kind, status, source, err.message
+                );
+                redactor.redact(&raw)
+            })
+            .collect();
+        sections.push(format!(
+            "Recent browser errors (redacted):\n{}",
+            lines.join("\n")
+        ));
+    }
+
+    parts.push(ContentPart::Text(sections.join("\n\n")));
+    ChatMessage {
+        role: Role::User,
+        parts,
+    }
+}
+
+fn build_customizer_system_prompt(app_id: &str, ui_language: &str) -> String {
+    let lang_instruction = if ui_language.to_ascii_lowercase().starts_with("zh") {
+        "Respond clearly and concisely in Simplified Chinese (zh-CN)."
+    } else if ui_language.trim().is_empty() {
+        "Respond clearly and concisely in the user's language."
+    } else {
+        "Respond clearly and concisely in the user's UI language (English if en)."
+    };
+    format!(
+        "You are AppKiln's live customization assistant for sandboxed app \"{app_id}\".\n\
+         Rules:\n\
+         - {lang_instruction}\n\
+         - Answer questions directly without modifying files when no code change is requested.\n\
+         - When modifying the app, prefer minimal, surgical edits via patch_file/write_file.\n\
+         - Never read, write, or leak .env* files or secrets.\n\
+         - Do not touch unrelated user data files or start long-running background servers.\n\
+         - If you change kiln.manifest.json, call write_manifest with id \"{app_id}\" and preserve all existing userdataPaths."
+    )
+}
+
+fn build_commit_summary(
+    assistant_text: &str,
+    user_prompt: &str,
+    redactor: &SecretRedactor,
+) -> String {
+    let candidate = assistant_text
+        .lines()
+        .chain(user_prompt.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("AI customization");
+    let redacted = redactor.redact(candidate);
+    truncate_chars(&redacted, MAX_COMMIT_SUMMARY_CHARS)
+}
+
+fn ensure_not_cancelled(cancel: &CancellationToken) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        Err(AgentError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(max_chars).collect();
+    format!("{prefix}...")
+}

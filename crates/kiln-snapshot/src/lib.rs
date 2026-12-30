@@ -46,6 +46,8 @@ pub struct SnapshotInfo {
     pub summary: String,
     pub timestamp: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub has_data_backup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +99,18 @@ impl SnapshotEngine {
 
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotInfo>, SnapshotError> {
         git::list_snapshots(self)
+    }
+
+    pub fn has_data_backup(&self, rev: &str) -> Result<bool, SnapshotError> {
+        backup::has_data_backup(self, rev)
+    }
+
+    pub fn changed_files_between(
+        &self,
+        from_rev: &str,
+        to_rev: &str,
+    ) -> Result<Vec<String>, SnapshotError> {
+        git::changed_files_between(self, from_rev, to_rev)
     }
 
     pub fn backup_runtime_data(

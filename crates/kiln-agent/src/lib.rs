@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod customizer;
 pub mod error;
 pub mod importer;
 pub mod onboarding;
@@ -8,6 +9,12 @@ pub mod scanner;
 pub mod tools;
 
 pub use backend::AgentBackend;
+pub use customizer::{
+    touches_dependency_manifest, CustomizationTurnOutcome, CustomizationTurnRequest,
+    CustomizerConfig, CustomizerDeps, CustomizerEvent, CustomizerEventSink,
+    CustomizerOrchestrator, CustomizerTurnError, DEPENDENCY_MANIFEST_FILES,
+    MAX_DATA_BACKUP_BYTES, MAX_SCREENSHOT_PNG_BYTES,
+};
 pub use error::AgentError;
 pub use importer::{
     import_source, list_builtin_templates, BuiltinTemplateInfo, ImportResult, ImportSource,
@@ -28,4 +35,4 @@ pub use provider::{
     Role, StreamSink, TokenUsage, ToolCall, ToolDefinition, ToolResult,
 };
 pub use scanner::{scan_workspace, CompatibilityVerdict, ScanReport, SupportTier};
-pub use tools::WorkspaceToolbox;
+pub use tools::{BeforeFirstWriteHook, WorkspaceToolbox};

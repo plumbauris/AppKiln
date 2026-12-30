@@ -1820,11 +1820,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "kiln-core",
  "kiln-sandbox",
  "kiln-snapshot",
+ "kiln-window",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
