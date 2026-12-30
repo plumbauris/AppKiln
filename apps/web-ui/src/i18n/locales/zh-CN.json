@@ -163,6 +163,10 @@
     "emptyCta": "立即导入",
     "status": {
       "importing": "装配中",
+      "incomplete": "未完成",
+      "unsupported": "暂不支持",
+      "failed": "装配失败",
+      "cancelled": "已取消",
       "draft": "草稿",
       "installed": "已安装",
       "uninstalling": "卸载中",
@@ -176,6 +180,7 @@
       "launch": "启动",
       "launching": "启动中…",
       "openWindow": "打开窗口",
+      "focusWindow": "切换到窗口",
       "stop": "停止",
       "stopping": "停止中…",
       "logs": "日志",
@@ -315,6 +320,9 @@
       "revoking": "撤销中…"
     },
     "onboardingHint": "保存后将立即把配置同步给正在等待的装配任务并继续运行。",
+    "errors": {
+      "incompleteCustomEnv": "自定义环境变量的键名和密钥值需要同时填写，或同时留空。"
+    },
     "save": "加密保存",
     "saveAndContinue": "保存并继续装配",
     "saving": "保存中…",

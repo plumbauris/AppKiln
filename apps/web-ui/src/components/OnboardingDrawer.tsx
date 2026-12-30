@@ -75,11 +75,25 @@ export function OnboardingDrawer({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
   const completedNotifiedRef = useRef<string | null>(null);
   const loadedJobIdRef = useRef<string | null>(null);
   const onJobUpdatedRef = useRef(onJobUpdated);
   const onCompletedRef = useRef(onCompleted);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     onJobUpdatedRef.current = onJobUpdated;
@@ -124,31 +138,54 @@ export function OnboardingDrawer({
     };
   }, [open, onClose]);
 
-  const fetchOnce = useCallback(async (targetJobId: string): Promise<OnboardingJobSnapshot | null> => {
-    try {
-      const next = await getOnboardingJob(targetJobId);
-      setSnapshot(next);
-      setPollError(null);
-      onJobUpdatedRef.current?.(next);
-      if (
-        isTerminalOnboardingPhase(next.phase.phase) &&
-        completedNotifiedRef.current !== targetJobId
-      ) {
-        completedNotifiedRef.current = targetJobId;
-        onCompletedRef.current(next);
+  const fetchOnce = useCallback(
+    async (
+      targetJobId: string,
+      isStale?: () => boolean,
+    ): Promise<OnboardingJobSnapshot | null> => {
+      try {
+        const next = await getOnboardingJob(targetJobId);
+        if (
+          !mountedRef.current ||
+          !openRef.current ||
+          loadedJobIdRef.current !== targetJobId ||
+          isStale?.()
+        ) {
+          return null;
+        }
+        setSnapshot(next);
+        setPollError(null);
+        onJobUpdatedRef.current?.(next);
+        if (
+          isTerminalOnboardingPhase(next.phase.phase) &&
+          completedNotifiedRef.current !== targetJobId
+        ) {
+          completedNotifiedRef.current = targetJobId;
+          onCompletedRef.current(next);
+        }
+        return next;
+      } catch (err) {
+        if (
+          !mountedRef.current ||
+          !openRef.current ||
+          loadedJobIdRef.current !== targetJobId ||
+          isStale?.()
+        ) {
+          return null;
+        }
+        setPollError(extractErrorMessage(err));
+        return null;
       }
-      return next;
-    } catch (err) {
-      setPollError(extractErrorMessage(err));
-      return null;
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open || !jobId) return;
     if (loadedJobIdRef.current !== jobId) {
       loadedJobIdRef.current = jobId;
       completedNotifiedRef.current = null;
+      stickToBottomRef.current = true;
       setSnapshot(null);
     }
     setPollError(null);
@@ -157,7 +194,7 @@ export function OnboardingDrawer({
     let timer: number | undefined;
 
     const tick = async () => {
-      const snap = await fetchOnce(jobId);
+      const snap = await fetchOnce(jobId, () => cancelled);
       if (cancelled) return;
       if (snap && isTerminalOnboardingPhase(snap.phase.phase)) {
         return;
@@ -178,9 +215,9 @@ export function OnboardingDrawer({
   }, [open, jobId, fetchOnce]);
 
   useEffect(() => {
-    if (snapshot?.logs.length) {
-      logEndRef.current?.scrollIntoView({ block: "end" });
-    }
+    const el = logContainerRef.current;
+    if (!el || !snapshot?.logs.length || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, [snapshot?.logs.length]);
 
   async function handleCancel() {
@@ -521,6 +558,12 @@ export function OnboardingDrawer({
             {t("onboarding.logsTitle")}
           </h2>
           <div
+            ref={logContainerRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stickToBottomRef.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+            }}
             className="font-mono-tech max-h-80 min-h-40 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
             style={{
               backgroundColor: "var(--kiln-surface-muted)",
@@ -536,7 +579,6 @@ export function OnboardingDrawer({
                 </div>
               ))
             )}
-            <div ref={logEndRef} />
           </div>
         </section>
 

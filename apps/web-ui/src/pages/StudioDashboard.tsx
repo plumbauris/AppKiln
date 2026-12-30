@@ -32,6 +32,7 @@ import {
   extractErrorMessage,
   getAppLogs,
   getDaemonStatus,
+  isTerminalOnboardingPhase,
   launchApp,
   launchM0DemoWindow,
   listApps,
@@ -44,6 +45,7 @@ import type {
   LaunchDemoResult,
   MirrorPreset,
   OnboardingJobSnapshot,
+  OnboardingPhase,
   RuntimeKind,
   RuntimeStatus,
   SecretRequirement,
@@ -83,6 +85,9 @@ export function StudioDashboard({
   const [appsLoading, setAppsLoading] = useState(true);
   const [appOrigins, setAppOrigins] = useState<Record<string, string>>({});
   const [activeJobsByApp, setActiveJobsByApp] = useState<Record<string, string>>({});
+  const [lastJobsByApp, setLastJobsByApp] = useState<
+    Record<string, { jobId: string; phase: OnboardingPhase["phase"] }>
+  >({});
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -128,9 +133,9 @@ export function StudioDashboard({
     void refreshApps();
   }, [refreshApps]);
 
-  // Poll daemon status & app list while any app is running or importing.
+  // Poll daemon status & app list while any app is running or has an active onboarding job.
   const shouldPoll =
-    status.running_apps.length > 0 || apps.some((a) => a.state === "importing");
+    status.running_apps.length > 0 || Object.keys(activeJobsByApp).length > 0;
 
   useEffect(() => {
     if (!shouldPoll) return;
@@ -219,6 +224,12 @@ export function StudioDashboard({
 
   function handleImported(jobId: string, appId: string) {
     setActiveJobsByApp((prev) => ({ ...prev, [appId]: jobId }));
+    setLastJobsByApp((prev) => {
+      if (!(appId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[appId];
+      return copy;
+    });
     setDrawerJobId(jobId);
     setDrawerAppId(appId);
     setDrawerOpen(true);
@@ -232,10 +243,32 @@ export function StudioDashboard({
         prev[snapshot.app_id] === origin ? prev : { ...prev, [snapshot.app_id]: origin },
       );
     }
+    if (isTerminalOnboardingPhase(snapshot.phase.phase)) {
+      setActiveJobsByApp((prev) => {
+        if (!(snapshot.app_id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[snapshot.app_id];
+        return copy;
+      });
+      setLastJobsByApp((prev) => ({
+        ...prev,
+        [snapshot.app_id]: { jobId: snapshot.job_id, phase: snapshot.phase.phase },
+      }));
+    }
   }, []);
 
   const handleOnboardingCompleted = useCallback(
     (snapshot: OnboardingJobSnapshot) => {
+      setActiveJobsByApp((prev) => {
+        if (!(snapshot.app_id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[snapshot.app_id];
+        return copy;
+      });
+      setLastJobsByApp((prev) => ({
+        ...prev,
+        [snapshot.app_id]: { jobId: snapshot.job_id, phase: snapshot.phase.phase },
+      }));
       if (snapshot.origin) {
         const origin = snapshot.origin;
         setAppOrigins((prev) => ({ ...prev, [snapshot.app_id]: origin }));
@@ -289,6 +322,11 @@ export function StudioDashboard({
       await deleteApp(app.id);
       setConfirmDeleteId(null);
       setActiveJobsByApp((prev) => {
+        const copy = { ...prev };
+        delete copy[app.id];
+        return copy;
+      });
+      setLastJobsByApp((prev) => {
         const copy = { ...prev };
         delete copy[app.id];
         return copy;
@@ -519,9 +557,47 @@ export function StudioDashboard({
             {apps.map((app) => {
               const isRunning = runningAppSet.has(app.id);
               const isBusy = busyAppId === app.id;
-              const trackedJobId = activeJobsByApp[app.id];
+              const activeJobId = activeJobsByApp[app.id];
+              const lastJob = lastJobsByApp[app.id];
+              const viewJobId = activeJobId ?? lastJob?.jobId;
               const isConfirmingDelete = confirmDeleteId === app.id;
               const origin = appOrigins[app.id];
+              const importingBadgeKey =
+                app.state === "importing"
+                  ? activeJobId
+                    ? "importing"
+                    : lastJob &&
+                        (lastJob.phase === "unsupported" ||
+                          lastJob.phase === "failed" ||
+                          lastJob.phase === "cancelled")
+                      ? lastJob.phase
+                      : "incomplete"
+                  : app.state;
+              const importingBadgeStyle =
+                app.state === "installed"
+                  ? {
+                      backgroundColor: "var(--kiln-sage-soft)",
+                      color: "var(--kiln-sage)",
+                    }
+                  : importingBadgeKey === "importing"
+                    ? {
+                        backgroundColor: "var(--kiln-amber-soft)",
+                        color: "var(--kiln-amber)",
+                      }
+                    : importingBadgeKey === "unsupported" || importingBadgeKey === "failed"
+                      ? {
+                          backgroundColor: "var(--kiln-danger-soft)",
+                          color: "var(--kiln-danger)",
+                        }
+                      : importingBadgeKey === "cancelled" || importingBadgeKey === "incomplete"
+                        ? {
+                            backgroundColor: "var(--kiln-surface-muted)",
+                            color: "var(--kiln-ink-muted)",
+                          }
+                        : {
+                            backgroundColor: "var(--kiln-accent-soft)",
+                            color: "var(--kiln-accent)",
+                          };
 
               return (
                 <article
@@ -555,24 +631,9 @@ export function StudioDashboard({
 
                         <span
                           className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          style={
-                            app.state === "installed"
-                              ? {
-                                  backgroundColor: "var(--kiln-sage-soft)",
-                                  color: "var(--kiln-sage)",
-                                }
-                              : app.state === "importing"
-                                ? {
-                                    backgroundColor: "var(--kiln-amber-soft)",
-                                    color: "var(--kiln-amber)",
-                                  }
-                                : {
-                                    backgroundColor: "var(--kiln-accent-soft)",
-                                    color: "var(--kiln-accent)",
-                                  }
-                          }
+                          style={importingBadgeStyle}
                         >
-                          {t(`apps.status.${app.state}`)}
+                          {t(`apps.status.${importingBadgeKey}`)}
                         </span>
 
                         {isRunning && (
@@ -631,7 +692,7 @@ export function StudioDashboard({
                             className="min-h-9 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                             style={{
                               backgroundColor: "var(--kiln-danger)",
-                              color: "#ffffff",
+                              color: "var(--kiln-danger-ink)",
                             }}
                           >
                             {isBusy ? t("apps.actions.deleting") : t("apps.actions.confirmDelete")}
@@ -640,11 +701,11 @@ export function StudioDashboard({
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
-                        {trackedJobId && app.state === "importing" && (
+                        {viewJobId && app.state === "importing" && (
                           <button
                             type="button"
                             onClick={() => {
-                              setDrawerJobId(trackedJobId);
+                              setDrawerJobId(viewJobId);
                               setDrawerAppId(app.id);
                               setDrawerOpen(true);
                             }}
@@ -677,7 +738,7 @@ export function StudioDashboard({
                           </button>
                         )}
 
-                        {isRunning && app.kind === "web" && (
+                        {isRunning && (
                           <button
                             type="button"
                             disabled={isBusy}
@@ -689,7 +750,11 @@ export function StudioDashboard({
                             }}
                           >
                             <LaunchIcon className="h-3.5 w-3.5" />
-                            <span>{t("apps.actions.openWindow")}</span>
+                            <span>
+                              {app.kind === "web"
+                                ? t("apps.actions.openWindow")
+                                : t("apps.actions.focusWindow")}
+                            </span>
                           </button>
                         )}
 

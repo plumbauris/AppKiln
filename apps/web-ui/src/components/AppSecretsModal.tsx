@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertIcon, CheckIcon, CloseIcon, EyeIcon, ShieldKeyIcon } from "./Icons";
@@ -8,6 +8,7 @@ import {
   getAppSecretStatus,
   revokeByokProxy,
   submitAppSecrets,
+  validateCustomSecretPair,
 } from "../lib/kilnApi";
 import type { AppSecretStatus, SecretRequirement } from "../lib/kilnApi";
 
@@ -35,9 +36,12 @@ export function AppSecretsModal({
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const fetchSeqRef = useRef(0);
+  const busyRef = useRef(false);
 
   const [status, setStatus] = useState<AppSecretStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [enableByok, setEnableByok] = useState(false);
@@ -50,9 +54,37 @@ export function AppSecretsModal({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const busy = saving || revoking;
+  const canSubmit = !busy && !loading && status !== null;
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
   const titleId = useId();
   const customKeyId = useId();
   const customValId = useId();
+
+  const loadStatus = useCallback(async (targetAppId: string) => {
+    const seq = ++fetchSeqRef.current;
+    setLoading(true);
+    setFetchError(null);
+    try {
+      const res = await getAppSecretStatus(targetAppId);
+      if (seq !== fetchSeqRef.current) return;
+      setStatus(res);
+      setEnableByok(res.byok_proxy_enabled);
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
+      setStatus(null);
+      setEnableByok(false);
+      setFetchError(extractErrorMessage(err));
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -65,6 +97,9 @@ export function AppSecretsModal({
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
       }
+      setStatus(null);
+      setEnableByok(false);
+      setFetchError(null);
       setValues({});
       setRevealed({});
       setCustomKey("");
@@ -72,10 +107,16 @@ export function AppSecretsModal({
       setShowCustomVal(false);
       setError(null);
       setSuccessMsg(null);
-    } else if (dialog.open) {
-      dialog.close();
+      if (appId) {
+        void loadStatus(appId);
+      }
+    } else {
+      fetchSeqRef.current += 1;
+      if (dialog.open) {
+        dialog.close();
+      }
     }
-  }, [open, appId]);
+  }, [open, appId, loadStatus]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -88,7 +129,7 @@ export function AppSecretsModal({
     };
     dialog.addEventListener("close", onDialogClose);
     const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!saving && !revoking) {
+      if (!busyRef.current) {
         dialog.close();
       }
     });
@@ -96,30 +137,7 @@ export function AppSecretsModal({
       dialog.removeEventListener("close", onDialogClose);
       cleanup?.();
     };
-  }, [open, onClose, saving, revoking]);
-
-  useEffect(() => {
-    if (!open || !appId) return;
-    let active = true;
-    setLoading(true);
-    setError(null);
-    void getAppSecretStatus(appId)
-      .then((res) => {
-        if (!active) return;
-        setStatus(res);
-        setEnableByok(res.byok_proxy_enabled);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(extractErrorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open, appId]);
+  }, [open, onClose]);
 
   const requirements = useMemo<SecretRequirement[]>(() => {
     const merged: SecretRequirement[] = [];
@@ -140,8 +158,15 @@ export function AppSecretsModal({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (!canSubmit) return;
     setError(null);
     setSuccessMsg(null);
+
+    const customErr = validateCustomSecretPair(customKey, customValue);
+    if (customErr) {
+      setError(t("secrets.errors.incompleteCustomEnv"));
+      return;
+    }
 
     const payload: Record<string, string> = {};
     for (const [k, v] of Object.entries(values)) {
@@ -150,7 +175,7 @@ export function AppSecretsModal({
       }
     }
     const ck = customKey.trim();
-    if (ck.length > 0 && customValue.length > 0) {
+    if (ck.length > 0 && customValue.trim().length > 0) {
       payload[ck] = customValue;
     }
 
@@ -165,8 +190,8 @@ export function AppSecretsModal({
       if (refreshed) {
         setStatus(refreshed);
         setEnableByok(refreshed.byok_proxy_enabled);
-      } else if (status) {
-        setStatus({ ...status, byok_proxy_enabled: res.byok_proxy_enabled });
+      } else {
+        setStatus((prev) => (prev ? { ...prev, byok_proxy_enabled: res.byok_proxy_enabled } : prev));
       }
       onSaved(res.byok_proxy_enabled);
       if (jobId) {
@@ -200,6 +225,11 @@ export function AppSecretsModal({
       ref={dialogRef}
       aria-labelledby={titleId}
       className="kiln-dialog"
+      onCancel={(e) => {
+        if (busy) {
+          e.preventDefault();
+        }
+      }}
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div
@@ -216,9 +246,10 @@ export function AppSecretsModal({
         </div>
         <button
           type="button"
+          disabled={busy}
           aria-label={t("common.close")}
           onClick={() => dialogRef.current?.close()}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -240,6 +271,36 @@ export function AppSecretsModal({
             <ShieldKeyIcon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--kiln-accent)" }} />
             <span>{jobId ? t("secrets.onboardingHint") : t("secrets.subtitle")}</span>
           </p>
+
+          {fetchError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+              style={{
+                backgroundColor: "var(--kiln-danger-soft)",
+                borderColor: "var(--kiln-danger)",
+                color: "var(--kiln-danger)",
+              }}
+            >
+              <span className="flex items-start gap-2">
+                <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{fetchError}</span>
+              </span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void loadStatus(appId)}
+                className="min-h-8 shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60"
+                style={{
+                  borderColor: "var(--kiln-danger)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-danger)",
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
 
           {error && (
             <div
@@ -280,13 +341,17 @@ export function AppSecretsModal({
               <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
                 {t("common.loading")}
               </p>
-            ) : (status?.configured_keys.length ?? 0) === 0 ? (
+            ) : !status ? (
+              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                —
+              </p>
+            ) : status.configured_keys.length === 0 ? (
               <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
                 {t("secrets.configuredNone")}
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
-                {status?.configured_keys.map((key) => (
+                {status.configured_keys.map((key) => (
                   <span
                     key={key}
                     className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
@@ -316,8 +381,9 @@ export function AppSecretsModal({
                 <input
                   type="checkbox"
                   checked={enableByok}
+                  disabled={!canSubmit}
                   onChange={(e) => setEnableByok(e.target.checked)}
-                  className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                  className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0 disabled:opacity-60"
                 />
                 <span>
                   <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -343,7 +409,7 @@ export function AppSecretsModal({
               {status?.byok_proxy_enabled && (
                 <button
                   type="button"
-                  disabled={revoking || saving}
+                  disabled={busy}
                   onClick={() => void handleRevokeByok()}
                   className="min-h-9 shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                   style={{
@@ -468,7 +534,10 @@ export function AppSecretsModal({
                 spellCheck={false}
                 autoComplete="off"
                 placeholder={t("secrets.customKeyPlaceholder")}
-                onChange={(e) => setCustomKey(e.target.value)}
+                onChange={(e) => {
+                  setCustomKey(e.target.value);
+                  if (error) setError(null);
+                }}
                 className="kiln-input font-mono-tech rounded-xl px-3 py-2 text-xs"
               />
               <label htmlFor={customValId} className="visually-hidden">
@@ -481,7 +550,10 @@ export function AppSecretsModal({
                 autoComplete="new-password"
                 spellCheck={false}
                 placeholder={t("secrets.customValuePlaceholder")}
-                onChange={(e) => setCustomValue(e.target.value)}
+                onChange={(e) => {
+                  setCustomValue(e.target.value);
+                  if (error) setError(null);
+                }}
                 className="kiln-input font-mono-tech rounded-xl px-3 py-2 text-xs"
               />
               <button
@@ -512,7 +584,7 @@ export function AppSecretsModal({
             {jobId && onCancelOnboarding && (
               <button
                 type="button"
-                disabled={saving}
+                disabled={busy}
                 onClick={() => {
                   onCancelOnboarding();
                   dialogRef.current?.close();
@@ -531,7 +603,7 @@ export function AppSecretsModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={saving}
+              disabled={busy}
               onClick={() => dialogRef.current?.close()}
               className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
               style={{
@@ -543,7 +615,7 @@ export function AppSecretsModal({
             </button>
             <button
               type="submit"
-              disabled={saving || revoking}
+              disabled={!canSubmit}
               className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
               style={{
                 backgroundColor: "var(--kiln-accent)",

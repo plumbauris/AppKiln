@@ -163,6 +163,10 @@
     "emptyCta": "Import your first app",
     "status": {
       "importing": "Importing",
+      "incomplete": "Incomplete",
+      "unsupported": "Unsupported",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
       "draft": "Draft",
       "installed": "Installed",
       "uninstalling": "Uninstalling",
@@ -176,6 +180,7 @@
       "launch": "Launch",
       "launching": "Launching…",
       "openWindow": "Open Window",
+      "focusWindow": "Focus Window",
       "stop": "Stop",
       "stopping": "Stopping…",
       "logs": "Logs",
@@ -315,6 +320,9 @@
       "revoking": "Revoking…"
     },
     "onboardingHint": "Saving delivers these settings to the paused onboarding job and resumes automatically.",
+    "errors": {
+      "incompleteCustomEnv": "Custom environment variable key and value must both be filled, or both left blank."
+    },
     "save": "Encrypt & Save",
     "saveAndContinue": "Save & Resume Onboarding",
     "saving": "Saving…",

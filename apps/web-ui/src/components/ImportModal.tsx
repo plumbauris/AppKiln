@@ -43,6 +43,9 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Partial<Record<ImportSourceType, HTMLButtonElement | null>>>({});
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const submittingRef = useRef(false);
 
   const [tab, setTab] = useState<ImportSourceType>("git");
   const [gitUrl, setGitUrl] = useState("");
@@ -57,6 +60,21 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const [fieldError, setFieldError] = useState<ImportValidationError>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    submittingRef.current = submitting;
+  }, [submitting]);
 
   const titleId = useId();
   const gitInputId = useId();
@@ -99,7 +117,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     };
     dialog.addEventListener("close", onDialogClose);
     const cleanupLightDismiss = bindDialogLightDismiss(dialog, () => {
-      if (!submitting) {
+      if (!submittingRef.current) {
         dialog.close();
       }
     });
@@ -107,7 +125,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       dialog.removeEventListener("close", onDialogClose);
       cleanupLightDismiss?.();
     };
-  }, [open, onClose, submitting]);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || templates.length > 0) return;
@@ -189,17 +207,23 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
               ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
               : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
       );
+      if (!mountedRef.current) return;
       setGitUrl("");
       setLocalDir("");
       setZipPath("");
       setCustomName("");
       setFieldError(null);
+      if (!openRef.current) return;
       dialogRef.current?.close();
       onImported(result.job_id, result.app_id);
     } catch (err) {
-      setSubmitError(extractErrorMessage(err));
+      if (mountedRef.current) {
+        setSubmitError(extractErrorMessage(err));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -215,6 +239,11 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       ref={dialogRef}
       aria-labelledby={titleId}
       className="kiln-dialog"
+      onCancel={(e) => {
+        if (submitting) {
+          e.preventDefault();
+        }
+      }}
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div
@@ -231,9 +260,10 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
         </div>
         <button
           type="button"
+          disabled={submitting}
           aria-label={t("common.close")}
           onClick={() => dialogRef.current?.close()}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",

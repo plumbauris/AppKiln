@@ -621,9 +621,15 @@ impl ManagedAppSupervisor {
         };
 
         if let Some(snap) = existing {
-            let alive = matches!(driver.list_pids(&snap.handle_id).await, Ok(pids) if !pids.is_empty());
+            let alive_pids = driver.list_pids(&snap.handle_id).await.ok();
+            let alive = alive_pids.as_ref().is_some_and(|pids| !pids.is_empty());
             if alive {
                 let mut runner_pid = snap.runner_pid;
+                if open_window && snap.kind == AppKind::NativeGui {
+                    if let Some(pids) = alive_pids.as_deref() {
+                        focus_visible_window_for_pids(pids);
+                    }
+                }
                 if open_window && snap.kind == AppKind::Web && runner_pid.is_none() {
                     let origin_url = snap
                         .origin
@@ -1459,9 +1465,66 @@ fn read_log_lines_redacted(
     lines[start..].to_vec()
 }
 
+#[cfg(windows)]
+fn focus_visible_window_for_pids(pids: &[u32]) -> bool {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
+    };
+
+    if pids.is_empty() {
+        return false;
+    }
+
+    struct SearchState<'a> {
+        pids: &'a [u32],
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to the live stack-allocated `SearchState` passed into `EnumWindows`.
+        let state = &mut *(lparam.0 as *mut SearchState<'_>);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut window_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+        if state.pids.contains(&window_pid) {
+            state.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut state = SearchState { pids, found: None };
+    // SAFETY: `state` outlives `EnumWindows`, which invokes `enum_proc` synchronously on this thread.
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut SearchState<'_>) as isize));
+        if let Some(hwnd) = state.found {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn focus_visible_window_for_pids(_pids: &[u32]) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_visible_window_for_empty_pids_returns_false() {
+        assert!(!focus_visible_window_for_pids(&[]));
+    }
 
     #[test]
     fn redact_byok_token_patterns_scrubs_ephemeral_tokens() {

@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 import { AlertIcon, CheckIcon, CloseIcon, EyeIcon, ShieldKeyIcon } from "./Icons";
 import {
   AI_OPENAI_PRESETS,
+  AI_PROVIDER_DEFAULT_BASE_URLS,
   AI_PROVIDER_SECRET_KEYS,
   bindDialogLightDismiss,
   extractErrorMessage,
+  getDefaultModelForProvider,
   listSecretKeys,
   saveByokSecret,
   saveSettings,
@@ -35,12 +37,16 @@ export function AiSettingsModal({
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const savingRef = useRef(false);
+  const keysSeqRef = useRef(0);
 
-  const [provider, setProvider] = useState<AiProviderKind>(
-    settings.ai?.provider ?? "openai_compatible",
-  );
+  const initialProvider: AiProviderKind = settings.ai?.provider ?? "openai_compatible";
+  const [provider, setProvider] = useState<AiProviderKind>(initialProvider);
   const [baseUrl, setBaseUrl] = useState(settings.ai?.baseUrl ?? "");
-  const [model, setModel] = useState(settings.ai?.model ?? "gpt-4o-mini");
+  const [model, setModel] = useState(
+    settings.ai?.model || getDefaultModelForProvider(initialProvider),
+  );
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
 
@@ -48,6 +54,10 @@ export function AiSettingsModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    savingRef.current = saving;
+  }, [saving]);
 
   const titleId = useId();
   const baseUrlId = useId();
@@ -62,21 +72,38 @@ export function AiSettingsModal({
       if (!dialog.open) {
         dialog.showModal();
       }
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
+      if (!wasOpenRef.current) {
+        wasOpenRef.current = true;
+        if (bodyRef.current) {
+          bodyRef.current.scrollTop = 0;
+        }
+        const nextProvider: AiProviderKind = settings.ai?.provider ?? "openai_compatible";
+        setProvider(nextProvider);
+        setBaseUrl(settings.ai?.baseUrl ?? "");
+        setModel(settings.ai?.model || getDefaultModelForProvider(nextProvider));
+        setApiKey("");
+        setShowKey(false);
+        setError(null);
+        setSavedMsg(null);
+        const seq = ++keysSeqRef.current;
+        void listSecretKeys()
+          .then((keys) => {
+            if (seq === keysSeqRef.current) {
+              setConfiguredKeys(keys);
+            }
+          })
+          .catch(() => {
+            if (seq === keysSeqRef.current) {
+              setConfiguredKeys([]);
+            }
+          });
       }
-      setProvider(settings.ai?.provider ?? "openai_compatible");
-      setBaseUrl(settings.ai?.baseUrl ?? "");
-      setModel(settings.ai?.model ?? "gpt-4o-mini");
-      setApiKey("");
-      setShowKey(false);
-      setError(null);
-      setSavedMsg(null);
-      void listSecretKeys()
-        .then((keys) => setConfiguredKeys(keys))
-        .catch(() => setConfiguredKeys([]));
-    } else if (dialog.open) {
-      dialog.close();
+    } else {
+      wasOpenRef.current = false;
+      keysSeqRef.current += 1;
+      if (dialog.open) {
+        dialog.close();
+      }
     }
   }, [open, settings.ai]);
 
@@ -91,7 +118,7 @@ export function AiSettingsModal({
     };
     dialog.addEventListener("close", onDialogClose);
     const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!saving) {
+      if (!savingRef.current) {
         dialog.close();
       }
     });
@@ -99,10 +126,19 @@ export function AiSettingsModal({
       dialog.removeEventListener("close", onDialogClose);
       cleanup?.();
     };
-  }, [open, onClose, saving]);
+  }, [open, onClose]);
 
   const activeSecretKey = AI_PROVIDER_SECRET_KEYS[provider];
   const keyIsConfigured = configuredKeys.includes(activeSecretKey);
+
+  function handleProviderChange(nextProvider: AiProviderKind) {
+    if (nextProvider === provider) return;
+    setProvider(nextProvider);
+    setBaseUrl("");
+    setModel(getDefaultModelForProvider(nextProvider));
+    setSavedMsg(null);
+    setError(null);
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -120,13 +156,15 @@ export function AiSettingsModal({
         setConfiguredKeys(refreshedKeys);
       }
 
+      const effectiveModel = model.trim() || getDefaultModelForProvider(provider);
       const next = await saveSettings({
         ai: {
           provider,
-          model: model.trim() || "gpt-4o-mini",
+          model: effectiveModel,
           baseUrl: baseUrl.trim() || null,
         },
       });
+      setModel(effectiveModel);
       onSettingsChange(next);
       setSavedMsg(t("aiSettings.savedToast"));
     } catch (err) {
@@ -141,6 +179,11 @@ export function AiSettingsModal({
       ref={dialogRef}
       aria-labelledby={titleId}
       className="kiln-dialog"
+      onCancel={(e) => {
+        if (saving) {
+          e.preventDefault();
+        }
+      }}
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div
@@ -157,9 +200,10 @@ export function AiSettingsModal({
         </div>
         <button
           type="button"
+          disabled={saving}
           aria-label={t("common.close")}
           onClick={() => dialogRef.current?.close()}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -227,10 +271,7 @@ export function AiSettingsModal({
                         name="aiProvider"
                         value={item}
                         checked={active}
-                        onChange={() => {
-                          setProvider(item);
-                          setSavedMsg(null);
-                        }}
+                        onChange={() => handleProviderChange(item)}
                         className="kiln-accent-check h-4 w-4 shrink-0"
                       />
                       <span>{t(`aiSettings.providers.${item}`)}</span>
@@ -314,7 +355,7 @@ export function AiSettingsModal({
                 value={baseUrl}
                 spellCheck={false}
                 autoComplete="off"
-                placeholder={t("aiSettings.baseUrlPlaceholder")}
+                placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[provider]}
                 onChange={(e) => setBaseUrl(e.target.value)}
                 className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2 text-xs"
               />
@@ -330,7 +371,7 @@ export function AiSettingsModal({
                 value={model}
                 spellCheck={false}
                 autoComplete="off"
-                placeholder={t("aiSettings.modelPlaceholder")}
+                placeholder={getDefaultModelForProvider(provider)}
                 onChange={(e) => setModel(e.target.value)}
                 className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2 text-xs"
               />

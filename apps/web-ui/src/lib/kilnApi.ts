@@ -78,6 +78,36 @@ export const AI_PROVIDER_SECRET_KEYS: Record<AiProviderKind, string> = {
   gemini: "GEMINI_API_KEY",
 };
 
+export const AI_PROVIDER_DEFAULT_MODELS: Record<AiProviderKind, string> = {
+  openai_compatible: "gpt-4o-mini",
+  anthropic: "claude-sonnet-4-5",
+  gemini: "gemini-2.5-flash",
+};
+
+export const AI_PROVIDER_DEFAULT_BASE_URLS: Record<AiProviderKind, string> = {
+  openai_compatible: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+  gemini: "https://generativelanguage.googleapis.com",
+};
+
+export function getDefaultModelForProvider(provider: AiProviderKind): string {
+  return AI_PROVIDER_DEFAULT_MODELS[provider];
+}
+
+export type CustomSecretPairValidationError = "incomplete_custom_env" | null;
+
+export function validateCustomSecretPair(
+  rawKey: string,
+  rawValue: string,
+): CustomSecretPairValidationError {
+  const hasKey = rawKey.trim().length > 0;
+  const hasValue = rawValue.trim().length > 0;
+  if (hasKey !== hasValue) {
+    return "incomplete_custom_env";
+  }
+  return null;
+}
+
 export interface AiPreset {
   id: string;
   label: string;

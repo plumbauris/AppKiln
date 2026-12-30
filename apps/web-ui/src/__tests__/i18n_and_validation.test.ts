@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import en from "../i18n/locales/en.json";
 import {
+  getDefaultModelForProvider,
   getKilnRootValidationError,
   isValidAsciiRootPath,
+  validateCustomSecretPair,
   validateImportSource,
 } from "../lib/kilnApi";
 
@@ -144,5 +146,23 @@ describe("validateImportSource", () => {
 
     expect(validateImportSource("template", "blank-web-vite")).toBeNull();
     expect(validateImportSource("template", "  ")).toBe("empty_template");
+  });
+});
+
+describe("Round 1 validation & provider defaults helpers", () => {
+  it("returns provider-specific default models", () => {
+    expect(getDefaultModelForProvider("openai_compatible")).toBe("gpt-4o-mini");
+    expect(getDefaultModelForProvider("anthropic")).toBe("claude-sonnet-4-5");
+    expect(getDefaultModelForProvider("gemini")).toBe("gemini-2.5-flash");
+  });
+
+  it("validates custom secret env pairs consistently", () => {
+    expect(validateCustomSecretPair("", "")).toBeNull();
+    expect(validateCustomSecretPair("  ", "   ")).toBeNull();
+    expect(validateCustomSecretPair("MY_KEY", "sk-123")).toBeNull();
+    expect(validateCustomSecretPair("MY_KEY", "")).toBe("incomplete_custom_env");
+    expect(validateCustomSecretPair("MY_KEY", "   ")).toBe("incomplete_custom_env");
+    expect(validateCustomSecretPair("", "sk-123")).toBe("incomplete_custom_env");
+    expect(validateCustomSecretPair("  ", "sk-123")).toBe("incomplete_custom_env");
   });
 });
