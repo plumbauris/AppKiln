@@ -18,7 +18,10 @@
       ? window.chrome.webview.postMessage.bind(window.chrome.webview)
       : null;
   const jsonStringify = JSON.stringify;
-  const hasOwn = Object.prototype.hasOwnProperty;
+  const objCreate = Object.create;
+  const objKeys = Object.keys;
+  const isArray = Array.isArray;
+  const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
   const origConsoleError =
     console && typeof console.error === "function"
       ? console.error.bind(console)
@@ -95,22 +98,51 @@
     }
   }
 
+  function cloneNullProto(src) {
+    if (src == null || typeof src !== "object") return src;
+    if (isArray(src)) {
+      const arr = [];
+      for (let i = 0; i < src.length; i++) {
+        arr[i] = cloneNullProto(src[i]);
+      }
+      return arr;
+    }
+    const out = objCreate(null);
+    const keys = objKeys(src);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k !== "__proto__" && hasOwn(src, k)) {
+        out[k] = cloneNullProto(src[k]);
+      }
+    }
+    return out;
+  }
+
   function send(type, fields) {
     if (!postMsg) return;
     try {
-      const payload = Object.assign(
-        { __appkiln_bridge: true, nonce: NONCE, type },
-        fields || {}
-      );
+      const payload = objCreate(null);
+      if (fields && typeof fields === "object") {
+        const keys = objKeys(fields);
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k !== "__proto__" && hasOwn(fields, k)) {
+            payload[k] = cloneNullProto(fields[k]);
+          }
+        }
+      }
+      payload.__appkiln_bridge = true;
+      payload.nonce = NONCE;
+      payload.type = type;
       postMsg(jsonStringify(payload));
     } catch (_) {}
   }
 
   function setStyles(el, styles) {
-    for (const key in styles) {
-      if (hasOwn.call(styles, key)) {
-        el.style[key] = styles[key];
-      }
+    const keys = objKeys(styles);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      el.style[key] = styles[key];
     }
   }
 
@@ -332,7 +364,7 @@
   function extractFrameworkHint(el) {
     let cur = el;
     for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
-      const keys = Object.keys(cur);
+      const keys = objKeys(cur);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
         if (

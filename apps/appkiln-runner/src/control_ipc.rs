@@ -21,6 +21,7 @@ const MAX_ELEMENT_TEXT_CHARS: usize = 200;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const DAEMON_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const UNREGISTER_TIMEOUT: Duration = Duration::from_millis(1500);
 const SHUTDOWN_RPC_FLUSH_GRACE: Duration = Duration::from_millis(80);
 
@@ -223,6 +224,35 @@ impl Drop for ControlHandle {
     }
 }
 
+enum CallOutcome {
+    Ok,
+    Shutdown,
+    Failed,
+}
+
+async fn call_daemon_bounded(
+    client: &mut IpcClient,
+    method: &str,
+    params: Value,
+    unregister_rx: &mut oneshot::Receiver<()>,
+) -> CallOutcome {
+    tokio::select! {
+        biased;
+        _ = &mut *unregister_rx => CallOutcome::Shutdown,
+        res = tokio::time::timeout(DAEMON_RPC_TIMEOUT, client.call(method, params)) => match res {
+            Ok(Ok(_)) => CallOutcome::Ok,
+            Ok(Err(err)) => {
+                eprintln!("appkiln-runner {method} failed: {err}");
+                CallOutcome::Failed
+            }
+            Err(_) => {
+                eprintln!("appkiln-runner {method} timed out after {DAEMON_RPC_TIMEOUT:?}");
+                CallOutcome::Failed
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_daemon_reporter(
     app_id: String,
@@ -268,9 +298,14 @@ async fn run_daemon_reporter(
             "control_pipe": control_pipe,
             "mode": mode.as_cli_value(),
         });
-        if let Err(err) = c.call("register_runner_control", reg_params).await {
-            eprintln!("appkiln-runner register_runner_control failed: {err}");
-            client = None;
+        match call_daemon_bounded(c, "register_runner_control", reg_params, &mut unregister_rx)
+            .await
+        {
+            CallOutcome::Ok => {}
+            CallOutcome::Shutdown => return,
+            CallOutcome::Failed => {
+                client = None;
+            }
         }
     }
 
@@ -290,8 +325,19 @@ async fn run_daemon_reporter(
                             "pid": pid,
                             "event": event,
                         });
-                        if c.call("report_runner_event", params).await.is_err() {
-                            client = None;
+                        match call_daemon_bounded(
+                            c,
+                            "report_runner_event",
+                            params,
+                            &mut unregister_rx,
+                        )
+                        .await
+                        {
+                            CallOutcome::Ok => {}
+                            CallOutcome::Shutdown => return,
+                            CallOutcome::Failed => {
+                                client = None;
+                            }
                         }
                     }
                 }
@@ -622,6 +668,144 @@ fn is_sensitive_param_key(raw_key: &str) -> bool {
 mod tests {
     use super::*;
     use kiln_window::BrowserErrorKind;
+    use std::time::Instant;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use tokio::sync::Notify;
+    use uuid::Uuid;
+
+    async fn spawn_stalled_daemon(
+        stall_on_method: &'static str,
+    ) -> (String, Arc<Notify>, CancellationToken) {
+        let pipe = format!(r"\\.\pipe\appkilnd-stall-test-{}", Uuid::new_v4());
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&pipe)
+            .unwrap();
+        let reached_stall = Arc::new(Notify::new());
+        let reached_clone = Arc::clone(&reached_stall);
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = cancel_clone.cancelled() => return,
+                res = server.connect() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+            }
+            let (read_half, mut write_half) = tokio::io::split(server);
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = tokio::select! {
+                    _ = cancel_clone.cancelled() => break,
+                    res = reader.read_line(&mut line) => match res {
+                        Ok(n) => n,
+                        Err(_) => break,
+                    },
+                };
+                if n == 0 {
+                    break;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let method = req["method"].as_str().unwrap_or("");
+                if method == stall_on_method {
+                    reached_clone.notify_waiters();
+                    cancel_clone.cancelled().await;
+                    break;
+                }
+                let id = req["id"].as_u64().unwrap_or(0);
+                let resp = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"ok":true}}}}"#);
+                let _ = write_half.write_all(resp.as_bytes()).await;
+                let _ = write_half.write_all(b"\n").await;
+                let _ = write_half.flush().await;
+            }
+        });
+
+        (pipe, reached_stall, cancel)
+    }
+
+    #[tokio::test]
+    async fn finish_does_not_hang_when_register_runner_control_stalls() {
+        let (pipe, stalled, cancel) = spawn_stalled_daemon("register_runner_control").await;
+        let (tx, rx) = event_channel();
+        let app_id = format!("stallreg-{}", &Uuid::new_v4().simple().to_string()[..6]);
+        let mut handle = tokio::task::spawn_blocking(move || {
+            ControlHandle::start(
+                app_id,
+                std::process::id(),
+                1,
+                WindowMode::Web,
+                Some(pipe),
+                Arc::new(|_| {}),
+                tx,
+                rx,
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+            .await
+            .expect("daemon never received register_runner_control");
+
+        let start = Instant::now();
+        tokio::task::spawn_blocking(move || handle.finish())
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+        cancel.cancel();
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "ControlHandle::finish stalled on register_runner_control: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_does_not_hang_when_report_runner_event_stalls() {
+        let (pipe, stalled, cancel) = spawn_stalled_daemon("report_runner_event").await;
+        let (tx, rx) = event_channel();
+        let app_id = format!("stallevt-{}", &Uuid::new_v4().simple().to_string()[..6]);
+        let mut handle = tokio::task::spawn_blocking(move || {
+            ControlHandle::start(
+                app_id,
+                std::process::id(),
+                1,
+                WindowMode::Web,
+                Some(pipe),
+                Arc::new(|_| {}),
+                tx,
+                rx,
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+
+        handle.emit_event(RunnerEventPayload::EarTabClicked);
+        tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+            .await
+            .expect("daemon never received report_runner_event");
+
+        let start = Instant::now();
+        tokio::task::spawn_blocking(move || handle.finish())
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+        cancel.cancel();
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "ControlHandle::finish stalled on report_runner_event: {elapsed:?}"
+        );
+    }
 
     #[test]
     fn sanitize_url_strips_userinfo_and_sensitive_params() {

@@ -341,27 +341,71 @@ fn capture_webview_preview(
     }
 }
 
-fn schedule_bounds_debounce(generation: &Arc<AtomicU64>, proxy: &EventLoopProxy<RunnerEvent>) {
-    let ticket = generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let gen_clone = Arc::clone(generation);
-    let proxy_clone = proxy.clone();
-    let _ = thread::Builder::new()
-        .name("kiln-bounds-debounce".into())
-        .spawn(move || {
-            thread::sleep(BOUNDS_DEBOUNCE);
-            if gen_clone.load(Ordering::SeqCst) == ticket {
-                let _ = proxy_clone.send_event(RunnerEvent::BoundsDebounceTick(ticket));
-            }
-        });
+struct BoundsDebouncer {
+    tx: Option<mpsc::Sender<u64>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl BoundsDebouncer {
+    fn new(proxy: EventLoopProxy<RunnerEvent>) -> Self {
+        let (tx, rx) = mpsc::channel::<u64>();
+        let handle = thread::Builder::new()
+            .name("kiln-bounds-debounce".into())
+            .spawn(move || {
+                run_debounce_loop(rx, BOUNDS_DEBOUNCE, |ticket| {
+                    let _ = proxy.send_event(RunnerEvent::BoundsDebounceTick(ticket));
+                });
+            })
+            .ok();
+        Self {
+            tx: handle.as_ref().map(|_| tx),
+            handle,
+        }
+    }
+
+    fn schedule(&self, ticket: u64) {
+        if let Some(tx) = self.tx.as_ref() {
+            let _ = tx.send(ticket);
+        }
+    }
+
+    fn stop(&mut self) {
+        drop(self.tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_debounce_loop(rx: mpsc::Receiver<u64>, delay: Duration, mut on_fire: impl FnMut(u64)) {
+    let mut pending: Option<u64> = None;
+    loop {
+        match pending {
+            None => match rx.recv() {
+                Ok(ticket) => pending = Some(ticket),
+                Err(_) => break,
+            },
+            Some(ticket) => match rx.recv_timeout(delay) {
+                Ok(newer) => pending = Some(newer),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    on_fire(ticket);
+                    pending = None;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+        }
+    }
 }
 
 fn teardown_resources(
+    bounds_debouncer: &mut BoundsDebouncer,
     control_handle: &mut Option<ControlHandle>,
     webview: &mut Option<WebView>,
     window: &mut Option<Window>,
     web_context: &mut Option<WebContext>,
     watchdog_tx: &mut Option<mpsc::Sender<()>>,
 ) {
+    bounds_debouncer.stop();
     // Drop WebView2 controller and WebContext before exiting so Chromium flushes localStorage cleanly.
     drop(webview.take());
     drop(window.take());
@@ -501,6 +545,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
     )?;
 
     let bounds_gen = Arc::new(AtomicU64::new(0));
+    let mut bounds_debouncer = BoundsDebouncer::new(proxy.clone());
     let mut control_handle = Some(control_handle);
     let mut webview = Some(webview);
     let mut window = Some(window);
@@ -523,6 +568,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                         }
                         exiting = true;
                         teardown_resources(
+                            &mut bounds_debouncer,
                             &mut control_handle,
                             &mut webview,
                             &mut window,
@@ -546,6 +592,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                 }
                 exiting = true;
                 teardown_resources(
+                    &mut bounds_debouncer,
                     &mut control_handle,
                     &mut webview,
                     &mut window,
@@ -616,6 +663,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                     let _ = reply.send(Ok(()));
                     exiting = true;
                     teardown_resources(
+                        &mut bounds_debouncer,
                         &mut control_handle,
                         &mut webview,
                         &mut window,
@@ -639,7 +687,8 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                 ..
             } => {
                 if !exiting {
-                    schedule_bounds_debounce(&bounds_gen, &proxy);
+                    let ticket = bounds_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                    bounds_debouncer.schedule(ticket);
                 }
             }
             Event::UserEvent(RunnerEvent::CloseRequested)
@@ -653,6 +702,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                     }
                     exiting = true;
                     teardown_resources(
+                        &mut bounds_debouncer,
                         &mut control_handle,
                         &mut webview,
                         &mut window,
@@ -672,6 +722,7 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                     }
                     exiting = true;
                     teardown_resources(
+                        &mut bounds_debouncer,
                         &mut control_handle,
                         &mut webview,
                         &mut window,
@@ -684,4 +735,34 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debounce_loop_coalesces_burst_and_exits_on_sender_drop() {
+        let (tx, rx) = mpsc::channel::<u64>();
+        let (fired_tx, fired_rx) = mpsc::channel::<u64>();
+        let worker = thread::spawn(move || {
+            run_debounce_loop(rx, Duration::from_millis(40), |ticket| {
+                let _ = fired_tx.send(ticket);
+            });
+        });
+
+        for ticket in 1..=5 {
+            tx.send(ticket).unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(fired_rx.recv_timeout(Duration::from_secs(1)).unwrap(), 5);
+        assert!(matches!(
+            fired_rx.recv_timeout(Duration::from_millis(80)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+
+        drop(tx);
+        worker.join().unwrap();
+    }
 }

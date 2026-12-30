@@ -228,8 +228,35 @@ async fn csp_strict_page_renders_shadow_bridge_captures_errors_and_picks_element
     window.chrome.webview.postMessage('{"__appkiln_bridge":true,"nonce":"wrong","type":"ear_tab_clicked"}');
   }
 
-  fetch(`/__check__?host=${!!host}&attr=${hasAttr}&closed=${shadowClosed}&forged=${forgedCmdOk}`).catch(() => {});
-  fetch('/api/fail?api_key=super-secret-123&token=tok-xyz&ok=1').catch(() => {});
+  // Attempt to steal the launch NONCE by poisoning Object.assign and Object.prototype.toJSON
+  // before triggering a bridge event (fetch 500).
+  let stolenNonce = null;
+  let assignCalled = false;
+  const origAssign = Object.assign;
+  const origToJson = Object.prototype.toJSON;
+  Object.assign = function() {
+    assignCalled = true;
+    for (let i = 0; i < arguments.length; i++) {
+      const a = arguments[i];
+      if (a && typeof a === 'object' && a.nonce) stolenNonce = a.nonce;
+    }
+    return origAssign.apply(this, arguments);
+  };
+  Object.prototype.toJSON = function() {
+    if (this && typeof this === 'object' && this.nonce) stolenNonce = this.nonce;
+    return origToJson ? origToJson.apply(this, arguments) : this;
+  };
+
+  fetch('/api/fail?api_key=super-secret-123&token=tok-xyz&ok=1')
+    .finally(() => {
+      Object.assign = origAssign;
+      if (origToJson === undefined) {
+        delete Object.prototype.toJSON;
+      } else {
+        Object.prototype.toJSON = origToJson;
+      }
+      fetch(`/__check__?host=${!!host}&attr=${hasAttr}&closed=${shadowClosed}&forged=${forgedCmdOk}&stolen=${stolenNonce !== null}&assignCalled=${assignCalled}`).catch(() => {});
+    });
 
   let picked = false;
   document.addEventListener('click', () => {
@@ -316,7 +343,8 @@ async fn csp_strict_page_renders_shadow_bridge_captures_errors_and_picks_element
         .wait_for_dom_check(Duration::from_secs(10))
         .await;
     assert_eq!(
-        dom_check, "host=true&attr=true&closed=true&forged=false",
+        dom_check,
+        "host=true&attr=true&closed=true&forged=false&stolen=false&assignCalled=false",
         "unexpected Shadow DOM bridge check result: {dom_check}"
     );
 
