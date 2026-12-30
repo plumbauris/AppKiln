@@ -3,7 +3,7 @@ use kiln_core::validate_app_id;
 use kiln_window::app_aumid;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use windows::core::{Interface, HSTRING, PROPVARIANT, PWSTR};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
@@ -436,6 +436,15 @@ pub fn remove_shortcuts(
 
     let mut removed = Vec::new();
     for path in paths {
+        if path
+            .components()
+            .any(|comp| matches!(comp, Component::ParentDir))
+        {
+            continue;
+        }
+        if path.file_name().is_none() {
+            continue;
+        }
         let is_lnk = path
             .extension()
             .and_then(|e| e.to_str())
@@ -464,7 +473,7 @@ pub fn remove_shortcuts(
         let Ok(canon_parent) = fs::canonicalize(parent) else {
             continue;
         };
-        if !allowed_roots.iter().any(|root| canon_parent.starts_with(root)) {
+        if !allowed_roots.iter().any(|root| canon_parent == *root) {
             continue;
         }
 

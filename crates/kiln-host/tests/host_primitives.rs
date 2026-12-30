@@ -5,7 +5,8 @@ use kiln_host::{
     DiskSaverReport, HostError, IconSource, ShortcutOptions, ShortcutRequest, ShortcutRoots,
     StorageBreakdown,
 };
-use kiln_sandbox::{RuntimeCatalog, RuntimeManager};
+use kiln_sandbox::{ArchiveType, RuntimeAsset, RuntimeCatalog, RuntimeKind, RuntimeManager};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -242,6 +243,15 @@ fn remove_shortcuts_rejects_paths_outside_allowed_roots_non_lnk_and_symlinks() {
     create_junction(&junc_dir, &outside);
     let via_junc_lnk = junc_dir.join("external.lnk");
 
+    // Nested .lnk inside a Desktop subfolder and traversal paths containing `..` must be rejected.
+    let nested_dir = desktop.join("UserFolder");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let nested_lnk = nested_dir.join("nested.lnk");
+    fs::write(&nested_lnk, "user-subfolder-shortcut").unwrap();
+    let traversal_lnk = nested_dir
+        .join("..")
+        .join(valid[0].file_name().unwrap());
+
     // Also test a true file symlink if the host allows non-admin symlink creation.
     let mut to_remove = vec![
         ext_txt.clone(),
@@ -249,6 +259,8 @@ fn remove_shortcuts_rejects_paths_outside_allowed_roots_non_lnk_and_symlinks() {
         desktop_txt.clone(),
         junc_lnk.clone(),
         via_junc_lnk.clone(),
+        nested_lnk.clone(),
+        traversal_lnk,
         valid[0].clone(),
         valid[1].clone(),
     ];
@@ -269,6 +281,7 @@ fn remove_shortcuts_rejects_paths_outside_allowed_roots_non_lnk_and_symlinks() {
     assert!(ext_txt.exists());
     assert!(ext_lnk.exists());
     assert!(desktop_txt.exists());
+    assert!(nested_lnk.exists(), "nested Desktop subfolder .lnk must not be removed");
     #[cfg(windows)]
     {
         assert!(junc_lnk.exists());
@@ -465,4 +478,136 @@ fn storage_inspection_and_disk_saver_skip_running_app_temp_and_ntfs_junctions() 
 
     // Avoid unused PathBuf warning when non-windows
     let _ = PathBuf::new();
+}
+
+#[cfg(windows)]
+fn compile_stub_exe(src: &str, out_exe: &Path) {
+    if let Some(parent) = out_exe.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let src_path = out_exe.with_extension("rs");
+    fs::write(&src_path, src).unwrap();
+    let output = Command::new("rustc")
+        .args(["--edition", "2021", "-O", "-o"])
+        .arg(out_exe)
+        .arg(&src_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "rustc stub compile failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn disk_saver_executes_prune_subprocesses_with_isolated_env_and_captures_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = KilnRoot::new(tmp.path().join("KilnPrune")).unwrap();
+    root.ensure_layout().unwrap();
+    fs::create_dir_all(root.store_dir().join("pnpm-store")).unwrap();
+    fs::create_dir_all(root.store_dir().join("uv-cache")).unwrap();
+
+    let env_dump = tmp.path().join("pnpm_env.txt");
+    let pnpm_dir = root.runtimes_dir().join("pnpm");
+    let pnpm_exe = pnpm_dir.join("pnpm.exe");
+    let pnpm_stub = format!(
+        r#"
+use std::env;
+use std::fs;
+fn main() {{
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut lines = vec![format!("ARGS={{}}", args.join(" "))];
+    for (k, v) in env::vars() {{
+        lines.push(format!("{{k}}={{v}}"));
+    }}
+    fs::write(r"{}", lines.join("\n")).unwrap();
+}}
+"#,
+        env_dump.display()
+    );
+    compile_stub_exe(&pnpm_stub, &pnpm_exe);
+    fs::write(pnpm_dir.join(".version"), "test-1").unwrap();
+
+    let uv_dir = root.runtimes_dir().join("uv");
+    let uv_exe = uv_dir.join("uv.exe");
+    let uv_stub = r#"
+fn main() {
+    eprintln!("simulated uv prune warning detail");
+    std::process::exit(3);
+}
+"#;
+    compile_stub_exe(uv_stub, &uv_exe);
+    fs::write(uv_dir.join(".version"), "test-1").unwrap();
+
+    let catalog = RuntimeCatalog::from_assets(vec![
+        RuntimeAsset {
+            kind: RuntimeKind::Pnpm,
+            version: "test-1".into(),
+            urls_global: vec![],
+            urls_china: vec![],
+            sha256: "0".repeat(64),
+            archive_type: ArchiveType::RawBinary,
+            binary_rel_path: "pnpm.exe".into(),
+        },
+        RuntimeAsset {
+            kind: RuntimeKind::Uv,
+            version: "test-1".into(),
+            urls_global: vec![],
+            urls_china: vec![],
+            sha256: "0".repeat(64),
+            archive_type: ArchiveType::RawBinary,
+            binary_rel_path: "uv.exe".into(),
+        },
+    ]);
+    let runtimes = RuntimeManager::new(root.clone(), catalog);
+
+    let report = prune_disk_saver(&root, &runtimes, &Settings::default(), &[]).unwrap();
+    assert!(report.pnpm_pruned, "expected pnpm_pruned=true, got {report:?}");
+    assert!(!report.uv_pruned, "expected uv_pruned=false, got {report:?}");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("simulated uv prune warning detail")),
+        "expected uv stderr warning in {:?}",
+        report.warnings
+    );
+
+    let raw_env = fs::read_to_string(&env_dump).unwrap();
+    let mut vars = HashMap::new();
+    for line in raw_env.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            vars.insert(k.to_ascii_uppercase(), v.to_string());
+        }
+    }
+    assert_eq!(vars.get("ARGS").map(String::as_str), Some("store prune"));
+
+    let expected_root = root.root().to_string_lossy().to_ascii_lowercase();
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "PNPM_STORE_DIR",
+        "UV_CACHE_DIR",
+        "UV_PYTHON_INSTALL_DIR",
+    ] {
+        let val = vars
+            .get(key)
+            .unwrap_or_else(|| panic!("missing env var {key} in {raw_env}"));
+        assert!(
+            val.to_ascii_lowercase().starts_with(&expected_root),
+            "expected {key}={val} to be isolated under {expected_root}"
+        );
+    }
+    assert!(vars.contains_key("HOMEDRIVE"));
+    assert!(vars.contains_key("HOMEPATH"));
+    assert!(vars.get("PATH").is_some_and(|p| p.contains("System32")));
 }
