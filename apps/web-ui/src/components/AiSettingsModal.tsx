@@ -36,6 +36,7 @@ export function AiSettingsModal({
 }: AiSettingsModalProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
   const savingRef = useRef(false);
@@ -71,6 +72,7 @@ export function AiSettingsModal({
     if (open) {
       if (!dialog.open) {
         dialog.showModal();
+        titleRef.current?.focus({ preventScroll: true });
       }
       if (!wasOpenRef.current) {
         wasOpenRef.current = true;
@@ -191,7 +193,7 @@ export function AiSettingsModal({
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
-          <h1 id={titleId} className="text-lg font-bold tracking-tight">
+          <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("aiSettings.title")}
           </h1>
           <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
@@ -265,14 +267,14 @@ export function AiSettingsModal({
                   }}
                 >
                   <div>
-                    <span className="flex items-center gap-2 text-xs font-semibold sm:text-sm">
+                    <span className="flex items-start gap-2 text-xs font-semibold sm:text-sm">
                       <input
                         type="radio"
                         name="aiProvider"
                         value={item}
                         checked={active}
                         onChange={() => handleProviderChange(item)}
-                        className="kiln-accent-check h-4 w-4 shrink-0"
+                        className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
                       />
                       <span>{t(`aiSettings.providers.${item}`)}</span>
                     </span>

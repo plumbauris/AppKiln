@@ -74,6 +74,7 @@ export function OnboardingDrawer({
   const isEn = i18n.language === "en";
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -114,6 +115,7 @@ export function OnboardingDrawer({
     if (open && jobId) {
       if (!dialog.open) {
         dialog.showModal();
+        titleRef.current?.focus({ preventScroll: true });
       }
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
@@ -278,7 +280,7 @@ export function OnboardingDrawer({
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 id={titleId} className="text-lg font-bold tracking-tight">
+            <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
               {t("onboarding.title")}
             </h1>
             <span
@@ -334,34 +336,41 @@ export function OnboardingDrawer({
         {/* Step Progress Indicator */}
         <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
           {STEP_SEQUENCE.map((step, idx) => {
+            const blockedAtScan = phaseKey === "unsupported" && idx === 0;
             const done = phaseKey === "ready" || (activeStepIdx > idx && activeStepIdx !== -1);
             const current = activeStepIdx === idx && phaseKey !== "ready";
             return (
               <li
                 key={step}
-                aria-current={current ? "step" : undefined}
+                aria-current={current || blockedAtScan ? "step" : undefined}
                 className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-center"
                 style={{
-                  backgroundColor: current
-                    ? "var(--kiln-accent-soft)"
-                    : done
-                      ? "var(--kiln-sage-soft)"
-                      : "var(--kiln-surface-muted)",
+                  backgroundColor: blockedAtScan
+                    ? "var(--kiln-danger-soft)"
+                    : current
+                      ? "var(--kiln-accent-soft)"
+                      : done
+                        ? "var(--kiln-sage-soft)"
+                        : "var(--kiln-surface-muted)",
                 }}
               >
                 <span
                   className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold"
                   style={{
-                    backgroundColor: current
-                      ? "var(--kiln-accent)"
-                      : done
-                        ? "var(--kiln-sage)"
-                        : "var(--kiln-surface)",
-                    color: current
-                      ? "var(--kiln-accent-ink)"
-                      : done
-                        ? "var(--kiln-surface)"
-                        : "var(--kiln-ink-muted)",
+                    backgroundColor: blockedAtScan
+                      ? "var(--kiln-danger)"
+                      : current
+                        ? "var(--kiln-accent)"
+                        : done
+                          ? "var(--kiln-sage)"
+                          : "var(--kiln-surface)",
+                    color: blockedAtScan
+                      ? "var(--kiln-danger-ink)"
+                      : current
+                        ? "var(--kiln-accent-ink)"
+                        : done
+                          ? "var(--kiln-surface)"
+                          : "var(--kiln-ink-muted)",
                   }}
                 >
                   {done ? <CheckIcon className="h-3 w-3" /> : idx + 1}
@@ -369,11 +378,13 @@ export function OnboardingDrawer({
                 <span
                   className="text-[10px] font-medium leading-tight"
                   style={{
-                    color: current
-                      ? "var(--kiln-accent)"
-                      : done
-                        ? "var(--kiln-sage)"
-                        : "var(--kiln-ink-muted)",
+                    color: blockedAtScan
+                      ? "var(--kiln-danger)"
+                      : current
+                        ? "var(--kiln-accent)"
+                        : done
+                          ? "var(--kiln-sage)"
+                          : "var(--kiln-ink-muted)",
                   }}
                 >
                   {t(`onboarding.phases.${step}`)}

@@ -264,7 +264,7 @@ impl KilnManifest {
 
     pub fn load(path: &Path) -> Result<Self, KilnCoreError> {
         let raw = fs::read_to_string(path)?;
-        let manifest: Self = serde_json::from_str(&raw)?;
+        let manifest: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
         manifest.validate()?;
         Ok(manifest)
     }

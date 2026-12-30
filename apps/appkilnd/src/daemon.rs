@@ -269,7 +269,9 @@ impl DaemonHandler {
 
         let workspace_manifest = imported.workspace_dir.join("kiln.manifest.json");
         let initial_kind = if is_safe_file_within(&imported.sandbox_dir, &workspace_manifest) {
-            KilnManifest::load(&workspace_manifest)
+            fs::read_to_string(&workspace_manifest)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<KilnManifest>(raw.trim_start_matches('\u{feff}')).ok())
                 .map(|m| m.kind)
                 .unwrap_or(AppKind::Web)
         } else {

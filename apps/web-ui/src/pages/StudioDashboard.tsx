@@ -105,6 +105,7 @@ export function StudioDashboard({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const logsDialogRef = useRef<HTMLDialogElement | null>(null);
+  const logsTitleRef = useRef<HTMLHeadingElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const logsTitleId = useId();
 
@@ -185,6 +186,7 @@ export function StudioDashboard({
     if (logsTarget) {
       if (!dialog.open) {
         dialog.showModal();
+        logsTitleRef.current?.focus({ preventScroll: true });
       }
     } else if (dialog.open) {
       dialog.close();
@@ -445,7 +447,7 @@ export function StudioDashboard({
           <h1 className="mt-2.5 text-2xl font-bold tracking-tight sm:text-3xl">
             {t("dashboard.title")}
           </h1>
-          <p className="mt-1 max-w-2xl text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-1 max-w-xl text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
             {t("dashboard.subtitle")}
           </p>
         </div>
@@ -635,15 +637,17 @@ export function StudioDashboard({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          style={{
-                            backgroundColor: "var(--kiln-surface-muted)",
-                            color: "var(--kiln-ink-muted)",
-                          }}
-                        >
-                          {t(`apps.kind.${app.kind}`)}
-                        </span>
+                        {app.state !== "importing" && (
+                          <span
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              color: "var(--kiln-ink-muted)",
+                            }}
+                          >
+                            {t(`apps.kind.${app.kind}`)}
+                          </span>
+                        )}
 
                         <span
                           className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
@@ -1321,7 +1325,7 @@ export function StudioDashboard({
           style={{ borderColor: "var(--kiln-border)" }}
         >
           <div className="min-w-0">
-            <h1 id={logsTitleId} className="truncate text-base font-bold">
+            <h1 ref={logsTitleRef} id={logsTitleId} tabIndex={-1} className="truncate text-base font-bold">
               {t("apps.logsModal.title")}
             </h1>
             {logsTarget && (

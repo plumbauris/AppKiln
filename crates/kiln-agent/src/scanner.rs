@@ -442,7 +442,9 @@ fn read_text_capped(path: &Path, max_bytes: u64) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut buf = Vec::new();
     file.take(max_bytes).read_to_end(&mut buf).ok()?;
-    String::from_utf8(buf).ok()
+    String::from_utf8(buf)
+        .ok()
+        .map(|s| s.trim_start_matches('\u{feff}').to_string())
 }
 
 fn detect_node_gyp_blockers(workspace_dir: &Path) -> Vec<String> {

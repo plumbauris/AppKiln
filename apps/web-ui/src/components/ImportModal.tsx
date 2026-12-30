@@ -41,6 +41,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const isEn = i18n.language === "en";
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Partial<Record<ImportSourceType, HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
@@ -95,6 +96,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     if (open) {
       if (!dialog.open) {
         dialog.showModal();
+        titleRef.current?.focus({ preventScroll: true });
       }
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
@@ -251,7 +253,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
-          <h1 id={titleId} className="text-lg font-bold tracking-tight">
+          <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("import.title")}
           </h1>
           <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
@@ -492,7 +494,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
                         }}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="flex items-center gap-2 text-sm font-semibold">
+                          <span className="flex items-start gap-2 text-sm font-semibold">
                             <input
                               type="radio"
                               name="templateId"
@@ -502,7 +504,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
                                 setTemplateId(tpl.id);
                                 if (fieldError) setFieldError(null);
                               }}
-                              className="kiln-accent-check h-4 w-4 shrink-0"
+                              className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
                             />
                             <span>{isEn ? tpl.name_en : tpl.name_zh}</span>
                           </span>

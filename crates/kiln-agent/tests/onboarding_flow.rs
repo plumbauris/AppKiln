@@ -1068,6 +1068,8 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
 
     let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
     let deny_prompter = RecordingApprovalPrompter::new(ApprovalDecision::Deny);
+    let start_events: Arc<Mutex<Vec<OnboardingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let start_events_sink = start_events.clone();
     let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
         root: root.clone(),
         settings: Settings::default(),
@@ -1081,7 +1083,9 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
             auto_install_runtimes: false,
             ..OnboardingConfig::default()
         },
-        event_sink: None,
+        event_sink: Some(Arc::new(move |ev| {
+            start_events_sink.lock().unwrap().push(ev);
+        })),
     });
     let err = orchestrator
         .run(
@@ -1096,6 +1100,21 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
     assert!(matches!(err, AgentError::ApprovalDenied(_)), "got {err:?}");
     assert_eq!(deny_prompter.requests().len(), 1);
     assert_eq!(deny_prompter.requests()[0].action_kind, "network_bind");
+    {
+        let evs = start_events.lock().unwrap();
+        let launch_idx = evs
+            .iter()
+            .position(|e| matches!(e, OnboardingEvent::PhaseChanged { phase: OnboardingPhase::Launching }))
+            .expect("Launching phase must be emitted before start approval prompt");
+        let approval_idx = evs
+            .iter()
+            .position(|e| matches!(e, OnboardingEvent::ApprovalRequested { .. }))
+            .expect("ApprovalRequested must be emitted");
+        assert!(
+            launch_idx < approval_idx,
+            "Launching phase must precede start ApprovalRequested"
+        );
+    }
 
     // TrustSession approves a Yellow powershell setup step and allows the launch to finish.
     let src_ps = tempfile::tempdir().unwrap();
@@ -1124,6 +1143,8 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
         .unwrap();
 
     let trust_prompter = RecordingApprovalPrompter::new(ApprovalDecision::TrustSession);
+    let setup_events: Arc<Mutex<Vec<OnboardingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let setup_events_sink = setup_events.clone();
     let orchestrator_trust = OnboardingOrchestrator::new(OnboardingDeps {
         root,
         settings: Settings::default(),
@@ -1137,7 +1158,9 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
             auto_install_runtimes: false,
             ..OnboardingConfig::default()
         },
-        event_sink: None,
+        event_sink: Some(Arc::new(move |ev| {
+            setup_events_sink.lock().unwrap().push(ev);
+        })),
     });
     let outcome = orchestrator_trust
         .run(
@@ -1151,6 +1174,28 @@ async fn yellow_manifest_start_command_prompts_for_non_loopback_bind_and_shell()
         .expect("TrustSession should approve Yellow powershell setup");
     assert_eq!(trust_prompter.requests().len(), 1);
     assert_eq!(trust_prompter.requests()[0].action_kind, "script_or_shell");
+    {
+        let evs = setup_events.lock().unwrap();
+        let deps_idx = evs
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    OnboardingEvent::PhaseChanged {
+                        phase: OnboardingPhase::InstallingDeps
+                    }
+                )
+            })
+            .expect("InstallingDeps phase must be emitted before setup approval prompt");
+        let approval_idx = evs
+            .iter()
+            .position(|e| matches!(e, OnboardingEvent::ApprovalRequested { .. }))
+            .expect("ApprovalRequested must be emitted");
+        assert!(
+            deps_idx < approval_idx,
+            "InstallingDeps phase must precede setup ApprovalRequested"
+        );
+    }
     driver
         .terminate_tree(&outcome.running_handle.id)
         .await

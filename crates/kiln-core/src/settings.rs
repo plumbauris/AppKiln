@@ -107,7 +107,7 @@ impl Settings {
             return Ok(Self::default());
         }
         let raw = fs::read_to_string(path)?;
-        let settings: Self = serde_json::from_str(&raw)?;
+        let settings: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
         Ok(settings)
     }
 

@@ -1390,7 +1390,7 @@ pub fn load_and_normalize_manifest(sandbox_dir: &Path, app_id: &str) -> Result<K
 
     let raw = fs::read_to_string(&sandbox_manifest)
         .map_err(|e| format!("failed to read manifest {}: {e}", sandbox_manifest.display()))?;
-    let mut manifest: KilnManifest = serde_json::from_str(&raw)
+    let mut manifest: KilnManifest = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("failed to parse manifest {}: {e}", sandbox_manifest.display()))?;
     let id_changed = manifest.id != app_id;
     if id_changed {

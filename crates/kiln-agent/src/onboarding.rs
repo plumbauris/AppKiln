@@ -131,7 +131,7 @@ pub fn load_approved_start(sandbox_dir: &Path) -> Option<ApprovedStartRecord> {
         return None;
     }
     let raw = fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&raw).ok()
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
 }
 
 pub fn matches_approved_start(sandbox_dir: &Path, manifest: &KilnManifest) -> bool {
@@ -667,6 +667,11 @@ impl OnboardingOrchestrator {
         .map_err(AttemptFailure::Fatal)?;
         sync_redactor_cell(redactor_cell, redactor);
 
+        // Advance out of AwaitingSecrets before policy approval prompts so the UI
+        // reflects setup/launch instead of staying on AwaitingSecrets during an ApprovalCard.
+        let mut emit_phase_cb = |phase: OnboardingPhase| {
+            self.emit_phase(phase);
+        };
         // Security gate: validate manifest paths, hard-deny Red commands, and prompt for Yellow commands.
         validate_manifest_safety(
             &self.deps.root,
@@ -674,6 +679,7 @@ impl OnboardingOrchestrator {
             policy.as_ref(),
             manifest,
             cancel,
+            &mut emit_phase_cb,
         )
         .await
         .map_err(AttemptFailure::Fatal)?;
@@ -1365,7 +1371,7 @@ fn load_and_normalize_manifest(
             );
         }
     };
-    let mut manifest: KilnManifest = match serde_json::from_str(&raw) {
+    let mut manifest: KilnManifest = match serde_json::from_str(raw.trim_start_matches('\u{feff}')) {
         Ok(m) => m,
         Err(err) => {
             return (
@@ -1445,13 +1451,17 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
     }
 }
 
-async fn validate_manifest_safety(
+async fn validate_manifest_safety<F>(
     root: &KilnRoot,
     sandbox_dir: &Path,
     policy: &ToolPolicyGate,
     manifest: &KilnManifest,
     cancel: &CancellationToken,
-) -> Result<(), AgentError> {
+    on_phase: &mut F,
+) -> Result<(), AgentError>
+where
+    F: FnMut(OnboardingPhase),
+{
     // Reject manifests attempting to override sandbox-protected environment variables.
     for (idx, step) in manifest.setup.iter().enumerate() {
         for key in step.env.keys() {
@@ -1488,6 +1498,7 @@ async fn validate_manifest_safety(
                 )));
             }
             PolicyDecision::RequireApproval(mut req) => {
+                on_phase(OnboardingPhase::InstallingDeps);
                 if classify_cmd != step.cmd {
                     req.raw_command = format_display_command(&step.cmd, &step.args);
                 }
@@ -1520,6 +1531,7 @@ async fn validate_manifest_safety(
                     )
                 });
             if !exempt_safe_start {
+                on_phase(OnboardingPhase::Launching);
                 if start_classify_cmd != manifest.start.cmd {
                     req.raw_command = format_display_command(&manifest.start.cmd, &manifest.start.args);
                 }

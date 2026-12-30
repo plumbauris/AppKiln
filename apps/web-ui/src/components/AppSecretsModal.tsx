@@ -35,6 +35,7 @@ export function AppSecretsModal({
 }: AppSecretsModalProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
   const busyRef = useRef(false);
@@ -93,6 +94,7 @@ export function AppSecretsModal({
     if (open) {
       if (!dialog.open) {
         dialog.showModal();
+        titleRef.current?.focus({ preventScroll: true });
       }
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
@@ -237,7 +239,7 @@ export function AppSecretsModal({
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
-          <h1 id={titleId} className="text-lg font-bold tracking-tight">
+          <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("secrets.title")}
           </h1>
           <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>

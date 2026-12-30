@@ -398,3 +398,30 @@ fn secret_redactor_scrubs_longest_first_and_percent_encoded_and_ignores_short() 
     assert!(!dbg.contains("sk-1234567890"));
     assert!(!dbg.contains("tok+a/b=c"));
 }
+
+#[test]
+fn json_loaders_accept_utf8_bom_prefixed_files() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Windows PowerShell Set-Content -Encoding UTF8 writes a leading UTF-8 BOM (EF BB BF).
+    let manifest = KilnManifest::sample_web("bomdemo", "BOM Demo");
+    let manifest_json = serde_json::to_string_pretty(&manifest).unwrap();
+    let manifest_path = tmp.path().join("kiln.manifest.json");
+    std::fs::write(&manifest_path, format!("\u{feff}{manifest_json}")).unwrap();
+    assert_eq!(KilnManifest::load(&manifest_path).unwrap(), manifest);
+
+    let settings = Settings::default();
+    let settings_json = serde_json::to_string_pretty(&settings).unwrap();
+    let settings_path = tmp.path().join("settings.json");
+    std::fs::write(&settings_path, format!("\u{feff}{settings_json}")).unwrap();
+    assert_eq!(Settings::load_or_default(&settings_path).unwrap(), settings);
+
+    let bootstrap_path = tmp.path().join("bootstrap.json");
+    let root_path = tmp.path().join("AppKiln");
+    let bootstrap_json = serde_json::json!({ "root": root_path }).to_string();
+    std::fs::write(&bootstrap_path, format!("\u{feff}{bootstrap_json}")).unwrap();
+    assert_eq!(
+        KilnRoot::load_bootstrap(&bootstrap_path).unwrap(),
+        Some(root_path)
+    );
+}

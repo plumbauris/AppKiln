@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertIcon,
@@ -42,6 +42,8 @@ export function App() {
 
   const inDesktop = isDesktopRuntime();
   const currentLocale: SupportedLocale = i18n.language === "en" ? "en" : "zh-CN";
+  const i18nRef = useRef(i18n);
+  i18nRef.current = i18n;
 
   useEffect(() => {
     const target = normalizeRoute(window.location.pathname);
@@ -82,7 +84,7 @@ export function App() {
         (nextSettings.language === "zh-CN" || nextSettings.language === "en")
       ) {
         applyDocumentLang(nextSettings.language);
-        void i18n.changeLanguage(nextSettings.language);
+        void i18nRef.current.changeLanguage(nextSettings.language);
       }
 
       if (nextStatus.kiln_root) {
@@ -97,7 +99,7 @@ export function App() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [i18n, inDesktop]);
+  }, [inDesktop]);
 
   useEffect(() => {
     void refreshState(true);

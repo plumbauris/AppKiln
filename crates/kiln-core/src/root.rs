@@ -212,7 +212,7 @@ impl KilnRoot {
             return Ok(None);
         }
         let raw = fs::read_to_string(path)?;
-        let cfg: BootstrapFile = serde_json::from_str(&raw)?;
+        let cfg: BootstrapFile = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
         Self::validate_path(&cfg.root)?;
         Ok(Some(cfg.root))
     }
