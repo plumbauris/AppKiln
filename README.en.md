@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Status](https://img.shields.io/badge/Status-Early%20Development%20(v0.1)-orange.svg)](#documentation)
+[![Version](https://img.shields.io/badge/Release-v0.1.0-green.svg)](./CHANGELOG.md)
 
 [简体中文](./README.md) | **English**
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln is currently in early active development (MVP v0.1).** Prebuilt installers are not yet published. See the [Architecture & MVP Design Document (ZH)](./docs/superpowers/specs/2026-12-30-appkiln-architecture-design.md) for the complete engineering specification.
+> **AppKiln v0.1.0 completes milestones M0–M4 and includes the Tauri v2 NSIS installer packaging pipeline.** Prebuilt installers are not yet hosted in this repository; run `pnpm run bundle:nsis` on Windows to build a per-user NSIS installer locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
 
 ## What Is AppKiln?
 
@@ -24,6 +24,56 @@
 Most modern software arrives like fired porcelain—frozen into whatever shape its original author chose. Meanwhile, GitHub holds thousands of brilliant open-source tools, personal utilities, and AI apps that remain out of reach for non-developers due to setup friction, fragile customization, and messy lifecycles.
 
 **AppKiln turns software back into clay**: drop in an open-source repo or a blank starter template, let AI get it running inside an isolated sandbox, use it as a real standalone window, visually reshape it with natural language whenever you like, and pin it to your desktop—with instant rollback and zero-residue uninstall always one click away.
+
+---
+
+## Quick Start (NSIS Installer)
+
+AppKiln v0.1 packages as a Tauri v2 NSIS installer (built locally via `pnpm run bundle:nsis` into `target/release/bundle/nsis/*-setup.exe`):
+
+1. **No-admin installation**: Uses `currentUser` install mode—no UAC elevation required.
+2. **Bilingual wizard**: Bundles **Simplified Chinese (`SimpChinese`)** and **English** with `displayLanguageSelector` enabled.
+3. **WebView2 bootstrapper**: Uses `downloadBootstrapper` mode to fetch the Evergreen WebView2 Runtime if missing.
+4. **Clean upgrade & uninstall shutdown**: NSIS lifecycle hooks (`NSIS_HOOK_PREINSTALL` / `NSIS_HOOK_PREUNINSTALL`) invoke `appkiln-launcher.exe --shutdown-daemon --no-ui` so any running `appkilnd.exe` exits gracefully before files are replaced or removed.
+5. **First launch**: Choose a short ASCII path for `KilnRoot` (avoiding non-ASCII usernames and `MAX_PATH` limits), then import a curated recipe, blank template, local folder/ZIP, or GitHub URL.
+
+---
+
+## Curated Recipes & Blank Templates
+
+Grounded in [recipes/curated/catalog.json](./recipes/curated/catalog.json) and `recipes/templates/`. Upstream recipe sources are **not** bundled in this repository; they are fetched only when a user chooses to import them and remain governed by their own upstream licenses.
+
+### 7 Curated Open-Source Recipes
+
+| ID | Name | Category | Kind | Stack | License | Secrets / BYOK | Static Build |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+| `omni-tools` | Omni-Tools | `frontend_tool` | `web` | react, vite, typescript | MIT | None | Yes |
+| `mermaid-live-editor` | Mermaid Live Editor | `frontend_tool` | `web` | sveltekit, vite, typescript | MIT | None | Yes |
+| `excalidraw` | Excalidraw | `frontend_tool` | `web` | react, vite, typescript | MIT | None | No |
+| `flatnotes` | Flatnotes | `local_fullstack` | `web` | python, fastapi, vue, node | MIT | None | No |
+| `nextchat` | NextChat | `ai_web` | `web` | nextjs, react, typescript | MIT | Required / BYOK proxy supported | No |
+| `streamlit-llm-examples` | Streamlit LLM Examples | `ai_web` | `web` | python, streamlit | Apache-2.0 | Required / BYOK proxy supported | No |
+| `customtkinter-showcase` | CustomTkinter Showcase | `python_gui` | `native_gui` | python, customtkinter, tkinter | MIT | None | No |
+
+### 2 Blank Starter Templates
+
+| Template ID | Kind | Runtime | Description |
+| :--- | :--- | :--- | :--- |
+| `blank-web-vite` | `web` | Node 22 (pnpm) | Blank Vite + React + TypeScript starter with static build support |
+| `blank-python-gui` | `native_gui` | Python 3.12 | Blank native Python desktop GUI starter (no web port needed) |
+
+---
+
+## Keyboard Shortcuts
+
+| Context | Shortcut | Action |
+| :--- | :--- | :--- |
+| Web app window (`bridge_script.js`) | `Alt+K` | Open / toggle magnetically docked `Kiln Companion` |
+| Web element picker mode | `Esc` | Exit element picker mode |
+| Screenshot annotator (`ScreenshotAnnotator`) | `R` / `B` | Switch between Box and Brush tools |
+| Screenshot annotator | `Ctrl+Z` (or `Cmd+Z`) | Undo last annotation stroke |
+| Companion composer | `Enter` / `Ctrl+Enter` | Send prompt (`Shift+Enter` inserts newline) |
+| Import modal / Companion tabs | `←` / `→` / `Home` / `End` | Navigate tabs with keyboard |
 
 ---
 
@@ -38,33 +88,6 @@ Most modern software arrives like fired porcelain—frozen into whatever shape i
 
 ---
 
-## How It Works
-
-### 1. Drop Source into an Isolated Sandbox
-Paste a GitHub URL, drag in a local folder/ZIP, or start from curated open-source recipes and blank templates. AppKiln sets up portable runtimes (`uv`, `Node`, `pnpm`, `MinGit`) inside a self-contained sandbox without touching your system `PATH` or requiring administrator privileges, while an Onboarding Agent handles dependency installation, readiness checks, and self-healing retries.
-
-### 2. Run as a Real Standalone Window
-Your apps are never cramped inside a giant studio canvas or browser tab. Each runs as its own **independent Windows desktop window** with a dedicated taskbar icon—framed only by a subtle optional border (1–2px) and a collapsible edge tab.
-
-### 3. Look at the UI and Talk to Change It
-Click the edge tab (or press `Alt+K`) to slide out the magnetically docked **Kiln Companion** AI window right beside your running app without squeezing its layout. It automatically captures crisp window screenshots and backend/console logs, and supports:
-- **Web apps**: Host-injected Shadow DOM element picker ("point and edit") capturing selectors, styles, and framework component hints.
-- **Native desktop GUIs**: Black-screen-free `Windows.Graphics.Capture` window screenshots with built-in canvas box annotations.
-- **Safety net**: Every AI edit automatically snapshots source code and runtime user data beforehand, letting you roll back in seconds without wiping personal data.
-
-### 4. Pin to Desktop, Keep Shaping, or Uninstall Cleanly
-Once you're happy with an app, pin it as a host-managed installation with an auto-extracted icon and Desktop / Start Menu shortcuts. Double-clicking launches the standalone window directly (skipping the studio; static/Vite apps cold-start in milliseconds via the built-in static server and seamlessly switch to live dev HMR whenever you summon AI). Done with an app? Uninstall removes the sandbox, per-app secret vault, shortcuts, and process tree with zero leftovers.
-
----
-
-## Typical Use Cases
-
-- **Turn GitHub gems into everyday desktop apps**: Run open-source local note apps, converters, dashboards, and utilities natively on Windows—and have AI tailor their labels, themes, layouts, or fields to your workflow.
-- **Try open-source AI web apps effortlessly**: Launch Streamlit, Gradio, Next.js, or FastAPI AI tools without fighting virtualenvs or `.env` files, securely managing per-app keys or reusing your configured BYOK models through a revocable local proxy.
-- **Sculpt personal micro-apps from scratch**: Start from a blank Web (Vite + React) or Python GUI (CustomTkinter) template, iterate visually with AI, and pin the finished tool right onto your desktop.
-
----
-
 ## Key Features & Engineering Highlights
 
 | Area | Highlights |
@@ -74,13 +97,11 @@ Once you're happy with an app, pin it as a host-managed installation with an aut
 | **Permanent Origin, Persistent Data** | A local gateway + dynamic PAC routes every Web app to a permanent portless origin (`http://<app-id>.kiln.local/`), eliminating port-drift resets of `localStorage` and `IndexedDB` across restarts. |
 | **Dual-Track Code & Data Rollback** | Source history lives in an isolated Shadow Git repo (`.kiln/history.git`) without polluting upstream `.git`. Rollback computes exact file deltas (never blind `git clean -fd`), while runtime user data and WebView2 storage are backed up before edits. |
 | **Deterministic Guardrails & Secret Isolation** | Every AI tool call passes through a Rust **Tool Policy Gate** (strict write-path confinement + green/yellow/red plain-language approval). App process trees are reclaimed via **Windows Job Objects**. Per-app **DPAPI** vaults + revocable local BYOK proxy tokens ensure real API keys never leak to third-party sandboxes or logs. |
-| **Open Multi-Provider BYOK & i18n** | Native streaming providers for **OpenAI-compatible (including Ollama / LM Studio), Anthropic, and Gemini** APIs, with bilingual English/Chinese UI, system proxy inheritance, and one-click mirror presets. |
+| **Open Multi-Provider BYOK & i18n** | Native streaming providers for **OpenAI-compatible (including Ollama / LM Studio), Anthropic, and Gemini** APIs, with bilingual English/Chinese UI, system proxy inheritance, and mirror fallback. |
 
 ---
 
 ## Architecture Overview
-
-AppKiln is built as a **Rust Workspace (Tauri v2 core) + React/TypeScript frontend**, combining a compact footprint with native OS integration and strict process separation:
 
 ```text
 AppKiln/
@@ -95,14 +116,43 @@ AppKiln/
 │   └── kiln-host/        # Managed install, AppUserModelID shortcuts, zero-residue uninstall & Disk Saver
 ├── apps/
 │   ├── appkilnd/         # On-demand lightweight daemon (auto-exits when idle, single registry writer)
-│   ├── appkiln-studio/   # Tauri v2 desktop app (Studio console + magnetically docked Companion window)
+│   ├── appkiln-studio/   # Tauri v2 desktop app (Studio console + Companion window) & NSIS packaging config
 │   ├── appkiln-runner/   # Standalone app window shell (WebView2 runner / native overlay host)
-│   ├── appkiln-launcher/ # Minimal Win32 GUI launcher (shortcut target, zero console flash)
+│   ├── appkiln-launcher/ # Minimal Win32 GUI launcher (direct launch, single-instance focus, --shutdown-daemon)
 │   └── web-ui/           # React + TypeScript + Vite + Tailwind + i18next
 ├── shims/                # Lightweight pure-Python path & QSettings redirect shim (no DLL injection)
-├── recipes/              # Curated open-source app recipes & blank starter templates
-└── docs/                 # Architecture specs & implementation plans
+├── recipes/              # 7 curated open-source recipes (curated/) & 2 blank templates (templates/)
+├── scripts/              # PowerShell 5.1 build scripts (including build-nsis.ps1)
+└── docs/                 # manifest-schema.md, architecture specs & implementation plans
 ```
+
+---
+
+## Build from Source & Package NSIS Installer
+
+Prerequisites: Windows 10 1903+ / 11 x64, Rust stable (MSVC), Node.js, and pnpm. Run in **Windows PowerShell 5.1**:
+
+```powershell
+# 1. Install frontend dependencies, test, and build
+pnpm --dir apps/web-ui install
+pnpm --dir apps/web-ui test; pnpm --dir apps/web-ui build
+
+# 2. Check and test the Rust workspace (no staged apps/appkiln-studio/bin/ required)
+cargo check --workspace; cargo test --workspace
+
+# 3. Launch Studio in development mode
+pnpm run dev:studio
+
+# 4. Build the Tauri v2 NSIS installer and SHA256SUMS.txt
+pnpm run bundle:nsis
+
+# Optional: keep staged sidecar binaries in apps/appkiln-studio/bin/ for inspection
+powershell -ExecutionPolicy Bypass -File scripts/build-nsis.ps1 -KeepStaged
+```
+
+Outputs are written to `target/release/bundle/nsis/`:
+- `*-setup.exe` (`lzma` compression, `currentUser` no-admin install, bilingual UI)
+- `SHA256SUMS.txt` (SHA-256 checksum of the installer)
 
 ---
 
@@ -118,7 +168,11 @@ AppKiln/
 
 ## Documentation
 
+- [kiln.manifest.json v1 Schema & Recipe Submission Guide](./docs/manifest-schema.md)
+- [Contributing Guide](./CONTRIBUTING.md)
+- [Changelog](./CHANGELOG.md)
 - [Architecture & MVP Design Document (ZH)](./docs/superpowers/specs/2026-12-30-appkiln-architecture-design.md)
+- [Third-Party & Copyright Notice](./NOTICE)
 
 ## License
 

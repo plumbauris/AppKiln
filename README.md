@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Status](https://img.shields.io/badge/Status-Early%20Development%20(v0.1)-orange.svg)](#文档与参考)
+[![Version](https://img.shields.io/badge/Release-v0.1.0-green.svg)](./CHANGELOG.md)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **项目当前处于 MVP v0.1 早期开发阶段**，暂未发布预编译安装包。欢迎查阅 [系统架构与 MVP 设计文档](./docs/superpowers/specs/2026-12-30-appkiln-architecture-design.md) 了解完整技术方案。
+> **AppKiln v0.1.0 已完成 M0–M4 核心链路与 NSIS 安装包构建脚本。** 仓库暂不直接托管预编译安装包，可通过 `pnpm run bundle:nsis` 在本机一键构建当前用户版 NSIS 安装包。完整功能演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 AppKiln（软陶）？
 
@@ -24,6 +24,56 @@
 今天的大多数软件都像已经烧制定型的瓷器：作者做成什么样，用户就只能将就着用；而 GitHub 上虽然有海量高质量开源工具、效率软件与 AI 应用，普通用户却往往被挡在环境配置、代码修改和软件清理三道高墙之外。
 
 **AppKiln 想让软件重新变回“软陶”**——你可以直接拿来一个开源项目或空白坯子，免折腾放进独立沙盒跑起来；一边像普通桌面软件一样使用它，一边随时用自然语言让 AI 帮你捏改界面与功能；满意后一键定型安装到桌面，未来任何时候都可以继续二次改造、秒级回滚或彻底零残留卸载。
+
+---
+
+## 快速开始（NSIS 安装包）
+
+AppKiln v0.1 使用 Tauri v2 NSIS 安装包分发（当前可通过源码执行 `pnpm run bundle:nsis` 生成 `target/release/bundle/nsis/*-setup.exe`）：
+
+1. **免管理员安装**：采用 `currentUser` 模式安装到当前用户目录，无需 UAC 提权。
+2. **双语向导**：安装器内置 **简体中文 / English** 语言选择对话框（`displayLanguageSelector`）。
+3. **WebView2 按需引导**：使用 `downloadBootstrapper` 模式，缺失运行时时自动下载 Evergreen WebView2。
+4. **覆盖升级与卸载自动停服**：NSIS 生命周期钩子（`NSIS_HOOK_PREINSTALL` / `NSIS_HOOK_PREUNINSTALL`）会自动调用 `appkiln-launcher.exe --shutdown-daemon --no-ui`，安全释放运行中的 `appkilnd.exe`，避免文件占用报错。
+5. **首次启动**：按引导选择一个纯 ASCII 短路径作为 `KilnRoot`（避开中文用户名与 `MAX_PATH` 限制），随后即可从精选配方、空白模板或本地/GitHub 源码导入应用。
+
+---
+
+## 精选开源配方与空白模板
+
+数据源自 [recipes/curated/catalog.json](./recipes/curated/catalog.json) 与 `recipes/templates/`。第三方开源项目源码不会随本仓库分发，仅在用户主动导入时从上游仓库拉取，并保留各自原始开源协议。
+
+### 7 个内置精选开源配方
+
+| ID | 名称 | 分类 | 类型 | 技术栈 | 协议 | 密钥 / BYOK | 静态构建 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+| `omni-tools` | Omni-Tools 万能工具箱 | `frontend_tool` | `web` | react, vite, typescript | MIT | 无需密钥 | 是 |
+| `mermaid-live-editor` | Mermaid 图表编辑器 | `frontend_tool` | `web` | sveltekit, vite, typescript | MIT | 无需密钥 | 是 |
+| `excalidraw` | Excalidraw 手绘白板 | `frontend_tool` | `web` | react, vite, typescript | MIT | 无需密钥 | 否 |
+| `flatnotes` | Flatnotes 极简本地笔记 | `local_fullstack` | `web` | python, fastapi, vue, node | MIT | 无需密钥 | 否 |
+| `nextchat` | NextChat AI 对话客户端 | `ai_web` | `web` | nextjs, react, typescript | MIT | 需密钥 / 支持 BYOK 代理 | 否 |
+| `streamlit-llm-examples` | Streamlit LLM 示例集 | `ai_web` | `web` | python, streamlit | Apache-2.0 | 需密钥 / 支持 BYOK 代理 | 否 |
+| `customtkinter-showcase` | CustomTkinter 桌面组件演示 | `python_gui` | `native_gui` | python, customtkinter, tkinter | MIT | 无需密钥 | 否 |
+
+### 2 个内置空白模板
+
+| 模板 ID | 类型 | 运行时 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `blank-web-vite` | `web` | Node 22（pnpm） | Vite + React + TypeScript 空白起点，支持静态构建冷启 |
+| `blank-python-gui` | `native_gui` | Python 3.12 | 原生 Python 桌面 GUI 空白起点，无 Web 端口依赖 |
+
+---
+
+## 快捷键
+
+| 场景 | 快捷键 | 作用 |
+| :--- | :--- | :--- |
+| Web 应用窗口（`bridge_script.js`） | `Alt+K` | 唤起 / 切换磁吸伴生窗 `Kiln Companion` |
+| Web 元素点选模式 | `Esc` | 退出元素点选模式 |
+| 截屏标注画板（`ScreenshotAnnotator`） | `R` / `B` | 切换矩形框选（Box） / 自由画笔（Brush）工具 |
+| 截屏标注画板 | `Ctrl+Z`（或 `Cmd+Z`） | 撤销上一笔标注 |
+| Companion 输入框 | `Enter` / `Ctrl+Enter` | 发送消息（`Shift+Enter` 换行） |
+| 导入弹窗 / Companion 页签 | `←` / `→` / `Home` / `End` | 键盘切换页签 |
 
 ---
 
@@ -38,49 +88,20 @@
 
 ---
 
-## 四步核心体验
-
-### 1. 源码进沙盒，免折腾跑起来
-粘贴 GitHub 仓库链接、拖入本地源码/ZIP，或者从内置精选开源配方与空白模板起步。AppKiln 会在不污染宿主机环境、无需管理员权限的隔离沙盒中准备便携运行时（`uv` / `Node` / `pnpm` / `MinGit`），由 Onboarding Agent 自动完成依赖安装、启动探活与报错自愈。
-
-### 2. 像普通软件一样独立运行
-运行起来的应用不会被硬塞进一个庞大的主控台或浏览器标签页里，而是以**独立的 Windows 桌面窗口**呈现——拥有专属任务栏图标与窗口聚合体验。窗口外围仅保留极轻量（1–2px 可选）的沙盒微框和可折叠的边缘「软陶耳标」，不干扰正常使用。
-
-### 3. 看着界面用嘴改，改崩随时秒回滚
-点击边缘耳标（或按下 `Alt+K`），目标应用窗口侧边会自动滑出磁吸伴生 AI 窗（`Kiln Companion`），不挤压原应用排版。伴生窗会自动携带精准窗口截屏与前后端/Console 日志，并支持：
-- **Web 应用**：宿主级「指哪改哪」元素点选（精准捕获 DOM 节点与组件线索）；
-- **原生桌面应用**：无黑屏 GPU 单窗截屏 + 红框画笔标注；
-- **安全护栏**：每次改动前自动创建代码快照与运行数据冷备，改坏一键回滚，默认绝不抹掉你的个人数据。
-
-### 4. 固化安装，随时再塑或彻底卸载
-调试满意后可一键固化安装：自动提取/生成图标，在桌面与开始菜单生成快捷方式。下次双击快捷方式会跳过主控台直接秒启应用窗（纯前端/Vite 类固化后优先以内置静态服务毫秒级冷启，唤起 AI 时自动无缝切回开发热更新态）。不想用了？一键彻底卸载，连同沙盒文件、独立密钥库、快捷方式与后台进程一起干干净净清零。
-
----
-
-## 典型使用场景
-
-- **把 GitHub 宝藏项目变成日常软件**：将开源的个人笔记、本地效率工具、数据处理面板、格式转换器一键变成桌面应用，并顺手让 AI 帮你中文化、调整配色或增删字段。
-- **开箱体验开源 AI Web 应用**：轻松运行 Streamlit、Gradio、Next.js、FastAPI 等开源 AI 工具，通过原生安全弹窗管理密钥，或一键复用你在 AppKiln 中已配置好的 BYOK 模型代理。
-- **从零捏一个专属小工具**：从内置的 Web（Vite + React）或 Python GUI（CustomTkinter）空白模板出发，边看界面边用自然语言迭代，做完直接固化成桌面小软件长期使用。
-
----
-
 ## 核心特性与工程亮点
 
 | 能力模块 | 设计亮点 |
 | :--- | :--- |
-| **Windows 家庭版免管理员可用** | 无需 Hyper-V、WSL2 或管理员提权；首次启动引导选择纯 ASCII 短路径 `KilnRoot`（规避中文路径与 260 字符 `MAX_PATH` 限制），并通过同盘 NTFS 硬链接共享依赖缓存（Disk Saver）。 |
-| **Web + Python 原生 GUI 双轨支持** | **Tier 1（Web / 全栈）**：HTML/CSS/JS、Vite、React、Vue、Svelte、Next.js、Node/TS、Streamlit、Gradio、NiceGUI、FastAPI 等，由独立 WebView2 进程托管。<br>**Tier 1.5（Python 桌面 GUI）**：Tkinter、CustomTkinter、PySide6/PyQt6、Flet 等预编译 Wheel 应用，原生 Win32 窗口运行并支持伴生微框与截屏联动。 |
-| **永久稳定 Origin，本地数据不丢失** | 通过内置本地网关与动态 PAC，为每个 Web 应用分配永久免端口虚拟域名 `http://<app-id>.kiln.local/`，根治动态端口变化导致 `localStorage` / `IndexedDB` 重启清空的问题。 |
-| **代码与数据双轨安全回滚** | 源码由独立的 Shadow Git（`.kiln/history.git`）管理，不污染原仓库，回滚严格按变更差量清理，绝不盲目执行 `git clean -fd`；改造前自动对用户运行数据与 WebView2 本地存储做轻量冷备。 |
-| **确定性风控与密钥零泄露** | AI 工具调用 100% 经过 Rust 侧 **Tool Policy Gate**（写路径硬边界 + 绿/黄/红三级人话风险审批）；应用进程树受 **Windows Job Object** 强回收；每应用独立 **DPAPI** 密钥库 + 可选本地临时 Token BYOK 代理，真实 API Key 永不落盘第三方沙盒，日志流实时脱敏。 |
-| **开放三协议 BYOK + 本地与国内适配** | 原生流式支持 **OpenAI 兼容（含 DeepSeek、OpenRouter、本地 Ollama / LM Studio 等）/ Anthropic / Gemini**；内置中英双语 i18n、系统代理继承与一键国内镜像预设。 |
+| **Windows 家庭版免管理员可用** | 无需 Hyper-V、WSL2 或管理员提权；引导选择纯 ASCII 短路径 `KilnRoot`（规避中文路径与 260 字符 `MAX_PATH` 限制），同盘 NTFS 硬链接共享依赖缓存（Disk Saver）。 |
+| **Web + Python 原生 GUI 双轨支持** | **Tier 1（Web / 全栈）**：HTML/CSS/JS、Vite、React、Vue、Svelte、Next.js、Node/TS、Streamlit、Gradio、NiceGUI、FastAPI 等，独立 WebView2 进程托管。<br>**Tier 1.5（Python 桌面 GUI）**：Tkinter、CustomTkinter、PySide6/PyQt6、Flet 等预编译 Wheel 应用，原生 Win32 窗口运行并支持无注入分层微框与截屏联动。 |
+| **永久稳定 Origin，本地数据不丢失** | 内置本地网关与动态 PAC，为每个 Web 应用分配永久免端口虚拟域名 `http://<app-id>.kiln.local/`，根治动态端口变化导致 `localStorage` / `IndexedDB` 重启清空的问题。 |
+| **代码与数据双轨安全回滚** | 源码由独立的 Shadow Git（`.kiln/history.git`）管理，回滚严格按变更差量清理；改造前自动对用户运行数据与 WebView2 本地存储做轻量冷备。 |
+| **确定性风控与密钥零泄露** | AI 工具调用 100% 经过 Rust 侧 **Tool Policy Gate**（写路径硬边界 + 绿/黄/红三级人话风险审批）；进程树受 **Windows Job Object** 强回收；每应用独立 **DPAPI** 密钥库 + 可选本地临时 Token BYOK 代理，日志流实时脱敏。 |
+| **开放三协议 BYOK + 本地与国内适配** | 原生流式支持 **OpenAI 兼容（含 DeepSeek、OpenRouter、本地 Ollama / LM Studio 等）/ Anthropic / Gemini**；内置中英双语 i18n、系统代理继承与镜像回退。 |
 
 ---
 
 ## 架构概览
-
-AppKiln 采用 **Rust Workspace（Tauri v2 一体化内核）+ React/TypeScript** 架构，兼顾极小安装包体积、任务栏独立进程隔离与跨平台演进能力：
 
 ```text
 AppKiln/
@@ -95,14 +116,43 @@ AppKiln/
 │   └── kiln-host/        # 固化安装、AppUserModelID 快捷方式、一键零残留卸载与缓存回收
 ├── apps/
 │   ├── appkilnd/         # 按需启动、闲时自退的轻量守护进程（单写协调者）
-│   ├── appkiln-studio/   # Tauri v2 桌面端（主控台 Studio + 磁吸伴生窗 Companion）
+│   ├── appkiln-studio/   # Tauri v2 桌面端（主控台 Studio + 磁吸伴生窗 Companion）与 NSIS 打包配置
 │   ├── appkiln-runner/   # 独立应用窗口壳（WebView2 进程 / 原生窗微框覆盖层）
-│   ├── appkiln-launcher/ # 极小 Win32 GUI 启动器（快捷方式目标，无黑框闪现）
+│   ├── appkiln-launcher/ # 极小 Win32 GUI 启动器（快捷方式直启、单实例聚焦、--shutdown-daemon 静默停服）
 │   └── web-ui/           # React + TypeScript + Vite + Tailwind + i18next
 ├── shims/                # 轻量纯 Python 路径与 QSettings 重定向垫片（零 DLL 注入）
-├── recipes/              # 内置精选开源配方与空白捏造模板
-└── docs/                 # 架构设计文档与实施计划
+├── recipes/              # 7 个内置精选开源配方目录（curated/）与 2 个空白模板（templates/）
+├── scripts/              # build-nsis.ps1 等 PowerShell 5.1 构建脚本
+└── docs/                 # manifest-schema.md、架构设计文档与实施计划
 ```
+
+---
+
+## 从源码构建与打包 NSIS 安装包
+
+环境要求：Windows 10 1903+ / 11 x64、Rust stable（MSVC）、Node.js 与 pnpm。以下命令在 **Windows PowerShell 5.1** 下运行：
+
+```powershell
+# 1. 安装前端依赖并运行测试与构建
+pnpm --dir apps/web-ui install
+pnpm --dir apps/web-ui test; pnpm --dir apps/web-ui build
+
+# 2. 检查并测试 Rust 工作区（无需预先暂存 apps/appkiln-studio/bin/）
+cargo check --workspace; cargo test --workspace
+
+# 3. 开发模式启动 Studio
+pnpm run dev:studio
+
+# 4. 一键打包 Tauri v2 NSIS 安装包（自动构建前端、sidecar 并生成 SHA256SUMS.txt）
+pnpm run bundle:nsis
+
+# 可选：保留 apps/appkiln-studio/bin/ 中的临时 sidecar 拷贝以便排查
+powershell -ExecutionPolicy Bypass -File scripts/build-nsis.ps1 -KeepStaged
+```
+
+打包产物位于 `target/release/bundle/nsis/`，包含：
+- `*-setup.exe`（`lzma` 压缩、当前用户免管理员安装、双语界面）
+- `SHA256SUMS.txt`（安装包的 SHA-256 校验值）
 
 ---
 
@@ -118,7 +168,11 @@ AppKiln/
 
 ## 文档与参考
 
+- [kiln.manifest.json v1 字段规范与配方投稿指南](./docs/manifest-schema.md)
+- [贡献指南（CONTRIBUTING）](./CONTRIBUTING.md)
+- [更新日志（CHANGELOG）](./CHANGELOG.md)
 - [系统架构与 MVP 设计文档](./docs/superpowers/specs/2026-12-30-appkiln-architecture-design.md)
+- [第三方与版权声明（NOTICE）](./NOTICE)
 
 ## 开源协议
 

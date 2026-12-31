@@ -10,4 +10,5 @@ dist/
 *.db-shm
 __pycache__/
 *.pyc
+apps/appkiln-studio/bin/
 

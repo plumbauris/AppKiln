@@ -17,6 +17,7 @@ struct RecordingHandler {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     error_reply: Option<RpcError>,
     ping_only_reply: Value,
+    shutdown: CancellationToken,
 }
 
 #[async_trait]
@@ -39,6 +40,17 @@ impl RpcHandler for RecordingHandler {
                 "root_pid": 0,
                 "serve_mode": "static_dist"
             })),
+            "shutdown" => {
+                let token = self.shutdown.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    token.cancel();
+                });
+                Ok(json!({
+                    "shutting_down": true,
+                    "pid": std::process::id()
+                }))
+            }
             other => Err(RpcError::method_not_found(other)),
         }
     }
@@ -54,12 +66,13 @@ async fn start_mock_server(
 ) {
     let server = IpcServer::bind(pipe).expect("bind mock IPC server");
     let calls = Arc::new(Mutex::new(Vec::new()));
+    let shutdown = CancellationToken::new();
     let handler = Arc::new(RecordingHandler {
         calls: Arc::clone(&calls),
         error_reply,
         ping_only_reply: json!({ "pong": true }),
+        shutdown: shutdown.clone(),
     });
-    let shutdown = CancellationToken::new();
     let srv_shutdown = shutdown.clone();
     let handle = tokio::spawn(async move {
         let _ = server.serve(handler, srv_shutdown).await;
@@ -192,4 +205,53 @@ async fn launcher_ping_only_stays_backwards_compatible() {
     assert_eq!(recorded.len(), 2, "expected 2 ping RPCs, got {recorded:?}");
     assert_eq!(recorded[0], ("ping".to_string(), json!({})));
     assert_eq!(recorded[1], ("ping".to_string(), json!({})));
+}
+
+#[tokio::test]
+async fn launcher_shutdown_daemon_exits_zero_when_absent_without_spawning() {
+    let pipe = format!(r"\\.\pipe\appkilnd-launcher-shutdown-absent-{}", Uuid::new_v4());
+    let missing_daemon =
+        std::env::temp_dir().join(format!("nonexistent-appkilnd-{}.exe", Uuid::new_v4()));
+    let missing_daemon_str = missing_daemon.to_string_lossy().into_owned();
+
+    let output = run_launcher(&[
+        "--shutdown-daemon",
+        "--pipe",
+        &pipe,
+        "--daemon-bin",
+        &missing_daemon_str,
+        "--no-ui",
+    ])
+    .await;
+
+    assert!(
+        output.status.success(),
+        "expected exit 0 when no daemon is listening, got {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn launcher_shutdown_daemon_sends_shutdown_rpc_to_running_daemon() {
+    let pipe = format!(r"\\.\pipe\appkilnd-launcher-shutdown-live-{}", Uuid::new_v4());
+    let (calls, shutdown, server_task) = start_mock_server(&pipe, None).await;
+
+    let output = run_launcher(&["--shutdown-daemon", "--pipe", &pipe, "--no-ui"]).await;
+
+    assert!(
+        output.status.success(),
+        "expected exit 0 after shutting down mock daemon, got {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "expected exactly 1 RPC, got {recorded:?}");
+    assert_eq!(recorded[0].0, "shutdown");
+
+    shutdown.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("mock IPC server did not shut down cleanly");
 }

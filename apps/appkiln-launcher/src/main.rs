@@ -18,12 +18,16 @@ use windows::Win32::System::Threading::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 const LAUNCH_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_POLL_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
     PingOnly,
     App(String),
     Studio,
+    ShutdownDaemon,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,6 +67,9 @@ fn parse_args_from(raw_args: impl IntoIterator<Item = String>) -> Result<Option<
             "--ping-only" => {
                 mode = Some(LaunchMode::PingOnly);
             }
+            "--shutdown-daemon" => {
+                mode = Some(LaunchMode::ShutdownDaemon);
+            }
             "--pipe" => {
                 let val = args
                     .next()
@@ -95,7 +102,7 @@ fn parse_args_from(raw_args: impl IntoIterator<Item = String>) -> Result<Option<
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>] [--no-ui]"
+                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only | --shutdown-daemon] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>] [--no-ui]"
                 );
                 return Ok(None);
             }
@@ -462,6 +469,88 @@ fn call_daemon_rpc(
     rt.block_on(connect_and_call(&pipe_name, method, params, rpc_timeout))
 }
 
+async fn send_shutdown_and_wait(pipe_name: &str) -> Result<(), String> {
+    let connect_deadline = tokio::time::Instant::now() + SHUTDOWN_RPC_TIMEOUT;
+    let mut client = loop {
+        match IpcClient::connect_once(pipe_name).await {
+            Ok(client) => break client,
+            Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
+                return Ok(());
+            }
+            Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
+                let now = tokio::time::Instant::now();
+                if now >= connect_deadline {
+                    return Err(format!(
+                        "timed out waiting for busy appkilnd pipe {pipe_name} before shutdown"
+                    ));
+                }
+                tokio::time::sleep(SHUTDOWN_POLL_INTERVAL.min(connect_deadline - now)).await;
+            }
+            Err(err) => {
+                return Err(format!("failed to connect to pipe {pipe_name}: {err}"));
+            }
+        }
+    };
+
+    match tokio::time::timeout(SHUTDOWN_RPC_TIMEOUT, client.call("shutdown", json!({}))).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) if is_disconnect_error(&err) => {}
+        Ok(Err(IpcError::Rpc(rpc_err))) => {
+            return Err(format!("daemon RPC 'shutdown' failed: {rpc_err}"));
+        }
+        Ok(Err(err)) => {
+            return Err(format!("daemon RPC 'shutdown' failed: {err}"));
+        }
+        Err(_) => {
+            return Err(format!(
+                "daemon RPC 'shutdown' timed out after {}s",
+                SHUTDOWN_RPC_TIMEOUT.as_secs()
+            ));
+        }
+    }
+    drop(client);
+
+    let poll_deadline = tokio::time::Instant::now() + SHUTDOWN_POLL_TIMEOUT;
+    loop {
+        match IpcClient::connect_once(pipe_name).await {
+            Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
+                return Ok(());
+            }
+            Ok(probe) => drop(probe),
+            Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {}
+            Err(err) if is_disconnect_error(&err) => {}
+            Err(err) => {
+                return Err(format!(
+                    "error while waiting for appkilnd pipe {pipe_name} to close: {err}"
+                ));
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if now >= poll_deadline {
+            return Err(format!(
+                "timed out waiting for appkilnd pipe {pipe_name} to disappear after shutdown"
+            ));
+        }
+        tokio::time::sleep(SHUTDOWN_POLL_INTERVAL.min(poll_deadline - now)).await;
+    }
+}
+
+fn shutdown_daemon(cli: &CliArgs) -> Result<(), String> {
+    let pipe_name = match &cli.pipe {
+        Some(name) => name.clone(),
+        None => default_pipe_name()
+            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("failed to initialize async runtime: {e}"))?;
+
+    // Never spawn appkilnd.exe in shutdown mode.
+    rt.block_on(send_shutdown_and_wait(&pipe_name))
+}
+
 fn run(cli: &CliArgs) -> Result<(), String> {
     match &cli.mode {
         LaunchMode::PingOnly => call_daemon_rpc(cli, "ping", json!({}), PING_RPC_TIMEOUT),
@@ -478,6 +567,7 @@ fn run(cli: &CliArgs) -> Result<(), String> {
             )
         }
         LaunchMode::Studio => launch_or_focus_studio(),
+        LaunchMode::ShutdownDaemon => shutdown_daemon(cli),
     }
 }
 
@@ -523,6 +613,7 @@ fn main() {
                 LaunchMode::App(app_id) => format!("Failed to launch AppKiln app '{app_id}'.\n\n{err}"),
                 LaunchMode::Studio => format!("Failed to open AppKiln Studio.\n\n{err}"),
                 LaunchMode::PingOnly => err.clone(),
+                LaunchMode::ShutdownDaemon => format!("Failed to stop AppKiln daemon.\n\n{err}"),
             };
             show_error_dialog("AppKiln", &dialog_msg);
         }
@@ -555,6 +646,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(studio_cli.mode, LaunchMode::Studio);
+
+        let shutdown_cli = parse_args_from(
+            ["--shutdown-daemon", "--no-ui"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(shutdown_cli.mode, LaunchMode::ShutdownDaemon);
+        assert!(shutdown_cli.no_ui);
     }
 
     #[test]

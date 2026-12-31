@@ -1,0 +1,20 @@
+AppKiln (软陶)
+Copyright 2026 AppKiln Contributors
+
+This product includes software developed by the AppKiln project
+and licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Notices
+-------------------
+AppKiln bundles or relies on open-source Rust crates (Cargo.toml / Cargo.lock)
+and JavaScript/TypeScript packages (apps/web-ui/package.json / pnpm-lock.yaml),
+each distributed under its respective upstream open-source license.
+
+Windows builds rely on the Microsoft Edge WebView2 Evergreen Runtime, installed
+or bootstrapped via the Tauri v2 NSIS installer (`downloadBootstrapper` mode).
+
+Curated recipes listed in `recipes/curated/catalog.json` reference third-party
+upstream repositories that are NOT bundled in the AppKiln repository or
+installer. When a user chooses to import a recipe, its source code is fetched
+from upstream and remains governed by its own upstream license (such as MIT or
+Apache-2.0, as indicated in `recipes/curated/catalog.json`).
