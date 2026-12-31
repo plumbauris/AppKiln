@@ -87,18 +87,17 @@ impl RuntimeCatalog {
 
     /// Returns the default Windows x64 runtime catalog with verified upstream SHA-256 digests.
     ///
-    /// Verification sources (checked 2026-12-29):
+    /// Verification sources (checked 2026-12-29 / 2027-01-01):
     /// - uv 0.9.0:
     ///   - https://github.com/astral-sh/uv/releases/download/0.9.0/uv-x86_64-pc-windows-msvc.zip.sha256
     ///   - https://api.github.com/repos/astral-sh/uv/releases/tags/0.9.0 (asset digest)
     ///   - Also cross-checked by hashing the downloaded archive.
-    /// - node 22.14.0:
-    ///   - https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
-    ///   - https://npmmirror.com/mirrors/node/v22.14.0/SHASUMS256.txt
-    /// - pnpm 10.0.0:
-    ///   - No upstream `.sha256` asset or GitHub API digest is published for v10.0.0 (404/empty).
-    ///   - Digest computed from two independent HTTPS downloads of:
-    ///     https://github.com/pnpm/pnpm/releases/download/v10.0.0/pnpm-win-x64.exe (54,423,430 bytes).
+    /// - node 26.15.1 (Lithium LTS):
+    ///   - https://nodejs.org/dist/v26.15.1/SHASUMS256.txt
+    ///   - https://npmmirror.com/mirrors/node/v26.15.1/node-v26.15.1-win-x64.zip (200 OK)
+    /// - pnpm 12.31.0:
+    ///   - https://api.github.com/repos/pnpm/pnpm/releases/tags/v12.31.0 (asset digest)
+    ///   - Cross-checked by local SHA-256 hash of downloaded `pnpm-win32-x64.zip` (27,381,207 bytes).
     /// - MinGit 2.48.1:
     ///   - https://api.github.com/repos/git-for-windows/git/releases/tags/v2.48.1.windows.1 (release body SHA-256 table)
     ///   - Also cross-checked by hashing the downloaded archive.
@@ -118,26 +117,26 @@ impl RuntimeCatalog {
                 },
                 RuntimeAsset {
                     kind: RuntimeKind::Node,
-                    version: "22.14.0".into(),
+                    version: "26.15.1".into(),
                     urls_global: vec![
-                        "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip".into(),
+                        "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip".into(),
                     ],
                     urls_china: vec![
-                        "https://npmmirror.com/mirrors/node/v22.14.0/node-v22.14.0-win-x64.zip".into(),
+                        "https://npmmirror.com/mirrors/node/v26.15.1/node-v26.15.1-win-x64.zip".into(),
                     ],
-                    sha256: "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217".into(),
+                    sha256: "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e".into(),
                     archive_type: ArchiveType::Zip,
                     binary_rel_path: "node.exe".into(),
                 },
                 RuntimeAsset {
                     kind: RuntimeKind::Pnpm,
-                    version: "10.0.0".into(),
+                    version: "12.31.0".into(),
                     urls_global: vec![
-                        "https://github.com/pnpm/pnpm/releases/download/v10.0.0/pnpm-win-x64.exe".into(),
+                        "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-win32-x64.zip".into(),
                     ],
                     urls_china: vec![],
-                    sha256: "a8235a8b4f1efdddd43e09c6d7de72075e7416ddf76428311dafff17b025622f".into(),
-                    archive_type: ArchiveType::RawBinary,
+                    sha256: "2ea653d3624705a915eb0e3b142909c54fd0fd49ab0398e3e5fff78f464bff31".into(),
+                    archive_type: ArchiveType::Zip,
                     binary_rel_path: "pnpm.exe".into(),
                 },
                 RuntimeAsset {
