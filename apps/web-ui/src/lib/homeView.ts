@@ -1,5 +1,6 @@
 import {
   AI_PROVIDER_SECRET_KEYS,
+  isTerminalOnboardingPhase,
   validateImportSource,
 } from "./kilnApi";
 import type {
@@ -7,6 +8,8 @@ import type {
   CuratedRecipeInfo,
   ImportValidationError,
   OnboardingJobSnapshot,
+  OnboardingPhase,
+  PillAppEntry,
   PillPendingApproval,
   RecipeCategory,
   Settings,
@@ -289,6 +292,106 @@ export function buildPendingBannerItems(
   }
 
   return items;
+}
+
+export interface LastOnboardingJobInfo {
+  jobId: string;
+  phase?: OnboardingPhase["phase"];
+}
+
+export interface OnboardingJobTrackingState {
+  activeJobsByApp: Record<string, string>;
+  lastJobsByApp: Record<string, LastOnboardingJobInfo>;
+}
+
+/**
+ * Reconciles active onboarding jobs per app against either an authoritative
+ * `getPillSummary().active_jobs` list (`summaryJobs !== null`) or a
+ * non-authoritative `importingIds` fallback (`summaryJobs === null`).
+ */
+export function reconcileActiveJobs(
+  prev: Readonly<Record<string, string>>,
+  summaryJobs: readonly OnboardingJobSnapshot[] | null,
+  importingIds?: ReadonlySet<string>,
+): Record<string, string> {
+  const next: Record<string, string> = {};
+
+  if (summaryJobs !== null) {
+    for (const job of summaryJobs) {
+      if (isTerminalOnboardingPhase(job.phase.phase)) {
+        continue;
+      }
+      next[job.app_id] = job.job_id;
+    }
+  } else {
+    for (const [appId, jobId] of Object.entries(prev)) {
+      if (!importingIds || importingIds.has(appId)) {
+        next[appId] = jobId;
+      }
+    }
+  }
+
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  if (
+    nextKeys.length === prevKeys.length &&
+    nextKeys.every((key) => prev[key] === next[key])
+  ) {
+    return prev as Record<string, string>;
+  }
+
+  return next;
+}
+
+/**
+ * Reconciles both `activeJobsByApp` and `lastJobsByApp` against an
+ * authoritative `getPillSummary()` snapshot, preserving dropped `jobId`s for
+ * apps that remain in `"importing"` state so cards switch to incomplete/retry
+ * while still allowing log inspection.
+ */
+export function reconcileJobTrackingWithSummary(
+  prev: OnboardingJobTrackingState,
+  summaryJobs: readonly OnboardingJobSnapshot[],
+  summaryApps?: readonly Pick<PillAppEntry, "id" | "state">[],
+): OnboardingJobTrackingState {
+  const nextActive = reconcileActiveJobs(prev.activeJobsByApp, summaryJobs);
+  const appStateById = summaryApps
+    ? new Map(summaryApps.map((app) => [app.id, app.state]))
+    : null;
+
+  let lastChanged = false;
+  const nextLast: Record<string, LastOnboardingJobInfo> = {};
+
+  for (const [appId, info] of Object.entries(prev.lastJobsByApp)) {
+    const appState = appStateById?.get(appId);
+    if (!appStateById || appState === "importing") {
+      nextLast[appId] = info;
+    } else {
+      lastChanged = true;
+    }
+  }
+
+  for (const [appId, prevJobId] of Object.entries(prev.activeJobsByApp)) {
+    if (appId in nextActive) {
+      continue;
+    }
+    const appState = appStateById?.get(appId);
+    if (!appStateById || appState === "importing") {
+      if (nextLast[appId]?.jobId !== prevJobId) {
+        nextLast[appId] = { jobId: prevJobId };
+        lastChanged = true;
+      }
+    }
+  }
+
+  if (nextActive === prev.activeJobsByApp && !lastChanged) {
+    return prev;
+  }
+
+  return {
+    activeJobsByApp: nextActive,
+    lastJobsByApp: lastChanged ? nextLast : prev.lastJobsByApp,
+  };
 }
 
 /**

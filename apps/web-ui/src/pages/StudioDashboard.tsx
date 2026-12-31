@@ -27,10 +27,13 @@ import {
   classifyHomeOmniAction,
   computeAppFilterCounts,
   filterAppsByTabAndQuery,
+  reconcileActiveJobs,
+  reconcileJobTrackingWithSummary,
 } from "../lib/homeView";
 import type {
   AppFilterTab,
   HomeOmniAction,
+  OnboardingJobTrackingState,
   SettingsSection,
 } from "../lib/homeView";
 import {
@@ -61,7 +64,6 @@ import type {
   ImportSourceType,
   InstallAppResult,
   OnboardingJobSnapshot,
-  OnboardingPhase,
   PillPendingApproval,
   PillStateSnapshot,
   PillSummary,
@@ -135,38 +137,6 @@ function buildIconsByApp(summary: PillSummary): Record<string, string | null> {
   return icons;
 }
 
-function mergeActiveJobs(
-  prev: Record<string, string>,
-  summaryJobs: readonly OnboardingJobSnapshot[],
-  importingIds?: ReadonlySet<string>,
-): Record<string, string> {
-  const next: Record<string, string> = {};
-  let changed = false;
-
-  for (const [appId, jobId] of Object.entries(prev)) {
-    if (!importingIds || importingIds.has(appId)) {
-      next[appId] = jobId;
-    } else {
-      changed = true;
-    }
-  }
-
-  for (const job of summaryJobs) {
-    if (isTerminalOnboardingPhase(job.phase.phase)) {
-      continue;
-    }
-    if (next[job.app_id] !== job.job_id) {
-      next[job.app_id] = job.job_id;
-      changed = true;
-    }
-  }
-
-  if (!changed && Object.keys(next).length === Object.keys(prev).length) {
-    return prev;
-  }
-  return next;
-}
-
 export function StudioDashboard({
   status,
   settings,
@@ -190,10 +160,11 @@ export function StudioDashboard({
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
   const [iconsByApp, setIconsByApp] = useState<Record<string, string | null>>({});
-  const [activeJobsByApp, setActiveJobsByApp] = useState<Record<string, string>>({});
-  const [lastJobsByApp, setLastJobsByApp] = useState<
-    Record<string, { jobId: string; phase: OnboardingPhase["phase"] }>
-  >({});
+  const [jobTracking, setJobTracking] = useState<OnboardingJobTrackingState>({
+    activeJobsByApp: {},
+    lastJobsByApp: {},
+  });
+  const { activeJobsByApp, lastJobsByApp } = jobTracking;
   const [pillActiveJobs, setPillActiveJobs] = useState<OnboardingJobSnapshot[]>([]);
   const [pillPendingApprovals, setPillPendingApprovals] = useState<
     PillPendingApproval[]
@@ -243,6 +214,7 @@ export function StudioDashboard({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const appsSeqRef = useRef(0);
   const storageSeqRef = useRef(0);
   const recipesSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
@@ -301,28 +273,26 @@ export function StudioDashboard({
     return map;
   }, [storageUsage]);
 
-  const applyPillSummary = useCallback(
-    (summary: PillSummary, importingIds?: ReadonlySet<string>) => {
-      setIconsByApp(buildIconsByApp(summary));
-      setPillActiveJobs(summary.active_jobs);
-      setPillPendingApprovals(summary.pending_approvals);
-      setActiveJobsByApp((prev) =>
-        mergeActiveJobs(prev, summary.active_jobs, importingIds),
-      );
-    },
-    [],
-  );
+  const applyPillSummary = useCallback((summary: PillSummary) => {
+    setIconsByApp(buildIconsByApp(summary));
+    setPillActiveJobs(summary.active_jobs);
+    setPillPendingApprovals(summary.pending_approvals);
+    setJobTracking((prev) =>
+      reconcileJobTrackingWithSummary(prev, summary.active_jobs, summary.apps),
+    );
+  }, []);
 
   const refreshApps = useCallback(async () => {
+    const seq = ++appsSeqRef.current;
     try {
       const list = await listApps();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || appsSeqRef.current !== seq) return;
       setApps(list);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || appsSeqRef.current !== seq) return;
       setActionError(extractErrorMessage(err));
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && appsSeqRef.current === seq) {
         setAppsLoading(false);
       }
     }
@@ -502,6 +472,7 @@ export function StudioDashboard({
     const timer = window.setInterval(() => {
       if (pollInFlightRef.current) return;
       pollInFlightRef.current = true;
+      const appsSeq = ++appsSeqRef.current;
       const summarySeq = ++summarySeqRef.current;
 
       void Promise.allSettled([
@@ -516,7 +487,10 @@ export function StudioDashboard({
           }
 
           let importingIds: Set<string> | undefined;
-          if (appsRes.status === "fulfilled") {
+          if (
+            appsRes.status === "fulfilled" &&
+            appsSeqRef.current === appsSeq
+          ) {
             const list = appsRes.value;
             setApps(list);
             importingIds = new Set(
@@ -530,11 +504,26 @@ export function StudioDashboard({
             summaryRes.status === "fulfilled" &&
             summarySeqRef.current === summarySeq
           ) {
-            applyPillSummary(summaryRes.value, importingIds);
-          } else if (importingIds) {
-            setActiveJobsByApp((prev) =>
-              mergeActiveJobs(prev, [], importingIds),
-            );
+            applyPillSummary(summaryRes.value);
+          } else if (
+            summarySeqRef.current === summarySeq &&
+            appsSeqRef.current === appsSeq &&
+            importingIds
+          ) {
+            setJobTracking((prev) => {
+              const nextActive = reconcileActiveJobs(
+                prev.activeJobsByApp,
+                null,
+                importingIds,
+              );
+              if (nextActive === prev.activeJobsByApp) {
+                return prev;
+              }
+              return {
+                activeJobsByApp: nextActive,
+                lastJobsByApp: prev.lastJobsByApp,
+              };
+            });
           }
         })
         .finally(() => {
@@ -600,12 +589,16 @@ export function StudioDashboard({
 
   const handleImported = useCallback(
     (jobId: string, appId: string) => {
-      setActiveJobsByApp((prev) => ({ ...prev, [appId]: jobId }));
-      setLastJobsByApp((prev) => {
-        if (!(appId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[appId];
-        return copy;
+      setJobTracking((prev) => {
+        let nextLast = prev.lastJobsByApp;
+        if (appId in prev.lastJobsByApp) {
+          nextLast = { ...prev.lastJobsByApp };
+          delete nextLast[appId];
+        }
+        return {
+          activeJobsByApp: { ...prev.activeJobsByApp, [appId]: jobId },
+          lastJobsByApp: nextLast,
+        };
       });
       setDrawerJobId(jobId);
       setDrawerAppId(appId);
@@ -717,16 +710,31 @@ export function StudioDashboard({
 
   const handleOnboardingUpdated = useCallback((snapshot: OnboardingJobSnapshot) => {
     if (isTerminalOnboardingPhase(snapshot.phase.phase)) {
-      setActiveJobsByApp((prev) => {
-        if (!(snapshot.app_id in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[snapshot.app_id];
-        return copy;
+      setJobTracking((prev) => {
+        let nextActive = prev.activeJobsByApp;
+        if (snapshot.app_id in prev.activeJobsByApp) {
+          nextActive = { ...prev.activeJobsByApp };
+          delete nextActive[snapshot.app_id];
+        }
+        const existingLast = prev.lastJobsByApp[snapshot.app_id];
+        if (
+          nextActive === prev.activeJobsByApp &&
+          existingLast?.jobId === snapshot.job_id &&
+          existingLast?.phase === snapshot.phase.phase
+        ) {
+          return prev;
+        }
+        return {
+          activeJobsByApp: nextActive,
+          lastJobsByApp: {
+            ...prev.lastJobsByApp,
+            [snapshot.app_id]: {
+              jobId: snapshot.job_id,
+              phase: snapshot.phase.phase,
+            },
+          },
+        };
       });
-      setLastJobsByApp((prev) => ({
-        ...prev,
-        [snapshot.app_id]: { jobId: snapshot.job_id, phase: snapshot.phase.phase },
-      }));
       setPillActiveJobs((prev) =>
         prev.filter((job) => job.job_id !== snapshot.job_id),
       );
@@ -928,17 +936,22 @@ export function StudioDashboard({
         delete copy[removedId];
         return copy;
       });
-      setActiveJobsByApp((prev) => {
-        if (!(removedId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[removedId];
-        return copy;
-      });
-      setLastJobsByApp((prev) => {
-        if (!(removedId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[removedId];
-        return copy;
+      setJobTracking((prev) => {
+        const hasActive = removedId in prev.activeJobsByApp;
+        const hasLast = removedId in prev.lastJobsByApp;
+        if (!hasActive && !hasLast) return prev;
+        const nextActive = hasActive
+          ? { ...prev.activeJobsByApp }
+          : prev.activeJobsByApp;
+        if (hasActive) delete nextActive[removedId];
+        const nextLast = hasLast
+          ? { ...prev.lastJobsByApp }
+          : prev.lastJobsByApp;
+        if (hasLast) delete nextLast[removedId];
+        return {
+          activeJobsByApp: nextActive,
+          lastJobsByApp: nextLast,
+        };
       });
       setPillActiveJobs((prev) =>
         prev.filter((job) => job.app_id !== removedId),

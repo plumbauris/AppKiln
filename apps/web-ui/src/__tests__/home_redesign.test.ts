@@ -7,10 +7,13 @@ import {
   filterRecipesByCategoryAndQuery,
   hasConfiguredAiKey,
   matchRecipeToLibrary,
+  reconcileActiveJobs,
+  reconcileJobTrackingWithSummary,
 } from "../lib/homeView";
 import type {
   AppFilterTab,
   HomeOmniAction,
+  OnboardingJobTrackingState,
   PendingBannerItem,
   RecipeLibraryMatch,
   SettingsSection,
@@ -514,5 +517,107 @@ describe("hasConfiguredAiKey (Review Focus #5)", () => {
     expect(hasConfiguredAiKey(anthropicSettings, ["ANTHROPIC_API_KEY"])).toBe(true);
     expect(hasConfiguredAiKey(geminiSettings, ["OPENAI_API_KEY"])).toBe(false);
     expect(hasConfiguredAiKey(geminiSettings, ["GEMINI_API_KEY"])).toBe(true);
+  });
+});
+
+describe("reconcileActiveJobs & reconcileJobTrackingWithSummary", () => {
+  it("authoritative summary drops a finished/failed background job even when app.state is still importing", () => {
+    const prev = { "app-importing": "job-finished-bg" };
+    const importingIds = new Set(["app-importing"]);
+
+    expect(reconcileActiveJobs(prev, [], importingIds)).toEqual({});
+    expect(
+      reconcileActiveJobs(
+        prev,
+        [
+          {
+            job_id: "job-finished-bg",
+            app_id: "app-importing",
+            phase: { phase: "failed" },
+            logs: [],
+          },
+        ],
+        importingIds,
+      ),
+    ).toEqual({});
+  });
+
+  it("authoritative summary keeps existing and adds new active non-terminal jobs without unnecessary churn", () => {
+    const prev = { "app-1": "job-1" };
+    const activeJob: OnboardingJobSnapshot = {
+      job_id: "job-1",
+      app_id: "app-1",
+      phase: { phase: "installing_deps" },
+      logs: [],
+    };
+    const newJob: OnboardingJobSnapshot = {
+      job_id: "job-2",
+      app_id: "app-2",
+      phase: { phase: "scanning" },
+      logs: [],
+    };
+
+    expect(reconcileActiveJobs(prev, [activeJob])).toBe(prev);
+    expect(reconcileActiveJobs(prev, [activeJob, newJob])).toEqual({
+      "app-1": "job-1",
+      "app-2": "job-2",
+    });
+  });
+
+  it("non-authoritative fallback (summary === null) preserves importingIds and drops completed/non-importing apps", () => {
+    const prev = {
+      "app-importing": "job-1",
+      "app-ready": "job-2",
+      "app-deleted": "job-3",
+    };
+    const importingIds = new Set(["app-importing"]);
+
+    expect(reconcileActiveJobs(prev, null, importingIds)).toEqual({
+      "app-importing": "job-1",
+    });
+
+    const singlePrev = { "app-importing": "job-1" };
+    expect(reconcileActiveJobs(singlePrev, null, importingIds)).toBe(singlePrev);
+  });
+
+  it("reconcileJobTrackingWithSummary preserves dropped jobId in lastJobsByApp while importing and clears it once ready", () => {
+    const initial: OnboardingJobTrackingState = {
+      activeJobsByApp: { "app-fail": "job-fail", "app-ok": "job-ok" },
+      lastJobsByApp: {},
+    };
+
+    const afterBgFinish = reconcileJobTrackingWithSummary(initial, [], [
+      { id: "app-fail", state: "importing" },
+      { id: "app-ok", state: "draft" },
+    ]);
+
+    expect(afterBgFinish).toEqual({
+      activeJobsByApp: {},
+      lastJobsByApp: {
+        "app-fail": { jobId: "job-fail" },
+      },
+    });
+
+    const withExplicitPhase: OnboardingJobTrackingState = {
+      activeJobsByApp: {},
+      lastJobsByApp: {
+        "app-fail": { jobId: "job-fail", phase: "unsupported" },
+      },
+    };
+    expect(
+      reconcileJobTrackingWithSummary(withExplicitPhase, [], [
+        { id: "app-fail", state: "importing" },
+      ]),
+    ).toBe(withExplicitPhase);
+
+    const afterRetryReady = reconcileJobTrackingWithSummary(
+      withExplicitPhase,
+      [],
+      [{ id: "app-fail", state: "installed" }],
+    );
+    expect(afterRetryReady).toEqual({
+      activeJobsByApp: {},
+      lastJobsByApp: {},
+    });
   });
 });
