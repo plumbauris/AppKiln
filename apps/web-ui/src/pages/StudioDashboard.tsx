@@ -48,6 +48,7 @@ import {
   launchM0DemoWindow,
   listApps,
   openCompanionWindow,
+  pickFolder,
   refreshWallpaperTheme,
   retryOnboarding,
   saveSettings,
@@ -163,8 +164,13 @@ export function StudioDashboard({
   const [launchDemoResult, setLaunchDemoResult] = useState<LaunchDemoResult | null>(null);
   const [installingRuntime, setInstallingRuntime] = useState<RuntimeKind | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir ?? "");
   const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDownloadDirDraft(settings.downloadDir ?? "");
+  }, [settings.downloadDir]);
 
   const runningAppSet = new Set(status.running_apps);
 
@@ -660,6 +666,34 @@ export function StudioDashboard({
       setActionError(extractErrorMessage(err));
     } finally {
       setSavingPrefs(false);
+    }
+  }
+
+  async function handleSaveDownloadDir(rawDir: string | null) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const trimmed = rawDir?.trim() ?? "";
+      const next = await saveSettings({ downloadDir: trimmed ? trimmed : null });
+      onSettingsChange(next);
+      setDownloadDirDraft(next.downloadDir ?? "");
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handlePickDownloadDir() {
+    setActionError(null);
+    try {
+      const picked = await pickFolder(downloadDirDraft.trim() || settings.downloadDir);
+      if (picked) {
+        setDownloadDirDraft(picked);
+        await handleSaveDownloadDir(picked);
+      }
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
     }
   }
 
@@ -1787,6 +1821,80 @@ export function StudioDashboard({
                   );
                 })}
               </fieldset>
+            </div>
+          </section>
+
+          {/* App Downloads Directory Settings */}
+          <section
+            className="space-y-2.5 border-t pt-4"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold">{t("dashboard.downloads.title")}</h3>
+                <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  {t("dashboard.downloads.description")}
+                </p>
+              </div>
+              {settings.downloadDir && (
+                <button
+                  type="button"
+                  disabled={savingPrefs}
+                  onClick={() => void handleSaveDownloadDir(null)}
+                  className="rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface-muted)",
+                    color: "var(--kiln-ink-muted)",
+                  }}
+                >
+                  {t("dashboard.downloads.resetDefault")}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={downloadDirDraft}
+                disabled={savingPrefs}
+                spellCheck={false}
+                placeholder={t("dashboard.downloads.placeholder")}
+                aria-label={t("dashboard.downloads.title")}
+                onChange={(e) => setDownloadDirDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveDownloadDir(downloadDirDraft);
+                  }
+                }}
+                className="kiln-input font-mono-tech min-w-[240px] flex-1 rounded-xl px-3 py-2 text-xs"
+              />
+              <button
+                type="button"
+                disabled={savingPrefs}
+                onClick={() => void handlePickDownloadDir()}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  backgroundColor: "var(--kiln-surface)",
+                }}
+              >
+                <FolderIcon className="h-3.5 w-3.5" />
+                <span>{t("dashboard.downloads.browse")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingPrefs || downloadDirDraft.trim() === (settings.downloadDir ?? "")}
+                onClick={() => void handleSaveDownloadDir(downloadDirDraft)}
+                className="min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--kiln-accent)",
+                  color: "var(--kiln-accent-ink)",
+                }}
+              >
+                {t("dashboard.downloads.save")}
+              </button>
             </div>
           </section>
 

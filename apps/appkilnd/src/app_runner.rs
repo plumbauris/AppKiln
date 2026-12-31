@@ -1971,6 +1971,7 @@ impl ManagedAppSupervisor {
             manifest.window.height,
             &self.daemon_pipe,
             border,
+            settings.download_dir.as_deref(),
             sandbox_dir,
         );
 
@@ -2590,6 +2591,7 @@ fn build_web_runner_args(
     height: u32,
     daemon_pipe: &str,
     border: BorderStyle,
+    download_dir: Option<&str>,
     sandbox_dir: &Path,
 ) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = vec![
@@ -2616,6 +2618,10 @@ fn build_web_runner_args(
         "--border-visible".into(),
         if border.visible { "true" } else { "false" }.into(),
     ];
+    if let Some(dir) = download_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--download-dir".into());
+        args.push(dir.into());
+    }
     let icon_path = sandbox_dir.join(".kiln").join("icon.ico");
     if is_safe_file_within(sandbox_dir, &icon_path) {
         args.push("--icon".into());
@@ -2883,11 +2889,16 @@ mod tests {
             700,
             r"\\.\pipe\appkilnd-test",
             BorderStyle::new(true, 2),
+            None,
             &sb,
         );
         assert!(
             !args_without_icon.iter().any(|a| a == "--icon"),
             "missing icon.ico must not emit --icon"
+        );
+        assert!(
+            !args_without_icon.iter().any(|a| a == "--download-dir"),
+            "None download_dir must not emit --download-dir"
         );
 
         let icon_path = kiln_dir.join("icon.ico");
@@ -2902,6 +2913,7 @@ mod tests {
             700,
             r"\\.\pipe\appkilnd-test",
             BorderStyle::new(true, 2),
+            Some(r"D:\Downloads\Kiln"),
             &sb,
         );
         let icon_idx = args_with_icon
@@ -2909,6 +2921,11 @@ mod tests {
             .position(|a| a == "--icon")
             .expect("safe icon.ico must emit --icon");
         assert_eq!(args_with_icon[icon_idx + 1], icon_path.as_os_str());
+        let dl_idx = args_with_icon
+            .iter()
+            .position(|a| a == "--download-dir")
+            .expect("configured download_dir must emit --download-dir");
+        assert_eq!(args_with_icon[dl_idx + 1], r"D:\Downloads\Kiln");
     }
 
     #[tokio::test]

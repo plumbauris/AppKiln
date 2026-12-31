@@ -161,6 +161,14 @@
       "width1px": "1px 细框",
       "width2px": "2px 清晰"
     },
+    "downloads": {
+      "title": "应用下载路径",
+      "description": "配置独立应用窗口内导出的文件保存目录（实时生效，留空则默认保存到 Windows「下载」文件夹），下载时会在窗口右下角展示进度与打开入口。",
+      "placeholder": "默认：Windows「下载」文件夹（例如 D:\\Downloads\\AppKiln）",
+      "browse": "选择文件夹",
+      "save": "保存路径",
+      "resetDefault": "恢复默认"
+    },
     "desktop": {
       "title": "可塑桌面与视觉外观",
       "description": "控制壁纸动态玻璃取色、灵动胶囊悬浮岛、开机静默启动与全局快捷键。",

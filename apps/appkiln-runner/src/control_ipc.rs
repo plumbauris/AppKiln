@@ -6,6 +6,7 @@ use kiln_window::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -40,6 +41,10 @@ pub enum RunnerCommand {
         style: BorderStyle,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    SetDownloadDir {
+        download_dir: Option<PathBuf>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     GetWindowBounds {
         reply: oneshot::Sender<Result<WindowBoundsSnapshot, String>>,
     },
@@ -68,6 +73,7 @@ pub struct CapturePreviewReply {
 #[derive(Debug, PartialEq)]
 pub enum BridgeMessageDecision {
     Event(RunnerEventPayload),
+    RevealDownload(String),
     Ignore,
     PassThroughSmoke,
 }
@@ -81,6 +87,11 @@ struct SetPickModeParams {
 struct SetBorderStyleParams {
     visible: bool,
     width_px: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetDownloadDirParams {
+    download_dir: Option<String>,
 }
 
 pub fn control_pipe_name(app_id: &str, pid: u32) -> String {
@@ -461,6 +472,22 @@ impl RpcHandler for RunnerControlHandler {
                 .await?;
                 Ok(json!({ "ok": true }))
             }
+            "set_download_dir" => {
+                let parsed: SetDownloadDirParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let download_dir = parsed
+                    .download_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                self.dispatch(COMMAND_TIMEOUT, |reply| RunnerCommand::SetDownloadDir {
+                    download_dir,
+                    reply,
+                })
+                .await?;
+                Ok(json!({ "ok": true }))
+            }
             "get_window_bounds" => {
                 let snapshot = self
                     .dispatch(COMMAND_TIMEOUT, |reply| RunnerCommand::GetWindowBounds {
@@ -574,6 +601,18 @@ pub fn classify_bridge_message(
                 .as_deref()
                 .map(sanitize_url_for_report);
             BridgeMessageDecision::Event(RunnerEventPayload::ElementPicked { element })
+        }
+        "reveal_download" => {
+            let Some(id) = obj.get("download_id").and_then(Value::as_str) else {
+                return BridgeMessageDecision::Ignore;
+            };
+            if id.is_empty()
+                || id.len() > 64
+                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return BridgeMessageDecision::Ignore;
+            }
+            BridgeMessageDecision::RevealDownload(id.to_string())
         }
         _ => BridgeMessageDecision::Ignore,
     }

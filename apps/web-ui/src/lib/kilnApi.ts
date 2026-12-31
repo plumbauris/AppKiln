@@ -160,6 +160,7 @@ export interface Settings {
   trayKeepAlive: boolean;
   borderWidthPx: number;
   borderVisible: boolean;
+  downloadDir: string | null;
   themeMode: ThemeMode;
   pillEnabled: boolean;
   pillAutoHide: boolean;
@@ -760,6 +761,14 @@ export async function ensureRuntime(
 
 export async function listSecretKeys(): Promise<string[]> {
   return invoke<string[]>("list_secret_keys");
+}
+
+export async function pickFolder(
+  initialDir?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_folder", {
+    initialDir: initialDir ?? null,
+  });
 }
 
 // --- M2 Types, Pure Helpers & Tauri RPC Bridges ---

@@ -91,6 +91,7 @@ pub struct Settings {
     pub tray_keep_alive: bool,
     pub border_width_px: u32,
     pub border_visible: bool,
+    pub download_dir: Option<String>,
     pub theme_mode: ThemeMode,
     pub pill_enabled: bool,
     pub pill_auto_hide: bool,
@@ -111,6 +112,7 @@ impl Default for Settings {
             tray_keep_alive: false,
             border_width_px: 2,
             border_visible: true,
+            download_dir: None,
             theme_mode: ThemeMode::WallpaperDynamic,
             pill_enabled: true,
             pill_auto_hide: false,
@@ -136,6 +138,54 @@ impl Settings {
         write_atomic(path, &bytes)?;
         Ok(())
     }
+}
+
+/// Validates and normalizes an optional custom download directory path.
+///
+/// Empty or whitespace-only values resolve to `Ok(None)` (meaning the system
+/// default Windows Downloads folder should be used). Non-empty values must be
+/// absolute Windows drive paths (Unicode/Chinese characters are allowed) with
+/// no control characters, `..` traversal segments, or illegal Windows filename
+/// characters.
+pub fn normalize_download_dir(raw: Option<&str>) -> Result<Option<String>, KilnCoreError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.chars().count() > 240 {
+        return Err(KilnCoreError::InvalidSetting(
+            "download_dir must be at most 240 characters".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(KilnCoreError::InvalidSetting(
+            "download_dir must not contain control characters".into(),
+        ));
+    }
+    let bytes = trimmed.as_bytes();
+    let has_drive_prefix = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if !has_drive_prefix {
+        return Err(KilnCoreError::InvalidSetting(
+            "download_dir must be an absolute Windows drive path (e.g. D:\\Downloads)".into(),
+        ));
+    }
+    let rest = &trimmed[3..];
+    for seg in rest.split(['\\', '/']) {
+        if seg == ".." {
+            return Err(KilnCoreError::InvalidSetting(
+                "download_dir must not contain '..' path segments".into(),
+            ));
+        }
+        if seg.contains(['<', '>', ':', '"', '|', '?', '*']) {
+            return Err(KilnCoreError::InvalidSetting(format!(
+                "download_dir contains invalid Windows path character in '{seg}'"
+            )));
+        }
+    }
+    let normalized = trimmed.replace('/', "\\");
+    Ok(Some(normalized))
 }
 
 #[cfg(test)]
@@ -216,5 +266,19 @@ mod tests {
 
         let reloaded = Settings::load_or_default(&path).unwrap();
         assert_eq!(reloaded, settings);
+    }
+
+    #[test]
+    fn normalize_download_dir_accepts_unicode_paths_and_rejects_unsafe_values() {
+        assert_eq!(normalize_download_dir(None).unwrap(), None);
+        assert_eq!(normalize_download_dir(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_download_dir(Some("D:/我的下载/AppKiln")).unwrap(),
+            Some(r"D:\我的下载\AppKiln".into())
+        );
+        assert!(normalize_download_dir(Some("Downloads")).is_err());
+        assert!(normalize_download_dir(Some(r"D:\foo\..\bar")).is_err());
+        assert!(normalize_download_dir(Some(r"D:\bad?dir")).is_err());
+        assert!(normalize_download_dir(Some("D:\\bad\ndir")).is_err());
     }
 }

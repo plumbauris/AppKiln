@@ -9,13 +9,18 @@ use kiln_window::{
     get_monitor_work_area, get_window_dpi, set_process_aumid, CaptureSource, RunnerEventPayload,
     WebRunnerConfig, WindowBoundsSnapshot, WindowError, WindowMode, MAX_CAPTURE_PNG_BYTES,
 };
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::BufReader;
-use std::path::Path;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -23,14 +28,22 @@ use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Window, WindowBuilder};
 use tokio::sync::oneshot;
 use uuid::Uuid;
-use webview2_com::CapturePreviewCompletedHandler;
-use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+};
+use webview2_com::{
+    take_pwstr, BytesReceivedChangedEventHandler, CapturePreviewCompletedHandler,
+    DownloadStartingEventHandler, StateChangedEventHandler,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, IsIconic, IsWindowVisible, SetForegroundWindow, WM_DESTROY, WM_USER,
 };
+use windows_wv2::core::{Interface, PCWSTR as Wv2PCWSTR, PWSTR as Wv2PWSTR};
 use windows_wv2::Win32::Foundation::S_FALSE;
 use windows_wv2::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows_wv2::Win32::UI::Shell::SHCreateMemStream;
@@ -45,6 +58,44 @@ const WEBVIEW_CLOSE_SUBCLASS_ID: usize = (WM_USER + 0x201) as usize;
 const BRIDGE_SCRIPT_TEMPLATE: &str = include_str!("bridge_script.js");
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_TRACKED_DOWNLOADS: usize = 64;
+const DOWNLOAD_PROGRESS_THROTTLE: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Debug, Serialize)]
+struct DownloadToastPayload {
+    id: String,
+    file_name: String,
+    folder_label: String,
+    state: &'static str,
+    bytes_received: u64,
+    total_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct DownloadStore {
+    order: VecDeque<String>,
+    paths: HashMap<String, PathBuf>,
+}
+
+impl DownloadStore {
+    fn insert(&mut self, id: String, path: PathBuf) {
+        if self.paths.contains_key(&id) {
+            self.paths.insert(id, path);
+            return;
+        }
+        while self.order.len() >= MAX_TRACKED_DOWNLOADS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.paths.remove(&oldest);
+            }
+        }
+        self.order.push_back(id.clone());
+        self.paths.insert(id, path);
+    }
+
+    fn get(&self, id: &str) -> Option<PathBuf> {
+        self.paths.get(id).cloned()
+    }
+}
 
 #[derive(Debug)]
 enum RunnerEvent {
@@ -52,6 +103,8 @@ enum RunnerEvent {
     SmokeDone(Result<(), String>),
     Command(RunnerCommand),
     BoundsDebounceTick(u64),
+    DownloadUpdate(DownloadToastPayload),
+    RevealDownload(String),
     CloseRequested,
 }
 
@@ -397,6 +450,275 @@ fn run_debounce_loop(rx: mpsc::Receiver<u64>, delay: Duration, mut on_fire: impl
     }
 }
 
+fn sanitize_download_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "download".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn unique_download_path(dir: &Path, file_name: &str) -> PathBuf {
+    let safe_name = sanitize_download_filename(file_name);
+    let candidate = dir.join(&safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path_obj = Path::new(&safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let ext = path_obj.extension().and_then(|s| s.to_str());
+
+    for idx in 1..=999 {
+        let numbered = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({idx}).{e}"),
+            _ => format!("{stem} ({idx})"),
+        };
+        let next = dir.join(numbered);
+        if !next.exists() {
+            return next;
+        }
+    }
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let fallback = match ext {
+        Some(e) if !e.is_empty() => format!("{stem}-{} .{e}", &suffix[..8]).replace(" .", "."),
+        _ => format!("{stem}-{}", &suffix[..8]),
+    };
+    dir.join(fallback)
+}
+
+fn resolve_download_target(
+    suggested_path: &str,
+    custom_dir: Option<&Path>,
+) -> (PathBuf, String, String, bool) {
+    let suggested = Path::new(suggested_path);
+    let raw_name = suggested
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let safe_name = sanitize_download_filename(raw_name);
+
+    let mut target_dir = suggested
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|p| PathBuf::from(p).join("Downloads"))
+                .unwrap_or_else(|| PathBuf::from("."))
+        });
+
+    let mut redirected = false;
+    if let Some(custom) = custom_dir {
+        if !custom.as_os_str().is_empty()
+            && fs::create_dir_all(custom).is_ok()
+            && custom.is_dir()
+        {
+            target_dir = custom.to_path_buf();
+            redirected = true;
+        }
+    }
+
+    let final_path = if redirected {
+        unique_download_path(&target_dir, &safe_name)
+    } else if suggested.is_absolute() && !suggested.as_os_str().is_empty() {
+        suggested.to_path_buf()
+    } else {
+        unique_download_path(&target_dir, &safe_name)
+    };
+
+    let final_name = final_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&safe_name)
+        .to_string();
+    let folder_label = final_path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let path_changed = final_path != suggested;
+    (final_path, final_name, folder_label, path_changed)
+}
+
+fn reveal_path_in_explorer(path: &Path) {
+    let target = path.to_path_buf();
+    let _ = thread::Builder::new()
+        .name("kiln-reveal-download".into())
+        .spawn(move || {
+            let path_str = target.to_string_lossy();
+            if path_str.contains('"') || path_str.chars().any(|c| c.is_control()) {
+                return;
+            }
+            if target.exists() {
+                let mut cmd = Command::new("explorer.exe");
+                cmd.raw_arg(format!("/select,\"{path_str}\""));
+                let _ = cmd.spawn();
+            } else if let Some(parent) = target.parent().filter(|p| p.is_dir()) {
+                let _ = Command::new("explorer.exe").arg(parent).spawn();
+            }
+        });
+}
+
+fn install_download_handler(
+    webview: &WebView,
+    download_dir: Arc<Mutex<Option<PathBuf>>>,
+    download_store: Arc<Mutex<DownloadStore>>,
+    proxy: EventLoopProxy<RunnerEvent>,
+) {
+    let Ok(wv4) = webview.webview().cast::<ICoreWebView2_4>() else {
+        eprintln!("appkiln-runner: ICoreWebView2_4 unavailable; using default WebView2 downloads");
+        return;
+    };
+
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_wv, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+
+        let mut raw_result_path = Wv2PWSTR::null();
+        let suggested = if unsafe { args.ResultFilePath(&mut raw_result_path) }.is_ok() {
+            take_pwstr(raw_result_path)
+        } else {
+            String::new()
+        };
+
+        let custom_dir = download_dir
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let (final_path, file_name, folder_label, path_changed) =
+            resolve_download_target(&suggested, custom_dir.as_deref());
+
+        if path_changed {
+            let wide: Vec<u16> = final_path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Err(err) =
+                unsafe { args.SetResultFilePath(Wv2PCWSTR::from_raw(wide.as_ptr())) }
+            {
+                eprintln!("appkiln-runner: SetResultFilePath failed: {err}");
+            }
+        }
+        let _ = unsafe { args.SetHandled(true) };
+
+        let Ok(op) = (unsafe { args.DownloadOperation() }) else {
+            return Ok(());
+        };
+
+        let download_id = Uuid::new_v4().simple().to_string();
+        if let Ok(mut store) = download_store.lock() {
+            store.insert(download_id.clone(), final_path);
+        }
+
+        let mut initial_total = 0i64;
+        let _ = unsafe { op.TotalBytesToReceive(&mut initial_total) };
+        let initial_total_opt = (initial_total > 0).then_some(initial_total as u64);
+
+        let _ = proxy.send_event(RunnerEvent::DownloadUpdate(DownloadToastPayload {
+            id: download_id.clone(),
+            file_name: file_name.clone(),
+            folder_label: folder_label.clone(),
+            state: "in_progress",
+            bytes_received: 0,
+            total_bytes: initial_total_opt,
+        }));
+
+        let last_emit = Arc::new(Mutex::new(Instant::now()));
+        let bytes_proxy = proxy.clone();
+        let bytes_id = download_id.clone();
+        let bytes_file = file_name.clone();
+        let bytes_folder = folder_label.clone();
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
+            let Some(op) = op_opt else {
+                return Ok(());
+            };
+            if let Ok(mut last) = last_emit.lock() {
+                if last.elapsed() < DOWNLOAD_PROGRESS_THROTTLE {
+                    return Ok(());
+                }
+                *last = Instant::now();
+            }
+            let mut recv = 0i64;
+            let mut total = 0i64;
+            let _ = unsafe { op.BytesReceived(&mut recv) };
+            let _ = unsafe { op.TotalBytesToReceive(&mut total) };
+            let _ = bytes_proxy.send_event(RunnerEvent::DownloadUpdate(DownloadToastPayload {
+                id: bytes_id.clone(),
+                file_name: bytes_file.clone(),
+                folder_label: bytes_folder.clone(),
+                state: "in_progress",
+                bytes_received: recv.max(0) as u64,
+                total_bytes: (total > 0).then_some(total as u64),
+            }));
+            Ok(())
+        }));
+        let mut bytes_token = 0i64;
+        let _ = unsafe { op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) };
+
+        let state_proxy = proxy.clone();
+        let state_id = download_id;
+        let state_file = file_name;
+        let state_folder = folder_label;
+        let state_handler = StateChangedEventHandler::create(Box::new(move |op_opt, _| {
+            let Some(op) = op_opt else {
+                return Ok(());
+            };
+            let mut st = COREWEBVIEW2_DOWNLOAD_STATE(0);
+            if unsafe { op.State(&mut st) }.is_err() {
+                return Ok(());
+            }
+            let state_str = if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                "completed"
+            } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                "interrupted"
+            } else {
+                "in_progress"
+            };
+            let mut recv = 0i64;
+            let mut total = 0i64;
+            let _ = unsafe { op.BytesReceived(&mut recv) };
+            let _ = unsafe { op.TotalBytesToReceive(&mut total) };
+            let _ = state_proxy.send_event(RunnerEvent::DownloadUpdate(DownloadToastPayload {
+                id: state_id.clone(),
+                file_name: state_file.clone(),
+                folder_label: state_folder.clone(),
+                state: state_str,
+                bytes_received: recv.max(0) as u64,
+                total_bytes: (total > 0).then_some(total as u64),
+            }));
+            Ok(())
+        }));
+        let mut state_token = 0i64;
+        let _ = unsafe { op.add_StateChanged(&state_handler, &mut state_token) };
+
+        Ok(())
+    }));
+
+    let mut token = 0i64;
+    if let Err(err) = unsafe { wv4.add_DownloadStarting(&handler, &mut token) } {
+        eprintln!("appkiln-runner: add_DownloadStarting failed: {err}");
+    }
+}
+
 fn teardown_resources(
     bounds_debouncer: &mut BoundsDebouncer,
     control_handle: &mut Option<ControlHandle>,
@@ -511,6 +833,9 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
             BridgeMessageDecision::Event(payload) => {
                 let _ = ipc_event_tx.try_send(payload);
             }
+            BridgeMessageDecision::RevealDownload(download_id) => {
+                let _ = ipc_proxy.send_event(RunnerEvent::RevealDownload(download_id));
+            }
             BridgeMessageDecision::PassThroughSmoke => {
                 if let Some(output_path) = smoke_output_opt.as_ref() {
                     if ipc_done.swap(true, Ordering::SeqCst) {
@@ -528,6 +853,17 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
         .build(&window)
         .map_err(|e| format!("failed to build WebView2 instance: {e}"))?;
     watch_webview_container_destroy(&window, proxy.clone())?;
+
+    let active_download_dir = Arc::new(Mutex::new(config.download_dir.clone()));
+    let download_store = Arc::new(Mutex::new(DownloadStore::default()));
+    if !is_smoke {
+        install_download_handler(
+            &webview,
+            Arc::clone(&active_download_dir),
+            Arc::clone(&download_store),
+            proxy.clone(),
+        );
+    }
 
     let cmd_proxy = proxy.clone();
     let dispatcher = Arc::new(move |cmd: RunnerCommand| {
@@ -633,6 +969,17 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                         let _ = reply.send(Err("webview is no longer available".into()));
                     }
                 }
+                RunnerCommand::SetDownloadDir {
+                    download_dir,
+                    reply,
+                } => {
+                    if let Ok(mut guard) = active_download_dir.lock() {
+                        *guard = download_dir;
+                        let _ = reply.send(Ok(()));
+                    } else {
+                        let _ = reply.send(Err("download_dir lock poisoned".into()));
+                    }
+                }
                 RunnerCommand::GetWindowBounds { reply } => {
                     let _ = reply.send(query_window_bounds(hwnd));
                 }
@@ -679,6 +1026,29 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                         (control_handle.as_ref(), query_window_bounds(hwnd))
                     {
                         handle.emit_event(RunnerEventPayload::BoundsChanged { bounds });
+                    }
+                }
+            }
+            Event::UserEvent(RunnerEvent::DownloadUpdate(payload)) => {
+                if !exiting {
+                    if let (Some(wv), Ok(payload_json)) =
+                        (webview.as_ref(), serde_json::to_string(&payload))
+                    {
+                        let js = format!(
+                            "window.__kilnApplyCmd && window.__kilnApplyCmd({nonce_json}, {{\"type\":\"download_update\",\"download\":{payload_json}}});"
+                        );
+                        let _ = wv.evaluate_script(&js);
+                    }
+                }
+            }
+            Event::UserEvent(RunnerEvent::RevealDownload(download_id)) => {
+                if !exiting {
+                    let resolved = download_store
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get(&download_id));
+                    if let Some(path) = resolved {
+                        reveal_path_in_explorer(&path);
                     }
                 }
             }
@@ -764,5 +1134,40 @@ mod tests {
 
         drop(tx);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn sanitize_and_unique_download_path_avoid_overwrites_and_illegal_chars() {
+        assert_eq!(
+            sanitize_download_filename("my:diagram/2027?.png"),
+            "my_diagram_2027_.png"
+        );
+        assert_eq!(sanitize_download_filename(".."), "download");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let first = unique_download_path(tmp.path(), "chart.png");
+        assert_eq!(first, tmp.path().join("chart.png"));
+        fs::write(&first, b"v1").unwrap();
+
+        let second = unique_download_path(tmp.path(), "chart.png");
+        assert_eq!(second, tmp.path().join("chart (1).png"));
+        fs::write(&second, b"v2").unwrap();
+
+        let third = unique_download_path(tmp.path(), "chart.png");
+        assert_eq!(third, tmp.path().join("chart (2).png"));
+    }
+
+    #[test]
+    fn resolve_download_target_redirects_to_custom_dir_when_configured() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom = tmp.path().join("MyDownloads");
+        let (final_path, file_name, folder_label, changed) = resolve_download_target(
+            r"C:\Users\demo\Downloads\mermaid-diagram.png",
+            Some(&custom),
+        );
+        assert!(changed);
+        assert_eq!(file_name, "mermaid-diagram.png");
+        assert_eq!(final_path, custom.join("mermaid-diagram.png"));
+        assert_eq!(folder_label, custom.to_string_lossy());
     }
 }

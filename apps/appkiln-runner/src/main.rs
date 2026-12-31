@@ -45,6 +45,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
     let mut daemon_pipe: Option<String> = None;
     let mut border_width_px = DEFAULT_BORDER_WIDTH_PX;
     let mut border_visible = true;
+    let mut download_dir: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -89,13 +90,19 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                 let raw = next_value(&mut args, "--border-visible")?;
                 border_visible = parse_bool(&raw, "--border-visible")?;
             }
+            "--download-dir" => {
+                let raw = next_value(&mut args, "--download-dir")?;
+                if !raw.trim().is_empty() {
+                    download_dir = Some(PathBuf::from(raw));
+                }
+            }
             "--smoke-script" => smoke_script = Some(next_value(&mut args, "--smoke-script")?),
             "--smoke-output" => {
                 smoke_output = Some(PathBuf::from(next_value(&mut args, "--smoke-output")?));
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage:\n  appkiln-runner --mode web --app-id <id> --title <title> --url <url> --user-data-dir <dir> --pac-url <pac> [--icon <ico>] [--width <px>] [--height <px>] [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>] [--smoke-script <js> --smoke-output <file>]\n  appkiln-runner --mode overlay --app-id <id> --target-hwnd <usize> [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>]"
+                    "Usage:\n  appkiln-runner --mode web --app-id <id> --title <title> --url <url> --user-data-dir <dir> --pac-url <pac> [--icon <ico>] [--width <px>] [--height <px>] [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>] [--download-dir <dir>] [--smoke-script <js> --smoke-output <file>]\n  appkiln-runner --mode overlay --app-id <id> --target-hwnd <usize> [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>]"
                 );
                 return Ok(None);
             }
@@ -125,6 +132,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                 daemon_pipe,
                 border_width_px,
                 border_visible,
+                download_dir,
             };
             config.validate().map_err(|e| e.to_string())?;
             Ok(Some(RunnerConfig::Web(config)))
@@ -137,11 +145,12 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                 || icon_path.is_some()
                 || width.is_some()
                 || height.is_some()
+                || download_dir.is_some()
                 || smoke_script.is_some()
                 || smoke_output.is_some()
             {
                 return Err(
-                    "web-mode options (--title, --url, --user-data-dir, --pac-url, --icon, --width, --height, --smoke-script, --smoke-output) are not valid with --mode overlay".into(),
+                    "web-mode options (--title, --url, --user-data-dir, --pac-url, --icon, --width, --height, --download-dir, --smoke-script, --smoke-output) are not valid with --mode overlay".into(),
                 );
             }
             let config = OverlayRunnerConfig {

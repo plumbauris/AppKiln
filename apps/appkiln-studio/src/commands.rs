@@ -18,14 +18,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, HWND,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, OpenProcess, TerminateProcess, CREATE_NO_WINDOW, DETACHED_PROCESS,
     PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1303,6 +1311,88 @@ pub async fn get_storage_usage(state: State<'_, StudioState>) -> Result<Value, S
 #[tauri::command]
 pub async fn run_disk_saver(state: State<'_, StudioState>) -> Result<Value, String> {
     rpc_call(&state, "run_disk_saver", json!({})).await
+}
+
+#[tauri::command]
+pub async fn pick_folder(
+    app_handle: AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let owner_hwnd: isize = app_handle
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+
+    tokio::task::spawn_blocking(move || pick_folder_win32(owner_hwnd, initial_dir.as_deref()))
+        .await
+        .map_err(|e| format!("folder picker task failed: {e}"))?
+}
+
+fn pick_folder_win32(owner_hwnd: isize, initial_dir: Option<&str>) -> Result<Option<String>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = com_hr.is_ok();
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(should_uninit);
+
+    let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|e| format!("failed to create Windows folder picker: {e}"))?;
+
+    unsafe {
+        let mut opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("failed to query folder picker options: {e}"))?;
+        opts |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        dialog
+            .SetOptions(opts)
+            .map_err(|e| format!("failed to configure folder picker options: {e}"))?;
+
+        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(dir);
+            if path.is_dir() {
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Ok(folder_item) =
+                    SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            }
+        }
+
+        let owner = HWND(owner_hwnd as *mut core::ffi::c_void);
+        if let Err(err) = dialog.Show(owner) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(format!("folder picker dialog failed: {err}"));
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("failed to read selected folder: {e}"))?;
+        let raw_path = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("failed to read selected folder path: {e}"))?;
+        let path_str = raw_path
+            .to_string()
+            .map_err(|e| format!("selected folder path is not valid UTF-16: {e}"))?;
+        CoTaskMemFree(Some(raw_path.0.cast()));
+        Ok(Some(path_str))
+    }
 }
 
 // --- M5 Theme, Kiln Pill, Autostart & Lifecycle Commands ---

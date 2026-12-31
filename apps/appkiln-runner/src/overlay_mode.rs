@@ -321,6 +321,9 @@ impl OverlayState {
                 self.sync_overlay(timer, false);
                 let _ = reply.send(Ok(()));
             }
+            RunnerCommand::SetDownloadDir { reply, .. } => {
+                let _ = reply.send(Ok(()));
+            }
             RunnerCommand::GetWindowBounds { reply } => {
                 let res = query_target_bounds(self.target_hwnd);
                 let _ = reply.send(res);

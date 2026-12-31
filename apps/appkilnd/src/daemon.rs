@@ -14,8 +14,9 @@ use kiln_agent::{
     ApprovalRequest, ImportResult, ImportSource, LlmProvider, SecretSubmission,
 };
 use kiln_core::{
-    AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
-    RegistryDb, SecretRequirement, SecretStore, Settings, SourceMeta, ThemeMode, UiLanguage,
+    normalize_download_dir, AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError,
+    KilnManifest, KilnRoot, RegistryDb, SecretRequirement, SecretStore, Settings, SourceMeta,
+    ThemeMode, UiLanguage,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
@@ -743,7 +744,7 @@ impl DaemonHandler {
     }
 
     async fn handle_update_settings(&self, params: Value) -> Result<Value, RpcError> {
-        let (next, border_changed) = {
+        let (next, border_changed, download_dir_changed) = {
             let mut state = self.state.lock().await;
             state.touch_activity();
             let patch = params.as_object().ok_or_else(|| {
@@ -754,12 +755,15 @@ impl DaemonHandler {
                 ctx.settings.border_visible,
                 ctx.settings.border_width_px,
             );
+            let prev_download_dir = ctx.settings.download_dir.clone();
             let mut merged = serde_json::to_value(&ctx.settings)
                 .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
             merge_json_object(&mut merged, patch);
             let mut next: Settings = serde_json::from_value(merged).map_err(|e| {
                 RpcError::invalid_params(format!("invalid settings payload: {e}"))
             })?;
+            next.download_dir = normalize_download_dir(next.download_dir.as_deref())
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
             // Keep autostart_enabled strictly under set_autostart RPC so settings.json
             // never drifts out of sync with HKCU\...\Run\AppKiln.
             next.autostart_enabled = ctx.settings.autostart_enabled;
@@ -778,13 +782,18 @@ impl DaemonHandler {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
             self.supervisor.update_settings(next.clone());
             let next_border = BorderStyle::new(next.border_visible, next.border_width_px);
+            let download_dir_changed = prev_download_dir != next.download_dir;
             state.touch_activity();
-            (next, prev_border != next_border)
+            (next, prev_border != next_border, download_dir_changed)
         };
 
         if border_changed {
             self.window_hub
                 .broadcast_border_style(BorderStyle::new(next.border_visible, next.border_width_px));
+        }
+        if download_dir_changed {
+            self.window_hub
+                .broadcast_download_dir(next.download_dir.clone());
         }
 
         serde_json::to_value(next)

@@ -289,10 +289,277 @@
     boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
   });
 
+  const downloadTray = document.createElement("div");
+  setStyles(downloadTray, {
+    position: "fixed",
+    right: "16px",
+    bottom: "16px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    width: "320px",
+    maxWidth: "calc(100vw - 32px)",
+    pointerEvents: "none",
+    zIndex: "2147483647",
+    fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif",
+  });
+
   shadow.appendChild(borderEl);
   shadow.appendChild(highlightBox);
   shadow.appendChild(pickBanner);
   shadow.appendChild(earTab);
+  shadow.appendChild(downloadTray);
+
+  const downloadToasts = objCreate(null);
+  const downloadOrder = [];
+
+  function formatBytes(n) {
+    if (typeof n !== "number" || !isFinite(n) || n < 0) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function removeDownloadToast(id) {
+    const entry = downloadToasts[id];
+    if (!entry) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.el && entry.el.parentNode) {
+      entry.el.parentNode.removeChild(entry.el);
+    }
+    delete downloadToasts[id];
+    const idx = downloadOrder.indexOf(id);
+    if (idx >= 0) downloadOrder.splice(idx, 1);
+  }
+
+  function scheduleToastDismiss(entry, ms) {
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.hovered) return;
+    entry.timer = setTimeout(() => {
+      removeDownloadToast(entry.id);
+    }, ms);
+  }
+
+  function upsertDownloadToast(info) {
+    if (!info || typeof info.id !== "string" || !info.id) return;
+    ensureMounted();
+    let entry = downloadToasts[info.id];
+    if (!entry) {
+      while (downloadOrder.length >= 3) {
+        removeDownloadToast(downloadOrder[0]);
+      }
+      const card = document.createElement("div");
+      setStyles(card, {
+        pointerEvents: "auto",
+        backgroundColor: "rgba(255, 255, 255, 0.94)",
+        backdropFilter: "blur(14px)",
+        webkitBackdropFilter: "blur(14px)",
+        color: "#1b1d22",
+        border: "1px solid rgba(27, 29, 34, 0.14)",
+        borderRadius: "14px",
+        padding: "11px 13px",
+        boxShadow: "0 10px 28px rgba(0, 0, 0, 0.16)",
+        display: "flex",
+        flexDirection: "column",
+        gap: "6px",
+        fontSize: "12px",
+        lineHeight: "1.35",
+      });
+
+      const header = document.createElement("div");
+      setStyles(header, {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "8px",
+      });
+
+      const badge = document.createElement("span");
+      setStyles(badge, {
+        fontSize: "11px",
+        fontWeight: "600",
+        padding: "2px 8px",
+        borderRadius: "999px",
+        backgroundColor: "rgba(37, 99, 235, 0.12)",
+        color: "#1d4ed8",
+        whiteSpace: "nowrap",
+      });
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.textContent = "×";
+      closeBtn.setAttribute("aria-label", "Close");
+      setStyles(closeBtn, {
+        border: "0",
+        backgroundColor: "transparent",
+        color: "#6b7280",
+        fontSize: "15px",
+        lineHeight: "1",
+        cursor: "pointer",
+        padding: "2px 5px",
+        borderRadius: "6px",
+      });
+
+      header.appendChild(badge);
+      header.appendChild(closeBtn);
+
+      const fileNameEl = document.createElement("div");
+      setStyles(fileNameEl, {
+        fontWeight: "600",
+        color: "#111827",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+      });
+
+      const folderEl = document.createElement("div");
+      setStyles(folderEl, {
+        fontSize: "11px",
+        color: "#6b7280",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+      });
+
+      const progressTrack = document.createElement("div");
+      setStyles(progressTrack, {
+        height: "4px",
+        borderRadius: "999px",
+        backgroundColor: "rgba(27, 29, 34, 0.08)",
+        overflow: "hidden",
+      });
+
+      const progressBar = document.createElement("div");
+      setStyles(progressBar, {
+        height: "100%",
+        width: "18%",
+        borderRadius: "999px",
+        backgroundColor: "#2563eb",
+        transition: "width 140ms ease",
+      });
+      progressTrack.appendChild(progressBar);
+
+      const footer = document.createElement("div");
+      setStyles(footer, {
+        display: "none",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        gap: "8px",
+        marginTop: "2px",
+      });
+
+      const revealBtn = document.createElement("button");
+      revealBtn.type = "button";
+      revealBtn.textContent = "打开所在文件夹 / Open Folder";
+      setStyles(revealBtn, {
+        border: "1px solid rgba(37, 99, 235, 0.25)",
+        backgroundColor: "rgba(37, 99, 235, 0.1)",
+        color: "#1d4ed8",
+        fontSize: "11px",
+        fontWeight: "600",
+        padding: "4px 10px",
+        borderRadius: "8px",
+        cursor: "pointer",
+      });
+      footer.appendChild(revealBtn);
+
+      card.appendChild(header);
+      card.appendChild(fileNameEl);
+      card.appendChild(folderEl);
+      card.appendChild(progressTrack);
+      card.appendChild(footer);
+
+      entry = {
+        id: info.id,
+        el: card,
+        badge,
+        fileNameEl,
+        folderEl,
+        progressTrack,
+        progressBar,
+        footer,
+        timer: null,
+        hovered: false,
+        terminal: false,
+      };
+      closeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        removeDownloadToast(info.id);
+      });
+      revealBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        send("reveal_download", { download_id: info.id });
+      });
+      card.addEventListener("mouseenter", () => {
+        entry.hovered = true;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+      });
+      card.addEventListener("mouseleave", () => {
+        entry.hovered = false;
+        if (entry.terminal) {
+          scheduleToastDismiss(entry, 5000);
+        }
+      });
+
+      downloadToasts[info.id] = entry;
+      downloadOrder.push(info.id);
+      downloadTray.appendChild(card);
+    }
+
+    entry.fileNameEl.textContent = truncate(info.file_name || "download", 120);
+    entry.fileNameEl.title = info.file_name || "";
+    entry.folderEl.textContent = info.folder_label
+      ? "保存到: " + truncate(info.folder_label, 140)
+      : "";
+    entry.folderEl.title = info.folder_label || "";
+
+    const recv = typeof info.bytes_received === "number" ? info.bytes_received : 0;
+    const total = typeof info.total_bytes === "number" && info.total_bytes > 0 ? info.total_bytes : 0;
+
+    if (info.state === "completed") {
+      entry.terminal = true;
+      const sizeStr = recv > 0 ? " · " + formatBytes(recv) : "";
+      entry.badge.textContent = "下载完成" + sizeStr;
+      entry.badge.style.backgroundColor = "rgba(22, 163, 74, 0.14)";
+      entry.badge.style.color = "#15803d";
+      entry.progressTrack.style.display = "none";
+      entry.footer.style.display = "flex";
+      scheduleToastDismiss(entry, 9000);
+    } else if (info.state === "interrupted") {
+      entry.terminal = true;
+      entry.badge.textContent = "下载已中断";
+      entry.badge.style.backgroundColor = "rgba(220, 38, 38, 0.12)";
+      entry.badge.style.color = "#b91c1c";
+      entry.progressTrack.style.display = "none";
+      entry.footer.style.display = "none";
+      scheduleToastDismiss(entry, 7000);
+    } else {
+      entry.terminal = false;
+      if (total > 0) {
+        const pct = Math.max(2, Math.min(100, Math.round((recv / total) * 100)));
+        entry.badge.textContent = "下载中 · " + pct + "%";
+        entry.progressBar.style.width = pct + "%";
+      } else if (recv > 0) {
+        entry.badge.textContent = "下载中 · " + formatBytes(recv);
+        entry.progressBar.style.width = "45%";
+      } else {
+        entry.badge.textContent = "正在准备下载…";
+        entry.progressBar.style.width = "15%";
+      }
+      entry.badge.style.backgroundColor = "rgba(37, 99, 235, 0.12)";
+      entry.badge.style.color = "#1d4ed8";
+      entry.progressTrack.style.display = "block";
+      entry.footer.style.display = "none";
+    }
+  }
 
   let mounted = false;
   function ensureMounted() {
@@ -513,6 +780,10 @@
         borderWidth = Math.max(1, Math.min(4, Number(cmd.width_px) || borderWidth));
         ensureMounted();
         applyBorder();
+        return true;
+      }
+      if (cmd.type === "download_update") {
+        upsertDownloadToast(cmd.download);
         return true;
       }
       return false;

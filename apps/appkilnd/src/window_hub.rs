@@ -284,6 +284,43 @@ impl WindowHub {
         }
     }
 
+    pub fn broadcast_download_dir(&self, download_dir: Option<String>) {
+        let targets: Vec<(String, u32, String)> = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .controls
+                .iter()
+                .filter(|(_, entry)| entry.mode == WindowMode::Web)
+                .map(|(app_id, entry)| (app_id.clone(), entry.pid, entry.control_pipe.clone()))
+                .collect()
+        };
+
+        for (app_id, pid, control_pipe) in targets {
+            let hub = self.clone();
+            let dir = download_dir.clone();
+            tokio::spawn(async move {
+                let res = tokio::time::timeout(RUNNER_RPC_TIMEOUT, async move {
+                    let mut client = IpcClient::connect_once(&control_pipe).await?;
+                    client
+                        .call(
+                            "set_download_dir",
+                            json!({
+                                "download_dir": dir,
+                            }),
+                        )
+                        .await
+                })
+                .await;
+                if matches!(res, Err(_) | Ok(Err(IpcError::Io(_))) | Ok(Err(IpcError::ConnectionClosed)) | Ok(Err(IpcError::ConnectTimeout { .. }))) {
+                    hub.remove_control_if_pid(&app_id, pid);
+                }
+            });
+        }
+    }
+
     pub async fn reload_page(&self, app_id: &str) {
         let is_web = {
             let inner = self

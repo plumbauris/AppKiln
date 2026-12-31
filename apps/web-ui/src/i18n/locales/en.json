@@ -161,6 +161,14 @@
       "width1px": "1px subtle",
       "width2px": "2px crisp"
     },
+    "downloads": {
+      "title": "App download folder",
+      "description": "Choose where files exported from standalone app windows are saved (applies live; leave blank for the Windows Downloads folder). Download status and an open-folder toast appear in-window.",
+      "placeholder": "Default: Windows Downloads folder (e.g. D:\\Downloads\\AppKiln)",
+      "browse": "Browse…",
+      "save": "Save path",
+      "resetDefault": "Reset to default"
+    },
     "desktop": {
       "title": "Malleable Desktop & Appearance",
       "description": "Configure wallpaper dynamic glass colors, the floating Kiln Pill, silent startup, and global hotkeys.",

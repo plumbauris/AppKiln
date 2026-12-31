@@ -271,6 +271,7 @@ pub struct WebRunnerConfig {
     pub daemon_pipe: Option<String>,
     pub border_width_px: u32,
     pub border_visible: bool,
+    pub download_dir: Option<PathBuf>,
 }
 
 impl WebRunnerConfig {
@@ -295,6 +296,7 @@ impl WebRunnerConfig {
             daemon_pipe: None,
             border_width_px: DEFAULT_BORDER_WIDTH_PX,
             border_visible: true,
+            download_dir: None,
         }
     }
 
@@ -380,6 +382,12 @@ impl WebRunnerConfig {
         if !self.border_visible {
             args.push("--border-visible".into());
             args.push("false".into());
+        }
+        if let Some(dir) = &self.download_dir {
+            if !dir.as_os_str().is_empty() {
+                args.push("--download-dir".into());
+                args.push(dir.to_string_lossy().into_owned());
+            }
         }
         args
     }
