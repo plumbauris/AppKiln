@@ -178,8 +178,35 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
         assert_eq!(manifest.source.source_type, "recipe");
         assert_eq!(manifest.source.url.as_deref(), Some(recipe.repo_url.as_str()));
 
+        let uses_python = manifest.runtimes.python.is_some()
+            || recipe.kind == AppKind::NativeGui
+            || recipe.stack.iter().any(|s| s.eq_ignore_ascii_case("python"));
+        let mut uv_venv_cwds: HashSet<&str> = HashSet::new();
+
         for (idx, step) in manifest.setup.iter().enumerate() {
             assert_trusted_cmd(&recipe.id, &format!("setup[{idx}]"), &step.cmd);
+            let step_cwd = step.cwd.as_deref().unwrap_or(".");
+            let cmd_lower = step.cmd.trim().to_ascii_lowercase();
+            if uses_python {
+                assert_ne!(
+                    cmd_lower, "python",
+                    "recipe '{}' setup[{idx}] must not invoke bare 'python' outside uv run",
+                    recipe.id
+                );
+            }
+            if cmd_lower == "uv" {
+                let first = step.args.first().map(|s| s.trim().to_ascii_lowercase());
+                let second = step.args.get(1).map(|s| s.trim().to_ascii_lowercase());
+                if first.as_deref() == Some("venv") {
+                    uv_venv_cwds.insert(step_cwd);
+                } else if first.as_deref() == Some("pip") && second.as_deref() == Some("install") {
+                    assert!(
+                        uv_venv_cwds.contains(step_cwd),
+                        "recipe '{}' setup[{idx}] runs 'uv pip install' in cwd '{step_cwd}' without a preceding 'uv venv' step",
+                        recipe.id
+                    );
+                }
+            }
             for key in step.env.keys() {
                 assert!(
                     !is_protected_manifest_env_key(key),
@@ -189,6 +216,14 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
             }
         }
         assert_trusted_cmd(&recipe.id, "start", &manifest.start.cmd);
+        if uses_python {
+            assert_ne!(
+                manifest.start.cmd.trim().to_ascii_lowercase(),
+                "python",
+                "recipe '{}' start must not invoke bare 'python' outside uv run",
+                recipe.id
+            );
+        }
         for key in manifest.start.env.keys() {
             assert!(
                 !is_protected_manifest_env_key(key),
@@ -198,6 +233,14 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
         }
         if let Some(build) = &manifest.build {
             assert_trusted_cmd(&recipe.id, "build", &build.cmd);
+            if uses_python {
+                assert_ne!(
+                    build.cmd.trim().to_ascii_lowercase(),
+                    "python",
+                    "recipe '{}' build must not invoke bare 'python' outside uv run",
+                    recipe.id
+                );
+            }
         }
     }
 

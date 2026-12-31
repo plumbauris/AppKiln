@@ -19,6 +19,10 @@
   "setup": [
     {
       "cmd": "uv",
+      "args": ["venv"]
+    },
+    {
+      "cmd": "uv",
       "args": ["pip", "install", "-r", "requirements.txt"]
     }
   ],

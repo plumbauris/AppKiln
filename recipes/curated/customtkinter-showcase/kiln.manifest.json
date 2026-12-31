@@ -12,12 +12,16 @@
   "setup": [
     {
       "cmd": "uv",
+      "args": ["venv"]
+    },
+    {
+      "cmd": "uv",
       "args": ["pip", "install", "-e", "."]
     }
   ],
   "start": {
-    "cmd": "python",
-    "args": ["examples/complex_example.py"],
+    "cmd": "uv",
+    "args": ["run", "python", "examples/complex_example.py"],
     "cwd": "."
   },
   "readiness": {
