@@ -43,6 +43,7 @@ export function AiProviderForm({
   const isModal = Boolean(onClose);
 
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const lastResetTokenRef = useRef(resetToken);
   const settingsAiRef = useRef(settings.ai);
@@ -108,6 +109,8 @@ export function AiProviderForm({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
     setError(null);
     setSavedMsg(null);
     setSaving(true);
@@ -143,6 +146,7 @@ export function AiProviderForm({
         setError(extractErrorMessage(err));
       }
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) {
         setSaving(false);
       }

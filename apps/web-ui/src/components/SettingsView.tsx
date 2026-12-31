@@ -367,7 +367,9 @@ export function SettingsView({
                 aria-current={active ? "page" : undefined}
                 onClick={() => onSelectSection(id)}
                 className={`flex min-h-10 w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-sm transition ${
-                  active ? "font-semibold" : "font-medium hover:bg-[var(--kiln-surface-muted)]"
+                  active
+                    ? "font-semibold"
+                    : "bg-transparent font-medium hover:bg-[var(--kiln-surface-muted)]"
                 }`}
                 style={
                   active
@@ -377,7 +379,6 @@ export function SettingsView({
                         color: "var(--kiln-accent)",
                       }
                     : {
-                        backgroundColor: "transparent",
                         borderColor: "transparent",
                         color: "var(--kiln-ink)",
                       }
@@ -1089,7 +1090,7 @@ export function SettingsView({
           {activeSection === "advanced" && (
             <div className="space-y-4">
               {/* 3-card diagnostic overview grid */}
-              <div className="grid gap-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                 <section className="kiln-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold">{t("dashboard.daemonCardTitle")}</h2>
