@@ -9,7 +9,13 @@
     "companion": "Companion",
     "switchLanguage": "Switch language",
     "zhLabel": "中文",
-    "enLabel": "English"
+    "enLabel": "English",
+    "window": {
+      "minimize": "Minimize",
+      "maximize": "Maximize",
+      "restore": "Restore",
+      "closeToTray": "Minimize to system tray"
+    }
   },
   "common": {
     "loading": "Connecting to local daemon…",

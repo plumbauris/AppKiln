@@ -1,8 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertIcon,
+  CloseIcon,
   KilnMark,
   LaunchIcon,
   PlayIcon,
@@ -67,6 +69,7 @@ export function App() {
   const [companionActionError, setCompanionActionError] = useState<
     string | null
   >(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
 
   const inDesktop = isDesktopRuntime();
   const currentLocale: SupportedLocale = i18n.language === "en" ? "en" : "zh-CN";
@@ -197,6 +200,35 @@ export function App() {
   }, [inDesktop, isStandaloneCompanion, isPillRoute]);
 
   useEffect(() => {
+    if (!inDesktop || isStandaloneCompanion || isPillRoute) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    const win = getCurrentWindow();
+    const syncMaximized = () => {
+      void win
+        .isMaximized()
+        .then((val) => {
+          if (active) setWindowMaximized(val);
+        })
+        .catch(() => {});
+    };
+    syncMaximized();
+    void win
+      .onResized(() => {
+        syncMaximized();
+      })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [inDesktop, isStandaloneCompanion, isPillRoute]);
+
+  useEffect(() => {
     if (isStandaloneCompanion || isPillRoute) return;
     void refreshState(true);
   }, [isStandaloneCompanion, isPillRoute, refreshState]);
@@ -309,22 +341,32 @@ export function App() {
   return (
     <div className="flex min-h-screen flex-col">
       <header
-        className="sticky top-0 z-10 border-b backdrop-blur-md"
+        data-tauri-drag-region
+        onDoubleClick={(e) => {
+          if (!inDesktop) return;
+          if ((e.target as HTMLElement | null)?.closest("button, a, input")) return;
+          void getCurrentWindow().toggleMaximize();
+        }}
+        className="kiln-drag-strip sticky top-0 z-10 border-b backdrop-blur-md"
         style={{
           backgroundColor:
             "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
           borderColor: "var(--kiln-border)",
         }}
       >
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-3">
-          <div className="flex items-center gap-3">
-            <KilnMark className="h-8 w-8 shrink-0" />
-            <div className="leading-tight">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-sm font-bold tracking-tight">
+        <div
+          data-tauri-drag-region
+          className="flex w-full items-center justify-between gap-3 px-4 py-2.5 sm:px-5"
+        >
+          <div data-tauri-drag-region className="flex items-center gap-3">
+            <KilnMark className="pointer-events-none h-8 w-8 shrink-0" />
+            <div data-tauri-drag-region className="leading-tight">
+              <div data-tauri-drag-region className="flex items-baseline gap-1.5">
+                <span data-tauri-drag-region className="text-sm font-bold tracking-tight">
                   {t("brand.name")}
                 </span>
                 <span
+                  data-tauri-drag-region
                   className="text-xs font-medium"
                   style={{ color: "var(--kiln-ink-muted)" }}
                 >
@@ -332,6 +374,7 @@ export function App() {
                 </span>
               </div>
               <p
+                data-tauri-drag-region
                 className="hidden text-[11px] sm:block"
                 style={{ color: "var(--kiln-ink-muted)" }}
               >
@@ -340,7 +383,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <nav
               aria-label="Primary"
               className="flex items-center gap-1 rounded-xl p-1"
@@ -414,6 +457,86 @@ export function App() {
                 );
               })}
             </div>
+
+            {inDesktop && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="mx-0.5 h-5 w-px shrink-0"
+                  style={{ backgroundColor: "var(--kiln-border)" }}
+                />
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    title={t("nav.window.minimize")}
+                    aria-label={t("nav.window.minimize")}
+                    onClick={() => void getCurrentWindow().minimize()}
+                    className="kiln-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      className="h-3.5 w-3.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3.5 8.5h9" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    title={
+                      windowMaximized
+                        ? t("nav.window.restore")
+                        : t("nav.window.maximize")
+                    }
+                    aria-label={
+                      windowMaximized
+                        ? t("nav.window.restore")
+                        : t("nav.window.maximize")
+                    }
+                    onClick={() => void getCurrentWindow().toggleMaximize()}
+                    className="kiln-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                  >
+                    {windowMaximized ? (
+                      <svg
+                        viewBox="0 0 16 16"
+                        className="h-3.5 w-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                        aria-hidden="true"
+                      >
+                        <rect x="3.5" y="5.5" width="7" height="7" rx="1.2" />
+                        <path d="M6 5.5V4.2c0-.4.3-.7.7-.7h5.1c.4 0 .7.3.7.7v5.1c0 .4-.3.7-.7.7H10.5" />
+                      </svg>
+                    ) : (
+                      <svg
+                        viewBox="0 0 16 16"
+                        className="h-3.5 w-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                        aria-hidden="true"
+                      >
+                        <rect x="3.5" y="3.5" width="9" height="9" rx="1.4" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title={t("nav.window.closeToTray")}
+                    aria-label={t("nav.window.closeToTray")}
+                    onClick={() => void getCurrentWindow().close()}
+                    className="kiln-win-btn-close inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </header>

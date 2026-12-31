@@ -183,6 +183,26 @@
     -webkit-user-select: none;
   }
 
+  .kiln-win-btn {
+    color: var(--kiln-ink-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .kiln-win-btn:hover {
+    background-color: color-mix(in oklab, var(--kiln-ink) 8%, transparent);
+    color: var(--kiln-ink);
+  }
+
+  .kiln-win-btn-close {
+    color: var(--kiln-ink-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .kiln-win-btn-close:hover {
+    background-color: #e81123;
+    color: #ffffff;
+  }
+
   .kiln-canvas {
     touch-action: none;
     cursor: crosshair;

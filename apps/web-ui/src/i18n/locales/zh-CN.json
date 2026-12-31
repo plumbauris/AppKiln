@@ -9,7 +9,13 @@
     "companion": "伴生助手",
     "switchLanguage": "切换语言",
     "zhLabel": "中文",
-    "enLabel": "English"
+    "enLabel": "English",
+    "window": {
+      "minimize": "最小化",
+      "maximize": "最大化",
+      "restore": "还原窗口",
+      "closeToTray": "收起到系统托盘"
+    }
   },
   "common": {
     "loading": "正在连接本地守护进程…",

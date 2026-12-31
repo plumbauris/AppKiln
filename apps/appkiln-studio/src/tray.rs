@@ -40,11 +40,10 @@ pub fn evaluate_close_policy(inputs: ClosePolicyInputs) -> CloseDecision {
     if inputs.explicit_quit || !inputs.kiln_root_configured {
         return CloseDecision::ExitProcess;
     }
-    if inputs.pill_enabled || inputs.tray_keep_alive {
-        CloseDecision::DestroyMainAndKeepResident
-    } else {
-        CloseDecision::ExitProcess
-    }
+    // Once initialized, closing the main home window always minimizes to the system tray
+    // (releasing WebView2 memory while staying resident); explicit tray "Quit AppKiln" exits.
+    let _ = (inputs.pill_enabled, inputs.tray_keep_alive);
+    CloseDecision::DestroyMainAndKeepResident
 }
 
 pub fn should_keep_resident(inputs: ClosePolicyInputs) -> bool {
@@ -240,21 +239,6 @@ pub fn refresh_tray_menu(app_handle: &AppHandle) {
 }
 
 fn handle_tray_left_click(app_handle: &AppHandle) {
-    let lifecycle = app_handle
-        .try_state::<StudioState>()
-        .map(|s| s.lifecycle_inputs());
-    let can_toggle_pill =
-        lifecycle.is_some_and(|i| i.kiln_root_configured && i.pill_enabled);
-    if can_toggle_pill {
-        if let Some(pill) = app_handle.try_state::<Arc<PillWindowController>>() {
-            let controller = pill.inner().clone();
-            let handle = app_handle.clone();
-            tauri::async_runtime::spawn(async move {
-                controller.toggle_expanded(&handle);
-            });
-            return;
-        }
-    }
     show_or_create_studio_window(app_handle, None);
 }
 
@@ -372,6 +356,7 @@ fn show_or_create_studio_window_on_main_thread(app_handle: &AppHandle, action: O
     .title("AppKiln · 软陶")
     .inner_size(1120.0, 760.0)
     .min_inner_size(820.0, 600.0)
+    .decorations(false)
     .resizable(true)
     .visible(false)
     .build();
@@ -475,15 +460,18 @@ mod tests {
         );
         assert!(should_keep_resident(both));
 
-        // Configured + both disabled restores v0.1 full exit.
+        // Configured + both disabled still minimizes main to the system tray until explicit quit.
         let neither = ClosePolicyInputs {
             explicit_quit: false,
             kiln_root_configured: true,
             pill_enabled: false,
             tray_keep_alive: false,
         };
-        assert_eq!(evaluate_close_policy(neither), CloseDecision::ExitProcess);
-        assert!(!should_keep_resident(neither));
+        assert_eq!(
+            evaluate_close_policy(neither),
+            CloseDecision::DestroyMainAndKeepResident
+        );
+        assert!(should_keep_resident(neither));
     }
 
     #[test]
