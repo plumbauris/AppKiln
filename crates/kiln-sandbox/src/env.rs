@@ -77,12 +77,19 @@ impl EnvBuilder {
         env.insert("APPKILN_DATA_DIR".into(), path_str(&app_data_dir));
 
         let store = root.store_dir();
+        let pnpm_store = path_str(&store.join("pnpm-store"));
         env.insert("UV_CACHE_DIR".into(), path_str(&store.join("uv-cache")));
         env.insert(
             "UV_PYTHON_INSTALL_DIR".into(),
             path_str(&store.join("uv-python")),
         );
-        env.insert("PNPM_STORE_DIR".into(), path_str(&store.join("pnpm-store")));
+        // Set both legacy `PNPM_STORE_DIR` and pnpm 12's `pnpm_config_store_dir`
+        // so Disk Saver deduplication works across all bundled pnpm versions.
+        env.insert("PNPM_STORE_DIR".into(), pnpm_store.clone());
+        env.insert("pnpm_config_store_dir".into(), pnpm_store);
+        // Allow open-source projects whose subdependencies pull official tarball
+        // URLs (e.g. SheetJS `xlsx` on cdn.sheetjs.com) under pnpm 12's strict default.
+        env.insert("pnpm_config_block_exotic_subdeps".into(), "false".into());
         env.insert("NPM_CONFIG_CACHE".into(), path_str(&store.join("npm-cache")));
         env.insert("PIP_CACHE_DIR".into(), path_str(&store.join("pip-cache")));
 
@@ -206,6 +213,7 @@ fn apply_mirrors(env: &mut HashMap<String, String>, settings: &Settings) {
             env.insert("PIP_INDEX_URL".into(), pypi.into());
             env.insert("UV_PYTHON_INSTALL_MIRROR".into(), uv_python.into());
             env.insert("NPM_CONFIG_REGISTRY".into(), npm.into());
+            env.insert("pnpm_config_registry".into(), npm.into());
         }
         MirrorPreset::Custom => {
             if let Some(pypi) = non_empty(&cfg.pypi_index_url) {
@@ -217,6 +225,7 @@ fn apply_mirrors(env: &mut HashMap<String, String>, settings: &Settings) {
             }
             if let Some(npm) = non_empty(&cfg.npm_registry) {
                 env.insert("NPM_CONFIG_REGISTRY".into(), npm.into());
+                env.insert("pnpm_config_registry".into(), npm.into());
             }
         }
         MirrorPreset::Global => {}
@@ -557,6 +566,23 @@ mod tests {
         assert_eq!(env["CUSTOM_FLAG"], "1");
         assert!(!env.contains_key("pythonpath"));
         assert!(!env.contains_key("no_proxy"));
+    }
+
+    #[test]
+    fn env_builder_sets_pnpm_12_config_vars_and_mirrors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        let sandbox = root.sandbox_dir("app1");
+        let mut settings = Settings::default();
+        settings.mirror_preset = MirrorPreset::China;
+
+        let env = EnvBuilder::build(&root, &sandbox, &settings, &HashMap::new());
+        let expected_store = root.store_dir().join("pnpm-store").to_string_lossy().into_owned();
+        assert_eq!(env["PNPM_STORE_DIR"], expected_store);
+        assert_eq!(env["pnpm_config_store_dir"], expected_store);
+        assert_eq!(env["pnpm_config_block_exotic_subdeps"], "false");
+        assert_eq!(env["NPM_CONFIG_REGISTRY"], CHINA_NPM_REGISTRY);
+        assert_eq!(env["pnpm_config_registry"], CHINA_NPM_REGISTRY);
     }
 
     #[test]

@@ -248,6 +248,14 @@ export function OnboardingDrawer({
   const phaseKey = snapshot?.phase.phase ?? "scanning";
   const isTerminal = snapshot ? isTerminalOnboardingPhase(snapshot.phase.phase) : false;
   const activeStepIdx = stepIndexForPhase(phaseKey);
+  const failedStepIdx = (() => {
+    if (phaseKey !== "failed") return -1;
+    if (snapshot?.dep_progress && !snapshot.dep_progress.done) return 4;
+    if (snapshot?.dep_progress?.done) return 5;
+    if (snapshot?.error?.includes("no AI provider is configured")) return 3;
+    if (snapshot?.error?.includes("runtime provisioning failed")) return 2;
+    return -1;
+  })();
   const phaseLabel =
     snapshot?.phase.phase === "self_healing"
       ? t("onboarding.phases.self_healing", {
@@ -334,16 +342,21 @@ export function OnboardingDrawer({
         {/* Step Progress Indicator */}
         <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
           {STEP_SEQUENCE.map((step, idx) => {
-            const blockedAtScan = phaseKey === "unsupported" && idx === 0;
-            const done = phaseKey === "ready" || (activeStepIdx > idx && activeStepIdx !== -1);
+            const isErrorStep =
+              (phaseKey === "unsupported" && idx === 0) ||
+              (failedStepIdx !== -1 && idx === failedStepIdx);
+            const done =
+              phaseKey === "ready" ||
+              (activeStepIdx > idx && activeStepIdx !== -1) ||
+              (failedStepIdx !== -1 && idx < failedStepIdx);
             const current = activeStepIdx === idx && phaseKey !== "ready";
             return (
               <li
                 key={step}
-                aria-current={current || blockedAtScan ? "step" : undefined}
+                aria-current={current || isErrorStep ? "step" : undefined}
                 className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-center"
                 style={{
-                  backgroundColor: blockedAtScan
+                  backgroundColor: isErrorStep
                     ? "var(--kiln-danger-soft)"
                     : current
                       ? "var(--kiln-accent-soft)"
@@ -355,14 +368,14 @@ export function OnboardingDrawer({
                 <span
                   className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold"
                   style={{
-                    backgroundColor: blockedAtScan
+                    backgroundColor: isErrorStep
                       ? "var(--kiln-danger)"
                       : current
                         ? "var(--kiln-accent)"
                         : done
                           ? "var(--kiln-sage)"
                           : "var(--kiln-surface)",
-                    color: blockedAtScan
+                    color: isErrorStep
                       ? "var(--kiln-danger-ink)"
                       : current
                         ? "var(--kiln-accent-ink)"
@@ -376,7 +389,7 @@ export function OnboardingDrawer({
                 <span
                   className="text-[10px] font-medium leading-tight"
                   style={{
-                    color: blockedAtScan
+                    color: isErrorStep
                       ? "var(--kiln-danger)"
                       : current
                         ? "var(--kiln-accent)"
@@ -613,6 +626,9 @@ export function OnboardingDrawer({
             const diff = rank(a.state) - rank(b.state);
             return diff !== 0 ? diff : a.name.localeCompare(b.name);
           });
+          const isDepDone = dp.done;
+          const isDepFailed = !dp.done && phaseKey === "failed";
+          const isDepCancelled = !dp.done && phaseKey === "cancelled";
           const isInstallingNow = phaseKey === "installing_deps" && !dp.done;
 
           return (
@@ -620,9 +636,11 @@ export function OnboardingDrawer({
               className="space-y-3 rounded-2xl border p-4"
               style={{
                 backgroundColor: "var(--kiln-surface)",
-                borderColor: isInstallingNow
-                  ? "color-mix(in oklab, var(--kiln-accent) 42%, var(--kiln-border))"
-                  : "var(--kiln-border)",
+                borderColor: isDepFailed
+                  ? "color-mix(in oklab, var(--kiln-danger) 55%, var(--kiln-border))"
+                  : isInstallingNow
+                    ? "color-mix(in oklab, var(--kiln-accent) 42%, var(--kiln-border))"
+                    : "var(--kiln-border)",
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -632,10 +650,20 @@ export function OnboardingDrawer({
                       className="h-4 w-4 shrink-0 motion-safe:animate-spin"
                       style={{ color: "var(--kiln-accent)" }}
                     />
-                  ) : (
+                  ) : isDepDone ? (
                     <CheckIcon
                       className="h-4 w-4 shrink-0"
                       style={{ color: "var(--kiln-sage)" }}
+                    />
+                  ) : isDepFailed ? (
+                    <AlertIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--kiln-danger)" }}
+                    />
+                  ) : (
+                    <AlertIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--kiln-ink-muted)" }}
                     />
                   )}
                   <h2 className="text-xs font-bold">{t("onboarding.deps.title")}</h2>
@@ -652,22 +680,36 @@ export function OnboardingDrawer({
                 <span
                   className="font-mono-tech shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
                   style={
-                    dp.done
+                    isDepDone
                       ? {
                           backgroundColor: "var(--kiln-sage-soft)",
                           color: "var(--kiln-sage)",
                         }
-                      : {
-                          backgroundColor: "var(--kiln-accent-soft)",
-                          color: "var(--kiln-accent)",
-                        }
+                      : isDepFailed
+                        ? {
+                            backgroundColor: "var(--kiln-danger-soft)",
+                            color: "var(--kiln-danger)",
+                          }
+                        : isDepCancelled
+                          ? {
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              color: "var(--kiln-ink-muted)",
+                            }
+                          : {
+                              backgroundColor: "var(--kiln-accent-soft)",
+                              color: "var(--kiln-accent)",
+                            }
                   }
                 >
-                  {dp.done
+                  {isDepDone
                     ? t("onboarding.deps.done")
-                    : pct !== null
-                      ? `${pct}%`
-                      : t("onboarding.deps.resolving")}
+                    : isDepFailed
+                      ? t("onboarding.deps.failed")
+                      : isDepCancelled
+                        ? t("onboarding.deps.cancelled")
+                        : pct !== null
+                          ? `${pct}%`
+                          : t("onboarding.deps.resolving")}
                 </span>
               </div>
 
@@ -681,8 +723,19 @@ export function OnboardingDrawer({
                     pct === null && isInstallingNow ? "animate-pulse" : ""
                   }`}
                   style={{
-                    width: pct !== null ? `${pct}%` : "35%",
-                    backgroundColor: dp.done ? "var(--kiln-sage)" : "var(--kiln-accent)",
+                    width:
+                      pct !== null
+                        ? `${pct}%`
+                        : isDepFailed || isDepCancelled
+                          ? "100%"
+                          : "35%",
+                    backgroundColor: isDepDone
+                      ? "var(--kiln-sage)"
+                      : isDepFailed
+                        ? "var(--kiln-danger)"
+                        : isDepCancelled
+                          ? "var(--kiln-ink-muted)"
+                          : "var(--kiln-accent)",
                   }}
                 />
               </div>

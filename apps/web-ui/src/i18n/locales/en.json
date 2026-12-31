@@ -380,6 +380,8 @@
       "title": "Dependency Installation",
       "resolving": "Resolving…",
       "done": "Dependencies ready",
+      "failed": "Install failed",
+      "cancelled": "Cancelled",
       "declared": "Declared {{count}}",
       "resolved": "Resolved {{count}}",
       "reused": "Cached {{count}}",

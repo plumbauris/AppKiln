@@ -380,6 +380,8 @@
       "title": "依赖安装进度",
       "resolving": "解析依赖中…",
       "done": "依赖已就绪",
+      "failed": "安装失败",
+      "cancelled": "已取消",
       "declared": "声明依赖 {{count}}",
       "resolved": "已解析 {{count}}",
       "reused": "缓存复用 {{count}}",

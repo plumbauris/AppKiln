@@ -197,7 +197,9 @@ impl DepProgressTracker {
             }
         }
 
-        // 5. uv / pip downloading or collecting a specific package:
+        // 5. pnpm 12 / uv / pip downloading or collecting a specific package:
+        //    "Downloading gifwrap@0.10.1: 5.89 MB/5.89 MB, done"
+        //    "Downloading @ffmpeg/core@0.12.10: 1.2 MB/3.4 MB"
         //    "Downloading customtkinter (296.1 KiB)"
         //    "Downloading numpy-2.1.3-cp312-win_amd64.whl (12.5 MB)"
         //    "Collecting flask>=3.0"
@@ -206,8 +208,8 @@ impl DepProgressTracker {
             .or_else(|| line.strip_prefix("Collecting "))
             .or_else(|| line.strip_prefix("Fetching "))
         {
-            if let Some(pkg) = parse_package_name_from_activity(rest) {
-                self.upsert_package(pkg, None, DepItemState::Downloading);
+            if let Some((pkg, ver)) = parse_package_from_activity(rest) {
+                self.upsert_package(pkg, ver, DepItemState::Downloading);
                 if line.starts_with("Downloading ") {
                     self.snapshot.downloaded = self.snapshot.downloaded.saturating_add(1);
                 }
@@ -339,12 +341,23 @@ fn extract_metric_after(line: &str, marker: &str) -> Option<u32> {
     parse_leading_u32(&line[pos + marker.len()..])
 }
 
-fn parse_package_name_from_activity(rest: &str) -> Option<String> {
+fn parse_package_from_activity(rest: &str) -> Option<(String, Option<String>)> {
     let first = rest.split_whitespace().next()?.trim();
     if first.is_empty() || first.starts_with("http://") || first.starts_with("https://") {
         return None;
     }
-    let clean = first
+    let trimmed = first.trim_end_matches(':');
+    // pnpm 12 tarball progress: "gifwrap@0.10.1:" or "@ffmpeg/core@0.12.10:"
+    if let Some(at_idx) = trimmed.rfind('@') {
+        if at_idx > 0 {
+            let name = &trimmed[..at_idx];
+            let ver = trimmed[at_idx + 1..].trim();
+            if is_plausible_pkg_name(name) && !ver.is_empty() {
+                return Some((name.to_string(), Some(ver.to_string())));
+            }
+        }
+    }
+    let clean = trimmed
         .split(['>', '<', '=', '~', '!', ';', '[', '('])
         .next()
         .unwrap_or_default()
@@ -359,7 +372,7 @@ fn parse_package_name_from_activity(rest: &str) -> Option<String> {
         clean
     };
     if is_plausible_pkg_name(clean) {
-        Some(clean.to_string())
+        Some((clean.to_string(), None))
     } else {
         None
     }
@@ -556,15 +569,27 @@ mod tests {
         assert!(tracker.ingest_line(
             "Progress: resolved 245, reused 180, downloaded 65, added 40"
         ));
+        assert!(tracker.ingest_line(
+            "Downloading gifwrap@0.10.1: 5.89 MB/5.89 MB, done"
+        ));
+        assert!(tracker.ingest_line(
+            "Downloading @ffmpeg/core@0.12.10: 1.2 MB/3.4 MB"
+        ));
         assert!(tracker.ingest_line("+ react 19.0.0"));
         assert!(tracker.ingest_line("+ @sveltejs/kit 2.5.0"));
 
         let mid = tracker.snapshot();
         assert_eq!(mid.resolved, 245);
         assert_eq!(mid.reused, 180);
-        assert_eq!(mid.downloaded, 65);
+        assert_eq!(mid.downloaded, 67);
         assert_eq!(mid.added, 40);
         assert!(!mid.done);
+        let gifwrap = mid.packages.iter().find(|p| p.name == "gifwrap").unwrap();
+        assert_eq!(gifwrap.state, DepItemState::Downloading);
+        assert_eq!(gifwrap.version.as_deref(), Some("0.10.1"));
+        let ffmpeg = mid.packages.iter().find(|p| p.name == "@ffmpeg/core").unwrap();
+        assert_eq!(ffmpeg.state, DepItemState::Downloading);
+        assert_eq!(ffmpeg.version.as_deref(), Some("0.12.10"));
         let react = mid.packages.iter().find(|p| p.name == "react").unwrap();
         assert_eq!(react.state, DepItemState::Installed);
         assert_eq!(react.version.as_deref(), Some("19.0.0"));

@@ -1961,6 +1961,9 @@ fn inject_streaming_progress_env(cmd: &str, env: &mut HashMap<String, String>) {
             if !has_ci(env, "npm_config_reporter") {
                 env.insert("npm_config_reporter".into(), "append-only".into());
             }
+            if !has_ci(env, "pnpm_config_reporter") {
+                env.insert("pnpm_config_reporter".into(), "append-only".into());
+            }
             if !has_ci(env, "CI") {
                 env.insert("CI".into(), "true".into());
             }
