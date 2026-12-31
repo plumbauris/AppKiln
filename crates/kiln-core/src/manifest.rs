@@ -20,6 +20,7 @@ pub const PROTECTED_MANIFEST_ENV_KEYS: &[&str] = &[
     "COMSPEC",
     "SYSTEMROOT",
     "WINDIR",
+    "PROGRAMDATA",
     "HOME",
     "USERPROFILE",
     "HOMEDRIVE",

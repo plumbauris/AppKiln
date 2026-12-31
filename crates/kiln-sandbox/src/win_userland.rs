@@ -615,7 +615,7 @@ fn strip_exe_suffix(name: &str) -> &str {
     }
 }
 
-fn strip_ansi_escapes(raw: &str) -> String {
+pub fn strip_ansi_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -641,7 +641,7 @@ fn strip_ansi_escapes(raw: &str) -> String {
             }
             continue;
         }
-        if !ch.is_control() || ch == '\t' {
+        if !ch.is_control() || ch == '\t' || ch == '\n' {
             out.push(ch);
         }
     }

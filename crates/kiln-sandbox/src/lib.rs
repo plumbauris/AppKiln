@@ -20,4 +20,4 @@ pub use runtime::{
     verify_same_volume_hardlink, ArchiveType, RuntimeAsset, RuntimeCatalog, RuntimeKind,
     RuntimeManager, RuntimeStatus,
 };
-pub use win_userland::WinUserlandSandbox;
+pub use win_userland::{strip_ansi_escapes, WinUserlandSandbox};

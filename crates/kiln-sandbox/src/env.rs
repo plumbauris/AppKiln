@@ -23,6 +23,7 @@ const HOST_SYSTEM_VARS: &[&str] = &[
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
     "SYSTEMDRIVE",
+    "ProgramData",
 ];
 
 pub struct EnvBuilder;
@@ -588,6 +589,9 @@ mod tests {
         assert_eq!(env["pnpm_config_strict_dep_builds"], "false");
         assert_eq!(env["NPM_CONFIG_REGISTRY"], CHINA_NPM_REGISTRY);
         assert_eq!(env["pnpm_config_registry"], CHINA_NPM_REGISTRY);
+        if let Ok(program_data) = std::env::var("ProgramData") {
+            assert_eq!(env["ProgramData"], program_data);
+        }
     }
 
     #[test]

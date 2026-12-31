@@ -15,8 +15,9 @@ use kiln_core::{
     WindowSpec,
 };
 use kiln_sandbox::{
-    CommandSpec, LaunchSpec, OutputLineSink, PortBroker, ProgressEvent, ProgressSink,
-    RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+    strip_ansi_escapes, CommandSpec, LaunchSpec, OutputLineSink, PortBroker, ProgressEvent,
+    ProgressSink, RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError,
+    SandboxHandleId,
 };
 use kiln_snapshot::SnapshotEngine;
 use serde::{Deserialize, Serialize};
@@ -2024,9 +2025,10 @@ fn read_log_tail_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usi
         &buf[..]
     };
     let raw = String::from_utf8_lossy(slice);
-    // Always redact BEFORE capping lines/bytes so secrets crossing truncation bounds never leak.
+    // Always redact BEFORE stripping ANSI or capping lines/bytes so secrets crossing truncation bounds never leak.
     let redacted = redactor.redact(&raw);
-    cap_tail_lines(&redacted, max_lines)
+    let cleaned = strip_ansi_escapes(&redacted);
+    cap_tail_lines(&cleaned, max_lines)
 }
 
 fn cap_tail_lines(text: &str, max_lines: usize) -> String {
