@@ -75,6 +75,7 @@ export function App() {
   const currentLocale: SupportedLocale = i18n.language === "en" ? "en" : "zh-CN";
   const i18nRef = useRef(i18n);
   i18nRef.current = i18n;
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   const companionParams = parseCompanionParams(search);
   const isStandaloneCompanion =
@@ -100,6 +101,7 @@ export function App() {
     if (window.location.pathname !== next || window.location.search) {
       window.history.pushState(null, "", next);
     }
+    mainScrollRef.current?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
     setRoute(next);
     setSearch("");
@@ -339,7 +341,7 @@ export function App() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex h-dvh flex-col overflow-hidden">
       <header
         data-tauri-drag-region
         onDoubleClick={(e) => {
@@ -347,7 +349,7 @@ export function App() {
           if ((e.target as HTMLElement | null)?.closest("button, a, input")) return;
           void getCurrentWindow().toggleMaximize();
         }}
-        className="kiln-drag-strip sticky top-0 z-10 border-b backdrop-blur-md"
+        className="kiln-drag-strip z-10 shrink-0 border-b backdrop-blur-md"
         style={{
           backgroundColor:
             "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
@@ -541,7 +543,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="flex-1">
+      <main ref={mainScrollRef} className="kiln-scroll min-h-0 flex-1 overflow-y-auto">
         {route === "/companion" ? (
           <div className="mx-auto max-w-3xl space-y-6 px-5 py-9">
             <section className="kiln-card rounded-2xl p-6 sm:p-8">

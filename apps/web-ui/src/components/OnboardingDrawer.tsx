@@ -352,7 +352,7 @@ export function OnboardingDrawer({
         </button>
       </div>
 
-      <div ref={bodyRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+      <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
         {/* Step Progress Indicator */}
         <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
           {STEP_SEQUENCE.map((step, idx) => {
@@ -860,7 +860,7 @@ export function OnboardingDrawer({
               stickToBottomRef.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
             }}
-            className="font-mono-tech max-h-80 min-h-40 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
+            className="kiln-scroll font-mono-tech max-h-80 min-h-40 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
             style={{
               backgroundColor: "var(--kiln-surface-muted)",
               borderColor: "var(--kiln-border)",
