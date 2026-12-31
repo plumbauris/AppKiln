@@ -104,7 +104,9 @@ fn main() {
                     if let Some(pill) =
                         window.app_handle().try_state::<Arc<PillWindowController>>()
                     {
-                        pill.inner().handle_window_destroyed(window.app_handle());
+                        let destroyed_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                        pill.inner()
+                            .handle_window_destroyed(window.app_handle(), destroyed_hwnd);
                     }
                 }
                 _ => {}

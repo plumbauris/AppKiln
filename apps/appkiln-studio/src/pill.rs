@@ -7,6 +7,7 @@ use kiln_window::{
 };
 use serde::Serialize;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -518,12 +519,35 @@ struct PillInner {
     blur_seq: u64,
     theme_refresh_seq: u64,
     window_gen: u64,
+    intentional_destroy_hwnds: HashSet<isize>,
 }
 
 impl PillInner {
     fn bump_window_gen(&mut self) -> u64 {
         self.window_gen = self.window_gen.wrapping_add(1);
         self.window_gen
+    }
+
+    fn mark_intentional_destroy(&mut self, hwnd: isize) {
+        if hwnd != 0 {
+            self.intentional_destroy_hwnds.insert(hwnd);
+        }
+    }
+
+    fn on_window_destroyed(&mut self, destroyed_hwnd: isize) -> Option<PillStateSnapshot> {
+        if destroyed_hwnd != 0 && self.intentional_destroy_hwnds.remove(&destroyed_hwnd) {
+            return None;
+        }
+        let changed = self.sm.visible || self.sm.expanded;
+        self.sm.visible = false;
+        self.sm.expanded = false;
+        self.sm.hover_revealed = false;
+        if changed {
+            self.bump_window_gen();
+            Some(self.sm.snapshot())
+        } else {
+            None
+        }
     }
 }
 
@@ -544,6 +568,7 @@ impl PillWindowController {
                 blur_seq: 0,
                 theme_refresh_seq: 0,
                 window_gen: 0,
+                intentional_destroy_hwnds: HashSet::new(),
             }),
         }
     }
@@ -760,19 +785,13 @@ impl PillWindowController {
         });
     }
 
-    pub fn handle_window_destroyed(&self, app_handle: &AppHandle) {
-        let (changed, snapshot) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let changed = inner.sm.visible || inner.sm.expanded;
-            inner.sm.visible = false;
-            inner.sm.expanded = false;
-            inner.sm.hover_revealed = false;
-            if changed {
-                inner.bump_window_gen();
-            }
-            (changed, inner.sm.snapshot())
-        };
-        if changed {
+    pub fn handle_window_destroyed(&self, app_handle: &AppHandle, destroyed_hwnd: isize) {
+        let snapshot = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_window_destroyed(destroyed_hwnd);
+        if let Some(snapshot) = snapshot {
             emit_pill_state(app_handle, &snapshot);
         }
     }
@@ -837,7 +856,7 @@ impl PillWindowController {
         };
 
         if !enabled {
-            destroy_pill_window_on_main_thread(app_handle);
+            self.destroy_pill_window_on_main_thread(app_handle, expected_gen);
         } else if !visible {
             hide_pill_window_on_main_thread(app_handle);
         } else {
@@ -975,18 +994,58 @@ impl PillWindowController {
 
         // Re-check generation after `.build()` because WebView2 init pumps messages and a newer
         // state transition (e.g., fullscreen occlusion or disable) may have superseded this op.
-        let still_current = {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            !inner.shutting_down
+        let win_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        let (still_current, must_destroy) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let current = !inner.shutting_down
                 && inner.window_gen == expected_gen
                 && inner.sm.enabled
-                && inner.sm.visible
+                && inner.sm.visible;
+            let destroy_new = !current && (inner.shutting_down || !inner.sm.enabled);
+            if destroy_new {
+                inner.mark_intentional_destroy(win_hwnd);
+            }
+            (current, destroy_new)
         };
         if !still_current {
+            if must_destroy && window.destroy().is_err() && win_hwnd != 0 {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .intentional_destroy_hwnds
+                    .remove(&win_hwnd);
+            }
             return;
         }
 
         apply_pill_geometry(&window, app_handle, visual_state, focus);
+    }
+
+    fn destroy_pill_window_on_main_thread(&self, app_handle: &AppHandle, expected_gen: u64) {
+        let Some(window) = app_handle.get_webview_window(PILL_WINDOW_LABEL) else {
+            return;
+        };
+        let win_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        let should_destroy = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.window_gen != expected_gen || inner.sm.enabled {
+                false
+            } else {
+                inner.mark_intentional_destroy(win_hwnd);
+                true
+            }
+        };
+        if !should_destroy {
+            return;
+        }
+        hide_pill_window_on_main_thread(app_handle);
+        if window.destroy().is_err() && win_hwnd != 0 {
+            self.inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .intentional_destroy_hwnds
+                .remove(&win_hwnd);
+        }
     }
 
     /// Cleanly terminates the Win32 message thread, releasing `UnhookWinEvent`,
@@ -1032,13 +1091,6 @@ fn hide_pill_window_on_main_thread(app_handle: &AppHandle) {
         } else {
             let _ = window.hide();
         }
-    }
-}
-
-fn destroy_pill_window_on_main_thread(app_handle: &AppHandle) {
-    if let Some(window) = app_handle.get_webview_window(PILL_WINDOW_LABEL) {
-        hide_pill_window_on_main_thread(app_handle);
-        let _ = window.destroy();
     }
 }
 
@@ -1756,5 +1808,62 @@ mod tests {
         let guard3 = try_acquire_single_instance(&pipe)
             .expect("re-acquire after drop should succeed");
         assert!(guard3.is_some(), "mutex must be acquirable after guard drops");
+    }
+
+    #[test]
+    fn intentional_destroy_does_not_clobber_concurrent_reenable() {
+        let controller = PillWindowController::new();
+        let old_hwnd: isize = 0x1234;
+        let unexpected_hwnd: isize = 0x5678;
+
+        // 1. Initial enable -> disable transition.
+        let disable_gen = {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.sm.set_enabled(true);
+            inner.bump_window_gen();
+            inner.sm.set_enabled(false);
+            inner.bump_window_gen()
+        };
+
+        // 2. Main thread validates disable_gen and marks old_hwnd as intentional destroy.
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            assert_eq!(inner.window_gen, disable_gen);
+            assert!(!inner.sm.enabled);
+            inner.mark_intentional_destroy(old_hwnd);
+        }
+
+        // 3. Before WindowEvent::Destroyed arrives, a worker thread re-enables the pill.
+        let enable_gen = {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.sm.set_enabled(true);
+            inner.bump_window_gen()
+        };
+
+        // 4. Delayed Destroyed event for old_hwnd must be ignored without changing state or gen.
+        let ignored = controller
+            .inner
+            .lock()
+            .unwrap()
+            .on_window_destroyed(old_hwnd);
+        assert!(ignored.is_none());
+        {
+            let inner = controller.inner.lock().unwrap();
+            assert_eq!(inner.window_gen, enable_gen);
+            assert!(inner.sm.enabled);
+            assert!(inner.sm.visible);
+            assert!(inner.intentional_destroy_hwnds.is_empty());
+        }
+
+        // 5. An unexpected Destroyed event for a different HWND still clears visibility and bumps gen.
+        let unexpected = controller
+            .inner
+            .lock()
+            .unwrap()
+            .on_window_destroyed(unexpected_hwnd)
+            .expect("unexpected destroy should produce state snapshot");
+        assert!(!unexpected.visible);
+        assert!(!unexpected.expanded);
+        assert_eq!(controller.inner.lock().unwrap().window_gen, enable_gen + 1);
     }
 }
