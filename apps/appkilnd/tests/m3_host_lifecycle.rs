@@ -978,3 +978,189 @@ async fn uninstall_app_unlinks_junction_sandbox_without_touching_external_target
     assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
     daemon.wait_and_cleanup();
 }
+
+#[tokio::test]
+async fn concurrent_install_app_for_same_display_name_creates_distinct_shortcuts_without_clobbering()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let tmp_desktop = tmp.path().join("Desktop");
+    let tmp_start_menu = tmp.path().join("StartMenuAppKiln");
+    fs::create_dir_all(&tmp_desktop).unwrap();
+    fs::create_dir_all(&tmp_start_menu).unwrap();
+
+    seed_web_app(&root, "same-one", "Shared Name", AppState::Draft, None, true);
+    seed_web_app(&root, "same-two", "Shared Name", AppState::Draft, None, true);
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m3-same-name-{}", uuid::Uuid::new_v4());
+    let daemon = spawn_daemon(&pipe, &root, &tmp_desktop, &tmp_start_menu, 3);
+    let mut client1 = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let mut client2 = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let daemon_pid = client1.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let req1 = client1.call(
+        "install_app",
+        json!({
+            "app_id": "same-one",
+            "create_desktop_shortcut": true,
+            "create_start_menu_shortcut": true,
+        }),
+    );
+    let req2 = client2.call(
+        "install_app",
+        json!({
+            "app_id": "same-two",
+            "create_desktop_shortcut": true,
+            "create_start_menu_shortcut": true,
+        }),
+    );
+    let (res1, res2) = tokio::try_join!(req1, req2).unwrap();
+
+    let desktop_lnks = list_lnk_files(&tmp_desktop);
+    let start_menu_lnks = list_lnk_files(&tmp_start_menu);
+    assert_eq!(desktop_lnks.len(), 2, "expected 2 desktop .lnk files: {desktop_lnks:?}");
+    assert_eq!(start_menu_lnks.len(), 2, "expected 2 start menu .lnk files: {start_menu_lnks:?}");
+
+    let mut desktop_args: Vec<String> = desktop_lnks
+        .iter()
+        .map(|p| read_shortcut_info(p).unwrap().arguments.trim().to_string())
+        .collect();
+    desktop_args.sort();
+    assert_eq!(desktop_args, vec!["--app same-one", "--app same-two"]);
+
+    let mut start_args: Vec<String> = start_menu_lnks
+        .iter()
+        .map(|p| read_shortcut_info(p).unwrap().arguments.trim().to_string())
+        .collect();
+    start_args.sort();
+    assert_eq!(start_args, vec!["--app same-one", "--app same-two"]);
+
+    let mut p1: Vec<String> = res1["shortcut_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_lowercase())
+        .collect();
+    let mut p2: Vec<String> = res2["shortcut_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_lowercase())
+        .collect();
+    p1.sort();
+    p2.sort();
+    assert_eq!(p1.len(), 2);
+    assert_eq!(p2.len(), 2);
+    assert!(p1.iter().all(|p| !p2.contains(p)), "shortcut_paths overlapped: {p1:?} vs {p2:?}");
+
+    let apps = client1.call("list_apps", json!({})).await.unwrap();
+    let app_list = apps["apps"].as_array().unwrap();
+    for (id, expected) in [("same-one", p1), ("same-two", p2)] {
+        let rec = app_list.iter().find(|a| a["id"] == id).unwrap();
+        let mut stored: Vec<String> = rec["shortcutPaths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_lowercase())
+            .collect();
+        stored.sort();
+        assert_eq!(stored, expected, "registry shortcut_paths mismatch for {id}");
+    }
+
+    client1.call("shutdown", json!({})).await.unwrap();
+    drop(client1);
+    drop(client2);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
+    daemon.wait_and_cleanup();
+}
+
+#[tokio::test]
+async fn run_disk_saver_rejects_overlap_with_active_install_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let tmp_desktop = tmp.path().join("Desktop");
+    let tmp_start_menu = tmp.path().join("StartMenuAppKiln");
+    fs::create_dir_all(&tmp_desktop).unwrap();
+    fs::create_dir_all(&tmp_start_menu).unwrap();
+
+    let (_sandbox_dir, workspace_dir, _manifest) =
+        seed_web_app(&root, "slowbuild", "Slow Build", AppState::Draft, None, true);
+    let started_flag = tmp.path().join("build_started.flag");
+    let release_flag = tmp.path().join("build_release.flag");
+    let started_lit = serde_json::to_string(&started_flag.to_string_lossy().to_string()).unwrap();
+    let release_lit = serde_json::to_string(&release_flag.to_string_lossy().to_string()).unwrap();
+    fs::write(
+        workspace_dir.join("build.js"),
+        format!(
+            r#"const fs = require('fs');
+fs.writeFileSync({started_lit}, '1');
+const deadline = Date.now() + 8000;
+while (!fs.existsSync({release_lit}) && Date.now() < deadline) {{
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+}}
+fs.mkdirSync('dist', {{ recursive: true }});
+fs.writeFileSync('dist/index.html', '<h1>SLOW_OK</h1>');
+"#
+        ),
+    )
+    .unwrap();
+
+    let pipe = format!(r"\\.\pipe\appkilnd-m3-saver-overlap-{}", uuid::Uuid::new_v4());
+    let daemon = spawn_daemon(&pipe, &root, &tmp_desktop, &tmp_start_menu, 3);
+    let mut client1 = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let mut client2 = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let daemon_pid = client1.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let install_task = tokio::spawn(async move {
+        client1
+            .call(
+                "install_app",
+                json!({
+                    "app_id": "slowbuild",
+                    "create_desktop_shortcut": false,
+                    "create_start_menu_shortcut": false,
+                }),
+            )
+            .await
+            .map(|res| (client1, res))
+    });
+
+    let wait_deadline = Instant::now() + Duration::from_secs(8);
+    while !started_flag.exists() && Instant::now() < wait_deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(started_flag.exists(), "slow build.js did not start in time");
+
+    let err = client2.call("run_disk_saver", json!({})).await.unwrap_err();
+    match err {
+        IpcError::Rpc(rpc_err) => {
+            assert_eq!(rpc_err.code, -32600, "unexpected RPC error: {rpc_err}");
+        }
+        other => panic!("expected RPC invalid_request error, got: {other}"),
+    }
+
+    fs::write(&release_flag, b"go").unwrap();
+    let (mut client1, install_res) = install_task.await.unwrap().unwrap();
+    assert_eq!(install_res["app"]["state"], "installed");
+
+    let ok_report = client2.call("run_disk_saver", json!({})).await.unwrap();
+    assert!(ok_report.get("reclaimed_bytes").is_some());
+
+    client1.call("shutdown", json!({})).await.unwrap();
+    drop(client1);
+    drop(client2);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(5)).await);
+    daemon.wait_and_cleanup();
+}

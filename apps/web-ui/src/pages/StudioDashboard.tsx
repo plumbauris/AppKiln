@@ -1037,7 +1037,7 @@ export function StudioDashboard({
 
                       <button
                         type="button"
-                        disabled={isBusy || isUninstalling}
+                        disabled={isBusy}
                         onClick={() => setUninstallTarget(app)}
                         className="ms-auto inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
                         style={{
@@ -1046,7 +1046,11 @@ export function StudioDashboard({
                         }}
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
-                        <span>{t("apps.actions.uninstall")}</span>
+                        <span>
+                          {isUninstalling
+                            ? t("apps.actions.retryUninstall")
+                            : t("apps.actions.uninstall")}
+                        </span>
                       </button>
                     </div>
                   </div>

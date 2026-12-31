@@ -276,6 +276,31 @@ impl CompanionSessionManager {
             .is_empty()
     }
 
+    pub fn has_active_activity(&self) -> bool {
+        if !self
+            .maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+        {
+            return true;
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .any(|entry| {
+                entry.active_turn_id.is_some()
+                    || entry.active_cancel.is_some()
+                    || matches!(
+                        entry.status,
+                        CompanionStatus::Running
+                            | CompanionStatus::AwaitingApproval
+                            | CompanionStatus::Rebuilding
+                    )
+            })
+    }
+
     pub fn has_session(&self, app_id: &str) -> bool {
         self.sessions
             .lock()
@@ -1216,5 +1241,55 @@ mod tests {
         assert!(!out.contains("my-secret-value-123"));
         assert!(!out.contains("kiln-tok-abc_123"));
         assert!(out.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn has_active_activity_distinguishes_idle_from_active_turns_rebuilds_and_maintenance() {
+        let manager = CompanionSessionManager::new();
+        assert!(!manager.has_active_activity());
+
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            sessions.insert(
+                "demo".into(),
+                CompanionSessionEntry::new(
+                    "demo".into(),
+                    "Demo".into(),
+                    AppKind::Web,
+                    ServeMode::DevServer,
+                    false,
+                    None,
+                ),
+            );
+        }
+        assert!(
+            !manager.has_active_activity(),
+            "idle session must not be reported as active activity"
+        );
+
+        let guard = manager.begin_maintenance("demo").unwrap();
+        assert!(manager.has_active_activity());
+        drop(guard);
+        assert!(!manager.has_active_activity());
+
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            sessions.get_mut("demo").unwrap().status = CompanionStatus::AwaitingApproval;
+        }
+        assert!(manager.has_active_activity());
+
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            sessions.get_mut("demo").unwrap().status = CompanionStatus::Rebuilding;
+        }
+        assert!(manager.has_active_activity());
+
+        {
+            let mut sessions = manager.sessions.lock().unwrap();
+            let entry = sessions.get_mut("demo").unwrap();
+            entry.status = CompanionStatus::Idle;
+            entry.active_turn_id = Some("turn-1".into());
+        }
+        assert!(manager.has_active_activity());
     }
 }

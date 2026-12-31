@@ -267,9 +267,17 @@ fn encode_custom_icon_bytes(path: &Path, bytes: &[u8]) -> Result<(Vec<u8>, IconS
 }
 
 fn is_valid_ico(bytes: &[u8]) -> bool {
-    ico::IconDir::read(Cursor::new(bytes))
-        .map(|dir| !dir.entries().is_empty())
-        .unwrap_or(false)
+    let Ok(dir) = ico::IconDir::read(Cursor::new(bytes)) else {
+        return false;
+    };
+    let Some(entry) = dir
+        .entries()
+        .iter()
+        .max_by_key(|e| u64::from(e.width()) * u64::from(e.height()))
+    else {
+        return false;
+    };
+    matches!(entry.decode(), Ok(image) if image.width() > 0 && image.height() > 0)
 }
 
 fn convert_png_bytes_to_ico(bytes: &[u8]) -> Result<Vec<u8>, HostError> {

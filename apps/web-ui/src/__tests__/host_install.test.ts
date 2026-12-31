@@ -189,5 +189,7 @@ describe("M3 i18n namespaces", () => {
       ).toBe(true);
     }
     expect(zhKeys.sort()).toEqual(enKeys.sort());
+    expect(zhCN.apps.actions.retryUninstall.trim().length).toBeGreaterThan(0);
+    expect(en.apps.actions.retryUninstall.trim().length).toBeGreaterThan(0);
   });
 });

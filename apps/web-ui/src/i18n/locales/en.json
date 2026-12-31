@@ -206,7 +206,8 @@
       "deleting": "Deleting…",
       "install": "Install",
       "shortcuts": "Shortcuts",
-      "uninstall": "Uninstall"
+      "uninstall": "Uninstall",
+      "retryUninstall": "Retry Uninstall"
     },
     "shortcutCount": "{{count}} shortcut(s)",
     "storageLabel": "{{size}}",

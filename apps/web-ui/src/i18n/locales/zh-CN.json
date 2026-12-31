@@ -206,7 +206,8 @@
       "deleting": "删除中…",
       "install": "固化安装",
       "shortcuts": "快捷方式",
-      "uninstall": "彻底卸载"
+      "uninstall": "彻底卸载",
+      "retryUninstall": "重试卸载"
     },
     "shortcutCount": "{{count}} 个快捷方式",
     "storageLabel": "占用 {{size}}",

@@ -368,9 +368,69 @@ fn icon_pipeline_extracts_ico_converts_png_generates_fallback_and_blocks_symlink
         serde_json::to_value(IconSource::ConvertedPng).unwrap(),
         serde_json::json!("converted_png")
     );
-    assert_eq!(
-        serde_json::to_value(IconSource::GeneratedFallback).unwrap(),
-        serde_json::json!("generated_fallback")
+    assert!(
+        serde_json::to_value(IconSource::GeneratedFallback).unwrap()
+            == serde_json::json!("generated_fallback")
+    );
+}
+
+#[test]
+fn ensure_app_icon_rejects_valid_header_corrupt_payload_ico() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Build a structurally valid single-entry .ico, then corrupt its image payload bytes
+    // while keeping the 6-byte ICONDIR header and 16-byte ICONDIRENTRY intact.
+    let valid_ico_path = tmp.path().join("valid.ico");
+    write_test_ico(&valid_ico_path, 32, [10, 120, 200, 255]);
+    let mut corrupt_ico = fs::read(&valid_ico_path).unwrap();
+    assert!(corrupt_ico.len() > 22, "expected header + entry + payload");
+    for byte in &mut corrupt_ico[22..] {
+        *byte = 0xFF;
+    }
+    assert!(
+        ico::IconDir::read(Cursor::new(&corrupt_ico)).is_ok_and(|d| !d.entries().is_empty()),
+        "test fixture must keep a valid ICO directory header"
+    );
+    assert!(
+        ico::IconDir::read(Cursor::new(&corrupt_ico))
+            .unwrap()
+            .entries()[0]
+            .decode()
+            .is_err(),
+        "test fixture payload must fail decode"
+    );
+
+    // (a) Auto-discovery with corrupt public/favicon.ico + valid icon.png falls back to PNG.
+    let sb_with_png = tmp.path().join("sb_corrupt_with_png");
+    fs::create_dir_all(sb_with_png.join("workspace/public")).unwrap();
+    fs::write(sb_with_png.join("workspace/public/favicon.ico"), &corrupt_ico).unwrap();
+    write_test_png(
+        &sb_with_png.join("workspace/icon.png"),
+        64,
+        64,
+        [220, 80, 40, 255],
+    );
+    let res_png = ensure_app_icon(&sb_with_png, "corruptpng", "CorruptIcoWithPng", None).unwrap();
+    assert_eq!(res_png.source, IconSource::ConvertedPng);
+
+    // (b) Auto-discovery with corrupt public/favicon.ico and no PNG falls back to generated icon.
+    let sb_no_png = tmp.path().join("sb_corrupt_no_png");
+    fs::create_dir_all(sb_no_png.join("workspace/public")).unwrap();
+    fs::write(sb_no_png.join("workspace/public/favicon.ico"), &corrupt_ico).unwrap();
+    let res_fb = ensure_app_icon(&sb_no_png, "corruptfb", "CorruptIcoFallback", None).unwrap();
+    assert_eq!(res_fb.source, IconSource::GeneratedFallback);
+
+    // (c) Explicit custom_icon_rel pointing at corrupt .ico fails fast with HostError::Icon.
+    let err = ensure_app_icon(
+        &sb_no_png,
+        "corruptfb",
+        "CorruptIcoFallback",
+        Some("public/favicon.ico"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, HostError::Icon(_)),
+        "expected HostError::Icon for corrupt custom .ico, got {err:?}"
     );
 }
 

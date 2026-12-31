@@ -222,6 +222,12 @@ struct UninstallAppResult {
     reclaimed_bytes: u64,
 }
 
+struct HostOpGuard<'a> {
+    // Drop order is declaration order: decrement in_flight_host_ops before releasing the gate.
+    _in_flight: InFlightGuard,
+    _ds_read: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
 struct DaemonHandler {
     gateway: Arc<GatewayHolder>,
     supervisor: Arc<ManagedAppSupervisor>,
@@ -231,7 +237,9 @@ struct DaemonHandler {
     in_flight_imports: Arc<AtomicUsize>,
     in_flight_host_ops: Arc<AtomicUsize>,
     shortcut_roots_override: Option<ShortcutRoots>,
+    shortcut_lock: Mutex<()>,
     disk_saver_lock: Mutex<()>,
+    disk_saver_gate: tokio::sync::RwLock<()>,
     settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
@@ -254,10 +262,13 @@ impl DaemonHandler {
             Settings,
             RuntimeManager,
             Arc<StdMutex<RegistryDb>>,
-            InFlightGuard,
+            HostOpGuard<'_>,
         ),
         RpcError,
     > {
+        let ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let mut state = self.state.lock().await;
         if self.supervisor.is_shutting_down() {
             return Err(RpcError::invalid_request("daemon is shutting down"));
@@ -265,8 +276,11 @@ impl DaemonHandler {
         state.touch_activity();
         let ctx = require_context(&state)?;
         self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
-        let guard = InFlightGuard {
-            counter: Arc::clone(&self.in_flight_host_ops),
+        let guard = HostOpGuard {
+            _in_flight: InFlightGuard {
+                counter: Arc::clone(&self.in_flight_host_ops),
+            },
+            _ds_read: ds_read,
         };
         Ok((
             ctx.root.clone(),
@@ -326,6 +340,9 @@ impl DaemonHandler {
     }
 
     async fn handle_import_source(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let source = parse_import_source(&params)?;
         let preferred_name = optional_trimmed_str(&params, "name")?;
 
@@ -533,6 +550,9 @@ impl DaemonHandler {
     }
 
     async fn handle_launch_app(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
         let (root, settings, _, registry) = self.snapshot_context().await?;
@@ -751,6 +771,9 @@ impl DaemonHandler {
     }
 
     async fn handle_open_companion_session(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let maint_guard = self
             .companion
@@ -825,6 +848,9 @@ impl DaemonHandler {
     }
 
     async fn handle_close_companion_session(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let Some((plan, _maint_guard)) = self
             .companion
@@ -926,6 +952,9 @@ impl DaemonHandler {
     }
 
     async fn handle_send_companion_message(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         if self.supervisor.is_deleting(&app_id) {
             return Err(RpcError::invalid_request(format!(
@@ -1062,6 +1091,9 @@ impl DaemonHandler {
     }
 
     async fn handle_trigger_app_rebuild(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let _maint_guard = self
             .companion
@@ -1126,6 +1158,9 @@ impl DaemonHandler {
     }
 
     async fn handle_rollback_app_snapshot(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let target_rev = required_non_empty_str(&params, "target_rev")?.to_string();
         let restore_data = optional_bool(&params, "restore_data")?.unwrap_or(false);
@@ -1486,6 +1521,8 @@ impl DaemonHandler {
             )
         })?;
 
+        // Serialize cross-app shortcut creation + registry commit across shared Desktop/Start Menu dirs.
+        let _shortcut_guard = self.shortcut_lock.lock().await;
         let created_paths: Vec<PathBuf> = if want_shortcuts {
             let req = ShortcutRequest {
                 app_id: app_id.clone(),
@@ -1538,6 +1575,7 @@ impl DaemonHandler {
             "failed to persist installed app record",
         )
         .await?;
+        drop(_shortcut_guard);
 
         if let Some(dist_dir) = built_dist_dir {
             if !self.companion.has_session(&app_id)
@@ -1639,7 +1677,7 @@ impl DaemonHandler {
             None
         };
 
-        let created_paths: Vec<PathBuf> = if want_shortcuts {
+        let prepared_shortcut_req = if want_shortcuts {
             let is_real_sandbox = fs::symlink_metadata(&sandbox_dir)
                 .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
                 .unwrap_or(false);
@@ -1664,7 +1702,7 @@ impl DaemonHandler {
                 .map_err(|e| RpcError::internal(format!("failed to prepare app icon: {e}")))?
                 .icon_path
             };
-            let req = ShortcutRequest {
+            Some(ShortcutRequest {
                 app_id: app_id.clone(),
                 app_name: app_record.name.clone(),
                 launcher_exe,
@@ -1673,7 +1711,14 @@ impl DaemonHandler {
                     create_desktop: create_desktop_shortcut,
                     create_start_menu: create_start_menu_shortcut,
                 },
-            };
+            })
+        } else {
+            None
+        };
+
+        // Serialize cross-app shortcut creation + registry commit across shared Desktop/Start Menu dirs.
+        let _shortcut_guard = self.shortcut_lock.lock().await;
+        let created_paths: Vec<PathBuf> = if let Some(req) = prepared_shortcut_req {
             let roots_for_create = shortcut_roots
                 .clone()
                 .expect("resolved above when want_shortcuts is true");
@@ -1702,6 +1747,7 @@ impl DaemonHandler {
             "failed to persist updated shortcuts",
         )
         .await?;
+        drop(_shortcut_guard);
 
         self.touch_activity().await;
         let result = UpdateShortcutsResult {
@@ -1732,18 +1778,58 @@ impl DaemonHandler {
     }
 
     async fn handle_run_disk_saver(&self) -> Result<Value, RpcError> {
-        let (root, settings, runtime_manager, _, _host_guard) = self.begin_host_op().await?;
         let _prune_guard = self
             .disk_saver_lock
             .try_lock()
             .map_err(|_| RpcError::invalid_request("Disk Saver cleanup is already running"))?;
+        let _ds_write = self.disk_saver_gate.try_write().map_err(|_| {
+            RpcError::invalid_request(
+                "cannot run Disk Saver while an app launch, import, host, runtime, or Companion operation is active",
+            )
+        })?;
 
-        let mut running_set: HashSet<String> =
-            self.supervisor.running_app_ids().into_iter().collect();
-        {
-            let state = self.state.lock().await;
+        let (root, settings, runtime_manager, _host_guard, running_set) = {
+            let mut state = self.state.lock().await;
+            if self.supervisor.is_shutting_down() {
+                return Err(RpcError::invalid_request("daemon is shutting down"));
+            }
+            if self.jobs.has_active_jobs() {
+                return Err(RpcError::invalid_request(
+                    "cannot run Disk Saver while an onboarding job is active",
+                ));
+            }
+            if self.has_active_imports() {
+                return Err(RpcError::invalid_request(
+                    "cannot run Disk Saver while a source import is active",
+                ));
+            }
+            if self.has_active_host_ops() {
+                return Err(RpcError::invalid_request(
+                    "cannot run Disk Saver while another host operation is active",
+                ));
+            }
+            if self.companion.has_active_activity() {
+                return Err(RpcError::invalid_request(
+                    "cannot run Disk Saver while a Companion turn, rebuild, or maintenance operation is active",
+                ));
+            }
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+            let guard = InFlightGuard {
+                counter: Arc::clone(&self.in_flight_host_ops),
+            };
+            let mut running_set: HashSet<String> =
+                self.supervisor.running_app_ids().into_iter().collect();
             running_set.extend(state.running_apps.keys().cloned());
-        }
+            (
+                ctx.root.clone(),
+                ctx.settings.clone(),
+                ctx.runtime_manager.clone(),
+                guard,
+                running_set,
+            )
+        };
         let mut running_app_ids: Vec<String> = running_set.into_iter().collect();
         running_app_ids.sort();
 
@@ -1841,6 +1927,7 @@ impl DaemonHandler {
 
         let removed_shortcuts: Vec<String> = if !stored_shortcut_paths.is_empty() {
             let shortcut_roots = self.resolve_shortcut_roots().await?;
+            let _shortcut_guard = self.shortcut_lock.lock().await;
             tokio::task::spawn_blocking(move || {
                 remove_shortcuts(&stored_shortcut_paths, &shortcut_roots)
             })
@@ -1909,6 +1996,9 @@ impl DaemonHandler {
     }
 
     async fn handle_ensure_runtime(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
         let raw_kind = required_non_empty_str(&params, "kind")?;
         let kind = parse_runtime_kind(raw_kind)?;
         let (_, settings, runtime_manager, _) = self.snapshot_context().await?;
@@ -2093,6 +2183,11 @@ impl DaemonHandler {
                 }))
             }
             "register_running_app" => {
+                let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+                    RpcError::invalid_request(
+                        "Disk Saver cleanup is currently running; retry shortly",
+                    )
+                })?;
                 let raw_app_id = required_non_empty_str(&params, "app_id")?;
                 let app_id = validate_and_normalize_app_id(raw_app_id)?;
                 let pid = required_pid(&params, "pid")?;
@@ -2221,7 +2316,9 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         in_flight_imports: Arc::clone(&in_flight_imports),
         in_flight_host_ops: Arc::clone(&in_flight_host_ops),
         shortcut_roots_override: config.shortcut_roots_override,
+        shortcut_lock: Mutex::new(()),
         disk_saver_lock: Mutex::new(()),
+        disk_saver_gate: tokio::sync::RwLock::new(()),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
@@ -2927,5 +3024,139 @@ mod tests {
         assert_eq!(parse_runtime_kind("mingit").unwrap(), RuntimeKind::MinGit);
         assert_eq!(parse_runtime_kind("git").unwrap(), RuntimeKind::MinGit);
         assert!(parse_runtime_kind("ruby").is_err());
+    }
+
+    #[tokio::test]
+    async fn run_disk_saver_rejects_active_operations_and_blocks_concurrent_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Kiln");
+        let kiln_root = KilnRoot::new(root_path).unwrap();
+        let ctx = KilnContext::open(kiln_root).unwrap();
+        let initial_settings = ctx.settings.clone();
+        let initial_driver = Arc::new(WinUserlandSandbox::new(
+            ctx.root.clone(),
+            ctx.settings.clone(),
+        ));
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let shutdown = CancellationToken::new();
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(initial_driver),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-ds-unit".into(),
+            shutdown.clone(),
+        ));
+        let handler = DaemonHandler {
+            gateway: Arc::clone(&gateway),
+            supervisor: Arc::clone(&supervisor),
+            jobs: OnboardingJobManager::new(),
+            window_hub: WindowHub::new(),
+            companion: CompanionSessionManager::new(),
+            in_flight_imports: Arc::new(AtomicUsize::new(0)),
+            in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
+            shortcut_roots_override: None,
+            shortcut_lock: Mutex::new(()),
+            disk_saver_lock: Mutex::new(()),
+            disk_saver_gate: tokio::sync::RwLock::new(()),
+            settings_cache: Arc::new(StdMutex::new(initial_settings)),
+            shutdown,
+            state: Mutex::new(DaemonState {
+                context: Some(ctx),
+                explicit_root: true,
+                bootstrap_path: None,
+                idle_secs_override: None,
+                active_clients: HashMap::new(),
+                running_apps: HashMap::new(),
+                last_activity: Instant::now(),
+            }),
+        };
+
+        // 1. Active import rejects Disk Saver.
+        handler.in_flight_imports.fetch_add(1, Ordering::SeqCst);
+        let err = handler.handle_run_disk_saver().await.unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("import"), "unexpected error: {err}");
+        handler.in_flight_imports.fetch_sub(1, Ordering::SeqCst);
+
+        // 2. Active onboarding job rejects Disk Saver.
+        handler.jobs.insert_active_job_for_test("job-1", "demo");
+        let err = handler.handle_run_disk_saver().await.unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("onboarding"), "unexpected error: {err}");
+        handler.jobs.remove_job_for_test("job-1");
+
+        // 3. Active host op (holding read gate + in_flight_host_ops) rejects Disk Saver.
+        let host_op = handler.begin_host_op().await.unwrap();
+        let err = handler.handle_run_disk_saver().await.unwrap_err();
+        assert_eq!(err.code, -32600);
+        drop(host_op);
+
+        // 4. Active Companion maintenance guard rejects Disk Saver.
+        let maint = handler.companion.begin_maintenance("demo").unwrap();
+        let err = handler.handle_run_disk_saver().await.unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("Companion"), "unexpected error: {err}");
+        drop(maint);
+
+        // 5. Companion Rebuilding status (even without maintenance guard) rejects Disk Saver.
+        let open_guard = handler.companion.begin_maintenance("demo").unwrap();
+        handler
+            .companion
+            .open_session_under_guard(
+                &open_guard,
+                &supervisor,
+                "demo",
+                "Demo",
+                AppKind::Web,
+                ServeMode::DevServer,
+                false,
+                vec![],
+                None,
+            )
+            .unwrap();
+        drop(open_guard);
+        let (_plan, close_guard) = handler.companion.begin_close("demo").unwrap().unwrap();
+        drop(close_guard);
+        let err = handler.handle_run_disk_saver().await.unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("Companion"), "unexpected error: {err}");
+        handler.companion.finish_close("demo");
+
+        // 6. While Disk Saver holds the exclusive gate, concurrent launch/import/host/Companion ops
+        //    and register_running_app are rejected cleanly without deadlocking.
+        let ds_write = handler.disk_saver_gate.write().await;
+        for (method, params) in [
+            ("launch_app", json!({ "app_id": "demo" })),
+            (
+                "import_source",
+                json!({ "source_type": "template", "template_id": "blank-web" }),
+            ),
+            ("open_companion_session", json!({ "app_id": "demo" })),
+            ("close_companion_session", json!({ "app_id": "demo" })),
+            (
+                "send_companion_message",
+                json!({ "app_id": "demo", "prompt": "hi" }),
+            ),
+            ("trigger_app_rebuild", json!({ "app_id": "demo" })),
+            (
+                "rollback_app_snapshot",
+                json!({ "app_id": "demo", "target_rev": "HEAD" }),
+            ),
+            ("ensure_runtime", json!({ "kind": "node" })),
+            ("register_running_app", json!({ "app_id": "demo", "pid": 1234 })),
+            ("run_disk_saver", json!({})),
+        ] {
+            let err = handler.handle(method, params).await.unwrap_err();
+            assert_eq!(err.code, -32600, "{method} returned unexpected error: {err}");
+        }
+        drop(ds_write);
+
+        // 7. Once everything is idle, Disk Saver runs cleanly.
+        let ok = handler.handle_run_disk_saver().await.unwrap();
+        assert_eq!(ok["reclaimed_bytes"], 0);
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
     }
 }

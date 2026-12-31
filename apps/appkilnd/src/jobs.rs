@@ -110,6 +110,43 @@ impl OnboardingJobManager {
             .any(|entry| !entry.finished)
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_active_job_for_test(&self, job_id: &str, app_id: &str) {
+        let (done_tx, done_rx) = watch::channel(false);
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.insert(
+            job_id.to_string(),
+            JobEntry {
+                job_id: job_id.to_string(),
+                app_id: app_id.to_string(),
+                phase: OnboardingPhase::Scanning,
+                logs: VecDeque::new(),
+                compatibility: None,
+                pending_approval: None,
+                approval_tx: None,
+                pending_secrets: None,
+                secrets_tx: None,
+                error: None,
+                origin: None,
+                cancel: CancellationToken::new(),
+                finished: false,
+                done_tx,
+                done_rx,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_job_for_test(&self, job_id: &str) {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(job_id);
+    }
+
     pub fn get_job(&self, job_id: &str) -> Option<OnboardingJobSnapshot> {
         self.jobs
             .lock()
