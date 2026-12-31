@@ -2,7 +2,7 @@ use crate::commands::StudioState;
 use kiln_core::Settings;
 use kiln_ipc::{studio_message_window_class, STUDIO_WM_QUIT, STUDIO_WM_SHOW_MAIN};
 use kiln_window::{
-    apply_window_backdrop, backdrop_support_for_build, compute_pill_rect,
+    apply_window_backdrop, backdrop_support_for_build, compute_pill_dock_rect,
     detect_fullscreen_occlusion, detect_windows_build, get_monitor_work_area, get_window_dpi,
     BackdropKind, PillVisualState, RectPx, WindowCornerStyle, WindowsBackdropSupport,
 };
@@ -560,6 +560,7 @@ struct PillInner {
     blur_seq: u64,
     theme_refresh_seq: u64,
     window_gen: u64,
+    dock_item_count: usize,
     intentional_destroy_hwnds: HashSet<isize>,
     last_applied_backdrop: Option<(BackdropKind, WindowCornerStyle, bool)>,
 }
@@ -610,6 +611,7 @@ impl PillWindowController {
                 blur_seq: 0,
                 theme_refresh_seq: 0,
                 window_gen: 0,
+                dock_item_count: 0,
                 intentional_destroy_hwnds: HashSet::new(),
                 last_applied_backdrop: None,
             }),
@@ -803,6 +805,31 @@ impl PillWindowController {
             self.schedule_reconcile(app_handle, gen, false);
         }
         snapshot
+    }
+
+    pub fn set_dock_item_count(self: &Arc<Self>, app_handle: &AppHandle, count: usize) {
+        let clamped = count.min(10);
+        let maybe_gen = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.dock_item_count == clamped {
+                None
+            } else {
+                inner.dock_item_count = clamped;
+                if inner.sm.enabled
+                    && inner.sm.visible
+                    && !inner.sm.expanded
+                    && !inner.sm.edge_collapsed
+                    && !inner.shutting_down
+                {
+                    Some(inner.bump_window_gen())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(gen) = maybe_gen {
+            self.schedule_reconcile(app_handle, gen, false);
+        }
     }
 
     pub fn handle_focus_changed(self: &Arc<Self>, app_handle: &AppHandle, focused: bool) {
@@ -1065,7 +1092,7 @@ impl PillWindowController {
         // Re-check generation after `.build()` because WebView2 init pumps messages and a newer
         // state transition (e.g., fullscreen occlusion or disable) may have superseded this op.
         let win_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-        let (still_current, must_destroy, last_backdrop) = {
+        let (still_current, must_destroy, last_backdrop, dock_item_count) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let current = !inner.shutting_down
                 && inner.window_gen == expected_gen
@@ -1075,7 +1102,12 @@ impl PillWindowController {
             if destroy_new {
                 inner.mark_intentional_destroy(win_hwnd);
             }
-            (current, destroy_new, inner.last_applied_backdrop)
+            (
+                current,
+                destroy_new,
+                inner.last_applied_backdrop,
+                inner.dock_item_count,
+            )
         };
         if !still_current {
             if must_destroy && window.destroy().is_err() && win_hwnd != 0 {
@@ -1097,7 +1129,7 @@ impl PillWindowController {
             }
         }
 
-        apply_pill_geometry(&window, app_handle, visual_state, focus);
+        apply_pill_geometry(&window, app_handle, visual_state, dock_item_count, focus);
     }
 
     fn destroy_pill_window_on_main_thread(&self, app_handle: &AppHandle, expected_gen: u64) {
@@ -1215,10 +1247,11 @@ fn apply_pill_geometry(
     window: &WebviewWindow,
     app_handle: &AppHandle,
     visual_state: PillVisualState,
+    dock_item_count: usize,
     focus: bool,
 ) {
     let (work_area, dpi) = work_area_and_dpi_for_pill(window, app_handle);
-    let rect = compute_pill_rect(work_area, dpi, visual_state);
+    let rect = compute_pill_dock_rect(work_area, dpi, visual_state, dock_item_count);
     if let Ok(raw_hwnd) = window.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as *mut c_void);
         let flags = SWP_NOACTIVATE;

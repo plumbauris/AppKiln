@@ -694,6 +694,13 @@
     "readyBadge": "{{count}} 就绪",
     "incompleteBadge": "{{count}} 未完成",
     "pendingApprovalsAria": "{{count}} 项待审批，点击查看",
+    "dock": {
+      "launchAppAria": "启动 {{name}}",
+      "focusAppAria": "切换到 {{name}}",
+      "moreAppsAria": "展开搜索与导入面板",
+      "launcherTooltip": "搜索应用 / 导入新源码",
+      "overflowTooltip": "还有 {{count}} 个应用 · 点击展开全部"
+    },
     "omni": {
       "label": "搜索已装应用，或粘贴 GitHub URL / 本地路径回车导入",
       "placeholder": "搜索应用，或粘贴 GitHub URL / 本地路径…",

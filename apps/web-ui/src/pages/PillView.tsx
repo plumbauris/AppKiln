@@ -68,6 +68,37 @@ function appMonogram(name: string): string {
   return first.toUpperCase();
 }
 
+const DOCK_MAX_VISIBLE_APPS = 10;
+const DOCK_WAVE_RADIUS = 2.15;
+
+function computeDockWave(
+  pointerSlot: number | null,
+  slotIndex: number,
+  reducedMotion: boolean,
+): { scale: number; translateY: number; marginX: number } {
+  if (pointerSlot === null || reducedMotion) {
+    return { scale: 1, translateY: 0, marginX: 0 };
+  }
+  const dist = Math.abs(pointerSlot - slotIndex);
+  if (dist >= DOCK_WAVE_RADIUS) {
+    return { scale: 1, translateY: 0, marginX: 0 };
+  }
+  const influence = Math.pow(Math.cos((dist / DOCK_WAVE_RADIUS) * (Math.PI / 2)), 2);
+  return {
+    scale: 1 + 0.3 * influence,
+    translateY: 4.5 * influence,
+    marginX: Math.round(influence * 6),
+  };
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 export function PillView() {
   const { t } = useTranslation();
   const inDesktop = isDesktopRuntime();
@@ -82,10 +113,17 @@ export function PillView() {
   const [importing, setImporting] = useState(false);
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [dockPointerSlot, setDockPointerSlot] = useState<number | null>(null);
+  const [hoveredDockMeta, setHoveredDockMeta] = useState<{
+    label: string;
+    running?: boolean;
+  } | null>(null);
 
   const mountedRef = useRef(true);
   const omniRef = useRef<HTMLInputElement | null>(null);
   const approvalsRef = useRef<HTMLElement | null>(null);
+  const dockRowRef = useRef<HTMLDivElement | null>(null);
+  const dockLeaveTimerRef = useRef<number | null>(null);
   const wasExpandedRef = useRef(false);
   const pendingScrollToApprovalsRef = useRef(false);
 
@@ -105,6 +143,10 @@ export function PillView() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (dockLeaveTimerRef.current !== null) {
+        window.clearTimeout(dockLeaveTimerRef.current);
+        dockLeaveTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -304,6 +346,22 @@ export function PillView() {
     [summary?.apps],
   );
 
+  const dockReadyApps = useMemo(() => {
+    const ready = (summary?.apps ?? []).filter(
+      (app) => app.state === "draft" || app.state === "installed",
+    );
+    return [...ready].sort((a, b) => {
+      if (a.running !== b.running) return a.running ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [summary?.apps]);
+
+  const dockVisibleApps = useMemo(
+    () => dockReadyApps.slice(0, DOCK_MAX_VISIBLE_APPS),
+    [dockReadyApps],
+  );
+  const dockOverflowCount = Math.max(0, dockReadyApps.length - dockVisibleApps.length);
+
   const incompleteCount = useMemo(
     () =>
       (summary?.apps ?? []).filter(
@@ -458,82 +516,324 @@ export function PillView() {
     );
   }
 
-  // State 2: Collapsed floating glass capsule (280 x 44 px)
+  // State 2: Seelen-UI / macOS style floating glass icon dock
   if (!pillState.expanded) {
+    const reducedMotion = prefersReducedMotion();
+    const totalDockSlots = 2 + dockVisibleApps.length; // [brand, ...apps, expand/more]
+    const cancelPendingLeave = () => {
+      if (dockLeaveTimerRef.current !== null) {
+        window.clearTimeout(dockLeaveTimerRef.current);
+        dockLeaveTimerRef.current = null;
+      }
+    };
+    const scheduleDockLeave = () => {
+      setDockPointerSlot(null);
+      setHoveredDockMeta(null);
+      if (pillState.auto_hide && !pillState.expanded) {
+        cancelPendingLeave();
+        dockLeaveTimerRef.current = window.setTimeout(() => {
+          dockLeaveTimerRef.current = null;
+          void handleHoverReveal(false);
+        }, 160);
+      }
+    };
+    const handleDockPointerMove = (clientX: number) => {
+      cancelPendingLeave();
+      if (reducedMotion) return;
+      if (dockVisibleApps.length === 0) {
+        setDockPointerSlot(0);
+        return;
+      }
+      const row = dockRowRef.current;
+      if (!row) return;
+      const rect = row.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (clientX - rect.left) / rect.width;
+      const clamped = Math.max(-0.5, Math.min(totalDockSlots - 0.5, ratio * totalDockSlots - 0.5));
+      setDockPointerSlot(clamped);
+    };
+
+    const brandWave = computeDockWave(dockPointerSlot, 0, reducedMotion);
+    const expandSlotIdx = 1 + dockVisibleApps.length;
+    const expandWave = computeDockWave(dockPointerSlot, expandSlotIdx, reducedMotion);
+
     return (
       <div
-        className="flex h-full w-full items-center justify-center bg-transparent"
-        onMouseLeave={() => {
-          if (pillState.auto_hide && !pillState.expanded) {
-            void handleHoverReveal(false);
-          }
-        }}
+        className="flex h-full w-full flex-col items-center justify-start bg-transparent pt-1.5"
+        onMouseEnter={cancelPendingLeave}
+        onMouseLeave={scheduleDockLeave}
       >
         <div
-          className="kiln-glass kiln-pill-enter flex h-full w-full items-center gap-1 rounded-full px-2"
+          className="kiln-dock-bar kiln-dock-enter flex items-center rounded-[20px] px-2.5 py-1.5"
           style={{ color: "var(--kiln-ink)" }}
+          onMouseMove={(e) => handleDockPointerMove(e.clientX)}
+          onMouseLeave={() => {
+            setDockPointerSlot(null);
+            setHoveredDockMeta(null);
+          }}
         >
-          <button
-            type="button"
-            aria-label={t("pill.expandAria")}
-            onClick={() => void handleExpand(false)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-transparent px-1 py-1 text-start"
-          >
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                runningCount > 0 ? "kiln-status-breathe" : ""
-              }`}
+          <div ref={dockRowRef} className="flex items-center gap-1.5">
+            {/* Slot 0: AppKiln Brand / Launcher Trigger */}
+            <div
+              className="flex flex-col items-center"
               style={{
-                backgroundColor:
-                  runningCount > 0 ? "var(--kiln-sage)" : "var(--kiln-accent)",
-              }}
-            />
-            <KilnMark className="h-5 w-5 shrink-0" />
-            <span className="truncate text-xs font-bold tracking-tight">
-              {t("pill.brandLabel")}
-            </span>
-
-            {runningCount > 0 && (
-              <span className="kiln-soft-badge font-mono-tech ms-0.5 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none">
-                {runningCount}
-              </span>
-            )}
-          </button>
-
-          {pendingCount > 0 && (
-            <button
-              type="button"
-              aria-label={t("pill.pendingApprovalsAria", { count: pendingCount })}
-              onClick={() => void handleExpand(true)}
-              className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-[10px] font-bold"
-              style={{
-                backgroundColor: "var(--kiln-amber-soft)",
-                borderColor: "var(--kiln-amber)",
-                color: "var(--kiln-amber)",
+                marginInline: `${brandWave.marginX}px`,
+                transition: "margin 130ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
             >
+              <button
+                type="button"
+                aria-label={t("pill.expandAria")}
+                onClick={() => void handleExpand(pendingCount > 0)}
+                onMouseEnter={() =>
+                  setHoveredDockMeta({
+                    label: `${t("pill.brandLabel")} · ${pillState.hotkey}`,
+                  })
+                }
+                onFocus={() =>
+                  setHoveredDockMeta({
+                    label: `${t("pill.brandLabel")} · ${pillState.hotkey}`,
+                  })
+                }
+                onBlur={() => setHoveredDockMeta(null)}
+                className="kiln-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
+                style={{
+                  transform: `translateY(${brandWave.translateY}px) scale(${brandWave.scale})`,
+                  transformOrigin: "center top",
+                }}
+              >
+                <KilnMark className="h-6 w-6" />
+                {pendingCount > 0 && (
+                  <span
+                    aria-label={t("pill.pendingApprovalsAria", { count: pendingCount })}
+                    className="kiln-approval-pulse font-mono-tech absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none shadow-sm"
+                    style={{
+                      backgroundColor: "var(--kiln-amber)",
+                      color: "#ffffff",
+                    }}
+                  >
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
               <span
                 aria-hidden="true"
-                className="kiln-approval-pulse h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: "var(--kiln-amber)" }}
+                className="mt-1 h-[3px] w-1 rounded-full"
+                style={{
+                  backgroundColor:
+                    runningCount > 0 ? "var(--kiln-sage)" : "transparent",
+                }}
               />
-              <span className="font-mono-tech leading-none">{pendingCount}</span>
-            </button>
-          )}
+            </div>
 
-          <kbd
-            aria-hidden="true"
-            className="font-mono-tech hidden max-w-[104px] shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none min-[230px]:inline-block"
-            style={{
-              borderColor: "color-mix(in oklab, var(--kiln-border-tint) 45%, transparent)",
-              backgroundColor: "color-mix(in oklab, var(--kiln-surface) 55%, transparent)",
-              color: "var(--kiln-ink-muted)",
-            }}
-          >
-            {pillState.hotkey}
-          </kbd>
+            {dockVisibleApps.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-6 w-px shrink-0 rounded-full"
+                style={{
+                  backgroundColor:
+                    "color-mix(in oklab, var(--kiln-ink) 16%, transparent)",
+                }}
+              />
+            )}
+
+            {/* Slots 1..N: App Icon Tiles */}
+            {dockVisibleApps.map((app, index) => {
+              const slotIdx = 1 + index;
+              const wave = computeDockWave(dockPointerSlot, slotIdx, reducedMotion);
+              const iconSrc = safeIconSrc(app.icon_data_url);
+              const busy = busyAppId === app.id;
+              return (
+                <div
+                  key={app.id}
+                  className="flex flex-col items-center"
+                  style={{
+                    marginInline: `${wave.marginX}px`,
+                    transition: "margin 130ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={
+                      app.running
+                        ? t("pill.dock.focusAppAria", { name: app.name })
+                        : t("pill.dock.launchAppAria", { name: app.name })
+                    }
+                    onClick={() => void handleLaunchOrFocus(app)}
+                    onMouseEnter={() =>
+                      setHoveredDockMeta({ label: app.name, running: app.running })
+                    }
+                    onFocus={() =>
+                      setHoveredDockMeta({ label: app.name, running: app.running })
+                    }
+                    onBlur={() => setHoveredDockMeta(null)}
+                    className="kiln-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center overflow-hidden rounded-[11px] disabled:opacity-70"
+                    style={{
+                      transform: `translateY(${wave.translateY}px) scale(${wave.scale})`,
+                      transformOrigin: "center top",
+                    }}
+                  >
+                    {iconSrc ? (
+                      <img
+                        src={iconSrc}
+                        alt=""
+                        draggable={false}
+                        className="h-6 w-6 object-contain"
+                      />
+                    ) : (
+                      <span
+                        className="text-xs font-bold"
+                        style={{ color: "var(--kiln-accent)" }}
+                      >
+                        {appMonogram(app.name)}
+                      </span>
+                    )}
+                    {busy && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-0 flex items-center justify-center rounded-[11px]"
+                        style={{
+                          backgroundColor:
+                            "color-mix(in oklab, var(--kiln-surface) 72%, transparent)",
+                        }}
+                      >
+                        <RefreshIcon
+                          className="h-4 w-4 motion-safe:animate-spin"
+                          style={{ color: "var(--kiln-accent)" }}
+                        />
+                      </span>
+                    )}
+                  </button>
+                  <span
+                    aria-hidden="true"
+                    className="mt-1 rounded-full transition-all duration-150"
+                    style={
+                      app.running
+                        ? {
+                            width: "14px",
+                            height: "3px",
+                            backgroundColor: "var(--kiln-accent)",
+                            boxShadow:
+                              "0 0 6px color-mix(in oklab, var(--kiln-accent) 65%, transparent)",
+                          }
+                        : {
+                            width: "4px",
+                            height: "3px",
+                            backgroundColor:
+                              "color-mix(in oklab, var(--kiln-ink) 34%, transparent)",
+                          }
+                    }
+                  />
+                </div>
+              );
+            })}
+
+            {/* Right Slot: Empty brand hint OR Expand/Search Launcher tile */}
+            {dockVisibleApps.length === 0 ? (
+              <button
+                type="button"
+                aria-label={t("pill.expandAria")}
+                onClick={() => void handleExpand(false)}
+                className="flex cursor-pointer items-center gap-2 rounded-full border-0 bg-transparent px-2 py-1 text-start"
+              >
+                <span className="text-xs font-bold tracking-tight">
+                  {t("pill.brandLabel")}
+                </span>
+                <kbd
+                  aria-hidden="true"
+                  className="font-mono-tech rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                  style={{
+                    borderColor:
+                      "color-mix(in oklab, var(--kiln-border-tint) 45%, transparent)",
+                    backgroundColor:
+                      "color-mix(in oklab, var(--kiln-surface) 55%, transparent)",
+                    color: "var(--kiln-ink-muted)",
+                  }}
+                >
+                  {pillState.hotkey}
+                </kbd>
+              </button>
+            ) : (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="mx-0.5 h-6 w-px shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      "color-mix(in oklab, var(--kiln-ink) 16%, transparent)",
+                  }}
+                />
+                <div
+                  className="flex flex-col items-center"
+                  style={{
+                    marginInline: `${expandWave.marginX}px`,
+                    transition: "margin 130ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-label={t("pill.dock.moreAppsAria")}
+                    onClick={() => void handleExpand(false)}
+                    onMouseEnter={() =>
+                      setHoveredDockMeta({
+                        label:
+                          dockOverflowCount > 0
+                            ? t("pill.dock.overflowTooltip", { count: dockOverflowCount })
+                            : t("pill.dock.launcherTooltip"),
+                      })
+                    }
+                    onFocus={() =>
+                      setHoveredDockMeta({
+                        label:
+                          dockOverflowCount > 0
+                            ? t("pill.dock.overflowTooltip", { count: dockOverflowCount })
+                            : t("pill.dock.launcherTooltip"),
+                      })
+                    }
+                    onBlur={() => setHoveredDockMeta(null)}
+                    className="kiln-dock-tile flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
+                    style={{
+                      transform: `translateY(${expandWave.translateY}px) scale(${expandWave.scale})`,
+                      transformOrigin: "center top",
+                      color: "var(--kiln-accent)",
+                    }}
+                  >
+                    {dockOverflowCount > 0 ? (
+                      <span className="font-mono-tech text-[11px] font-bold">
+                        +{dockOverflowCount}
+                      </span>
+                    ) : (
+                      <PlusIcon className="h-4 w-4" />
+                    )}
+                  </button>
+                  <span
+                    aria-hidden="true"
+                    className="mt-1 h-[3px] w-1 rounded-full"
+                    style={{ backgroundColor: "transparent" }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
         </div>
+
+        {/* Floating Tooltip beneath hovered dock icon */}
+        {hoveredDockMeta && (
+          <div
+            role="status"
+            className="kiln-dock-tooltip pointer-events-none mt-2 inline-flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+          >
+            {hoveredDockMeta.running && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: "var(--kiln-sage)" }}
+              />
+            )}
+            <span className="truncate">{hoveredDockMeta.label}</span>
+          </div>
+        )}
       </div>
     );
   }

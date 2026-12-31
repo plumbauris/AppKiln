@@ -27,7 +27,7 @@ pub use dpi::{
 };
 pub use fullscreen::{detect_fullscreen_occlusion, is_fullscreen_occlusion, FullscreenCheckInputs};
 pub use geometry::{compute_companion_dock_rect, DockPlacement, DockSide, RectPx};
-pub use pill_geometry::{compute_pill_rect, PillVisualState};
+pub use pill_geometry::{compute_pill_dock_rect, compute_pill_rect, PillVisualState};
 pub use tracker::{NativeWindowTracker, WindowTrackerEvent};
 pub use wallpaper_theme::{
     compute_theme_tokens_from_rgb, contrast_ratio, extract_dominant_rgb_from_rgba,

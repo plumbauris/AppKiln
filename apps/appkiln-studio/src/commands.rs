@@ -1447,16 +1447,34 @@ pub async fn refresh_wallpaper_theme(
 
 #[tauri::command]
 pub async fn get_pill_summary(
+    app_handle: AppHandle,
     state: State<'_, StudioState>,
+    pill: State<'_, Arc<PillWindowController>>,
     allow_spawn: Option<bool>,
 ) -> Result<Value, String> {
-    if allow_spawn == Some(false) {
+    let summary = if allow_spawn == Some(false) {
         rpc_call_no_spawn(&state, "get_pill_summary", json!({}))
             .await
-            .map_err(|e| format!("RPC 'get_pill_summary' failed: {e}"))
+            .map_err(|e| format!("RPC 'get_pill_summary' failed: {e}"))?
     } else {
-        rpc_call(&state, "get_pill_summary", json!({})).await
-    }
+        rpc_call(&state, "get_pill_summary", json!({})).await?
+    };
+
+    let dock_count = summary
+        .get("apps")
+        .and_then(Value::as_array)
+        .map(|apps| {
+            apps.iter()
+                .filter(|app| {
+                    let st = app.get("state").and_then(Value::as_str).unwrap_or("");
+                    st == "draft" || st == "installed"
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    pill.inner().set_dock_item_count(&app_handle, dock_count);
+
+    Ok(summary)
 }
 
 #[tauri::command]

@@ -5,6 +5,13 @@ const DEFAULT_DPI: u32 = 96;
 const COLLAPSED_WIDTH_DP: i32 = 280;
 const COLLAPSED_HEIGHT_DP: i32 = 44;
 const COLLAPSED_TOP_OFFSET_DP: i32 = 8;
+const DOCK_BASE_WIDTH_DP: i32 = 164;
+const DOCK_ITEM_STRIDE_DP: i32 = 52;
+const DOCK_MIN_WIDTH_DP: i32 = 280;
+const DOCK_MAX_WIDTH_DP: i32 = 760;
+const DOCK_MAX_VISIBLE_ITEMS: usize = 10;
+const DOCK_HEIGHT_DP: i32 = 102;
+const DOCK_TOP_OFFSET_DP: i32 = 0;
 const AUTO_HIDDEN_WIDTH_DP: i32 = 120;
 const AUTO_HIDDEN_HEIGHT_DP: i32 = 6;
 const EXPANDED_WIDTH_DP: i32 = 580;
@@ -83,6 +90,52 @@ pub fn compute_pill_rect(work_area: RectPx, dpi: u32, state: PillVisualState) ->
                 right: left.saturating_add(width),
                 bottom: top.saturating_add(height),
             }
+        }
+    }
+}
+
+/// Computes the physical-pixel bounding rectangle for the floating Kiln Dock/Pill,
+/// expanding the collapsed surface horizontally to accommodate up to 10 app icon tiles
+/// and reserving transparent headroom below the glass dock for hover magnification and tooltips.
+pub fn compute_pill_dock_rect(
+    work_area: RectPx,
+    dpi: u32,
+    state: PillVisualState,
+    dock_item_count: usize,
+) -> RectPx {
+    let work_w = work_area.width();
+    let work_h = work_area.height();
+    if work_w <= 0 || work_h <= 0 {
+        return work_area;
+    }
+
+    match state {
+        PillVisualState::Collapsed => {
+            let clamped_items = dock_item_count.min(DOCK_MAX_VISIBLE_ITEMS) as i32;
+            let desired_w_dp = if clamped_items == 0 {
+                DOCK_MIN_WIDTH_DP
+            } else {
+                (DOCK_BASE_WIDTH_DP + clamped_items * DOCK_ITEM_STRIDE_DP)
+                    .clamp(DOCK_MIN_WIDTH_DP, DOCK_MAX_WIDTH_DP)
+            };
+            let margin = dp_to_px(EXPANDED_MARGIN_DP, dpi).max(0);
+            let max_w = work_w.saturating_sub(margin * 2).max(1);
+            let width = dp_to_px(desired_w_dp, dpi).min(max_w).max(1);
+            let height = dp_to_px(DOCK_HEIGHT_DP, dpi).min(work_h).max(1);
+            let top_offset = dp_to_px(DOCK_TOP_OFFSET_DP, dpi)
+                .min(work_h.saturating_sub(height))
+                .max(0);
+            let left = work_area.left.saturating_add((work_w - width) / 2);
+            let top = work_area.top.saturating_add(top_offset);
+            RectPx {
+                left,
+                top,
+                right: left.saturating_add(width),
+                bottom: top.saturating_add(height),
+            }
+        }
+        PillVisualState::AutoHiddenEdge | PillVisualState::Expanded => {
+            compute_pill_rect(work_area, dpi, state)
         }
     }
 }
@@ -170,5 +223,27 @@ mod tests {
         assert_eq!(narrow_expanded.bottom, 412);
         assert!(narrow_expanded.left >= 8);
         assert!(narrow_expanded.right <= 592);
+    }
+
+    #[test]
+    fn pill_dock_rect_grows_with_app_count_and_clamps_within_work_area() {
+        let standard = RectPx {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let r0 = compute_pill_dock_rect(standard, 96, PillVisualState::Collapsed, 0);
+        let r3 = compute_pill_dock_rect(standard, 96, PillVisualState::Collapsed, 3);
+        let r10 = compute_pill_dock_rect(standard, 96, PillVisualState::Collapsed, 10);
+        let r20 = compute_pill_dock_rect(standard, 96, PillVisualState::Collapsed, 20);
+
+        assert_eq!(r0.width(), 280);
+        assert_eq!(r0.height(), 102);
+        assert_eq!(r0.top, standard.top);
+        assert!(r3.width() > r0.width());
+        assert!(r10.width() > r3.width());
+        assert_eq!(r10.width(), r20.width(), "count above 10 must clamp");
+        assert!(r10.left >= standard.left && r10.right <= standard.right);
     }
 }

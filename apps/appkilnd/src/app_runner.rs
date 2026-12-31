@@ -1955,6 +1955,11 @@ impl ManagedAppSupervisor {
         fs::create_dir_all(&user_data_dir)
             .map_err(|e| format!("failed to create webview data dir: {e}"))?;
 
+        let icon_ico = sandbox_dir.join(".kiln").join("icon.ico");
+        if fs::symlink_metadata(&icon_ico).is_err() {
+            let _ = kiln_host::ensure_app_icon(sandbox_dir, app_id, &manifest.name, None);
+        }
+
         let title = if manifest.window.title.trim().is_empty() {
             &manifest.name
         } else {

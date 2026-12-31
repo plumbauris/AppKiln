@@ -694,6 +694,13 @@
     "readyBadge": "{{count}} ready",
     "incompleteBadge": "{{count}} incomplete",
     "pendingApprovalsAria": "{{count}} pending approval(s), click to review",
+    "dock": {
+      "launchAppAria": "Launch {{name}}",
+      "focusAppAria": "Focus {{name}}",
+      "moreAppsAria": "Expand search & import launcher",
+      "launcherTooltip": "Search apps / Import source",
+      "overflowTooltip": "+{{count}} more apps · Click to expand"
+    },
     "omni": {
       "label": "Search installed apps, or paste a GitHub URL or local path to import",
       "placeholder": "Search apps, or paste Git URL / local path…",

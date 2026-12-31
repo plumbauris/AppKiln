@@ -376,12 +376,66 @@
     opacity: 1;
   }
 
+  .kiln-dock-bar {
+    background-color: color-mix(in oklab, var(--kiln-glass-tint) 94%, rgb(255 255 255 / 0.24));
+    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, rgb(255 255 255 / 0.56));
+    backdrop-filter: blur(26px) saturate(180%);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.68),
+      0 10px 28px -8px rgb(0 0 0 / 0.26);
+    transition:
+      background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .kiln-dock-tile {
+    background-color: color-mix(in oklab, var(--kiln-surface) 92%, rgb(255 255 255 / 0.85));
+    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 22%, rgb(255 255 255 / 0.72));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.75),
+      0 3px 10px -3px rgb(0 0 0 / 0.18);
+    transition:
+      transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 150ms ease,
+      border-color 150ms ease,
+      background-color 150ms ease;
+    will-change: transform;
+  }
+
+  .kiln-dock-tile:hover,
+  .kiln-dock-tile:focus-visible {
+    border-color: color-mix(in oklab, var(--kiln-accent) 55%, rgb(255 255 255 / 0.8));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.88),
+      0 8px 18px -5px rgb(0 0 0 / 0.26);
+  }
+
+  .kiln-dock-tooltip {
+    background-color: color-mix(in oklab, var(--kiln-surface) 92%, transparent);
+    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, rgb(255 255 255 / 0.5));
+    color: var(--kiln-ink);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 6px 18px -6px rgb(0 0 0 / 0.24);
+  }
+
+  .kiln-dock-enter {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
   .kiln-pill-enter {
     opacity: 1;
     transform: translateY(0);
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .kiln-dock-enter {
+      animation: kiln-dock-slide-down 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
     .kiln-pill-enter {
       animation: kiln-pill-slide-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
@@ -418,6 +472,17 @@
     .kiln-pill-scroll::-webkit-scrollbar-track {
       background: transparent;
     }
+  }
+}
+
+@keyframes kiln-dock-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -509,6 +574,9 @@ dialog::backdrop {
     background-color: HighlightText;
   }
   .kiln-glass,
+  .kiln-dock-bar,
+  .kiln-dock-tile,
+  .kiln-dock-tooltip,
   .kiln-glass-search,
   .kiln-glass-card,
   .kiln-glass-btn,

@@ -24,6 +24,12 @@ const ICO_CANDIDATES: &[&str] = &[
 ];
 
 const PNG_CANDIDATES: &[&str] = &[
+    "public/favicon.png",
+    "static/favicon.png",
+    "favicon.png",
+    "assets/favicon.png",
+    "app/favicon.png",
+    "src/app/favicon.png",
     "public/icon.png",
     "public/logo.png",
     "public/apple-touch-icon.png",

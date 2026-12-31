@@ -912,10 +912,20 @@ impl DaemonHandler {
                     records
                         .into_iter()
                         .map(|rec| {
-                            let icon_data_url = root
-                                .try_sandbox_dir(&rec.id)
-                                .ok()
-                                .and_then(|sb| read_safe_icon_data_url(&sb));
+                            let icon_data_url = root.try_sandbox_dir(&rec.id).ok().and_then(|sb| {
+                                if let Some(url) = read_safe_icon_data_url(&sb) {
+                                    return Some(url);
+                                }
+                                // Lazily extract .kiln/icon.ico for existing Draft/Installed apps
+                                // only when neither icon.png nor icon.ico exists yet on disk.
+                                if matches!(rec.state, AppState::Draft | AppState::Installed)
+                                    && !has_any_kiln_icon_file(&sb)
+                                {
+                                    let _ = ensure_app_icon(&sb, &rec.id, &rec.name, None);
+                                    return read_safe_icon_data_url(&sb);
+                                }
+                                None
+                            });
                             let running = running_for_build.contains(&rec.id);
                             PillAppEntry {
                                 id: rec.id,
@@ -3041,6 +3051,12 @@ async fn commit_shortcut_registry_update(
 fn make_on_ready_callback(registry: Arc<StdMutex<RegistryDb>>) -> OnReadyCallback {
     Arc::new(move |job_root: &KilnRoot, manifest: &KilnManifest| {
         let now = current_utc_rfc3339();
+        let sandbox_path = job_root
+            .try_sandbox_dir(&manifest.id)
+            .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
+        if !has_any_kiln_icon_file(&sandbox_path) {
+            let _ = ensure_app_icon(&sandbox_path, &manifest.id, &manifest.name, None);
+        }
         let guard = registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3050,9 +3066,6 @@ fn make_on_ready_callback(registry: Arc<StdMutex<RegistryDb>>) -> OnReadyCallbac
             .flatten()
             .map(|r| r.created_at)
             .unwrap_or_else(|| now.clone());
-        let sandbox_path = job_root
-            .try_sandbox_dir(&manifest.id)
-            .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
         let record = AppRecord {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
@@ -3130,6 +3143,12 @@ fn read_safe_icon_bytes(sandbox_dir: &Path, candidate: &Path) -> Option<Vec<u8>>
         return None;
     }
     Some(buf)
+}
+
+fn has_any_kiln_icon_file(sandbox_dir: &Path) -> bool {
+    let kiln_dir = sandbox_dir.join(".kiln");
+    fs::symlink_metadata(kiln_dir.join("icon.png")).is_ok()
+        || fs::symlink_metadata(kiln_dir.join("icon.ico")).is_ok()
 }
 
 fn read_safe_icon_data_url(sandbox_dir: &Path) -> Option<String> {
