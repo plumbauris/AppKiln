@@ -71,6 +71,14 @@ impl Default for AiConfig {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    WallpaperDynamic,
+    WarmClay,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -83,6 +91,12 @@ pub struct Settings {
     pub tray_keep_alive: bool,
     pub border_width_px: u32,
     pub border_visible: bool,
+    pub theme_mode: ThemeMode,
+    pub pill_enabled: bool,
+    pub pill_auto_hide: bool,
+    pub pill_hotkey: String,
+    pub autostart_enabled: bool,
+    pub auto_tile_companion: bool,
 }
 
 impl Default for Settings {
@@ -97,6 +111,12 @@ impl Default for Settings {
             tray_keep_alive: false,
             border_width_px: 2,
             border_visible: true,
+            theme_mode: ThemeMode::WallpaperDynamic,
+            pill_enabled: true,
+            pill_auto_hide: false,
+            pill_hotkey: "Alt+Shift+K".into(),
+            autostart_enabled: false,
+            auto_tile_companion: true,
         }
     }
 }
@@ -115,5 +135,86 @@ impl Settings {
         let bytes = serde_json::to_vec_pretty(self)?;
         write_atomic(path, &bytes)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn v01_settings_json_with_and_without_bom_populates_v02_defaults() {
+        let dir = tempdir().unwrap();
+        let v01_json = r#"{
+  "language": "zh-CN",
+  "mirrorPreset": "china",
+  "mirrorConfig": {
+    "npmRegistry": "https://registry.npmmirror.com"
+  },
+  "ai": {
+    "provider": "openai_compatible",
+    "model": "gpt-4o-mini",
+    "baseUrl": null
+  },
+  "inheritSystemProxy": true,
+  "idleExitSecs": 15,
+  "trayKeepAlive": true,
+  "borderWidthPx": 3,
+  "borderVisible": false
+}"#;
+
+        let plain_path = dir.path().join("settings-plain.json");
+        fs::write(&plain_path, v01_json).unwrap();
+
+        let bom_path = dir.path().join("settings-bom.json");
+        fs::write(&bom_path, format!("\u{feff}{v01_json}")).unwrap();
+
+        for path in [&plain_path, &bom_path] {
+            let loaded = Settings::load_or_default(path).unwrap();
+            assert_eq!(loaded.language, UiLanguage::ZhCn);
+            assert_eq!(loaded.mirror_preset, MirrorPreset::China);
+            assert_eq!(loaded.idle_exit_secs, 15);
+            assert!(loaded.tray_keep_alive);
+            assert_eq!(loaded.border_width_px, 3);
+            assert!(!loaded.border_visible);
+
+            assert_eq!(loaded.theme_mode, ThemeMode::WallpaperDynamic);
+            assert!(loaded.pill_enabled);
+            assert!(!loaded.pill_auto_hide);
+            assert_eq!(loaded.pill_hotkey, "Alt+Shift+K");
+            assert!(!loaded.autostart_enabled);
+            assert!(loaded.auto_tile_companion);
+        }
+    }
+
+    #[test]
+    fn v02_settings_roundtrip_camel_case_fields() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        let settings = Settings {
+            theme_mode: ThemeMode::WarmClay,
+            pill_enabled: false,
+            pill_auto_hide: true,
+            pill_hotkey: "Ctrl+Alt+P".into(),
+            autostart_enabled: true,
+            auto_tile_companion: false,
+            ..Settings::default()
+        };
+
+        settings.save(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        assert_eq!(value["themeMode"], "warm_clay");
+        assert_eq!(value["pillEnabled"], false);
+        assert_eq!(value["pillAutoHide"], true);
+        assert_eq!(value["pillHotkey"], "Ctrl+Alt+P");
+        assert_eq!(value["autostartEnabled"], true);
+        assert_eq!(value["autoTileCompanion"], false);
+
+        let reloaded = Settings::load_or_default(&path).unwrap();
+        assert_eq!(reloaded, settings);
     }
 }

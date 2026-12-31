@@ -16,4 +16,6 @@ pub use redactor::{SecretRedactor, REDACTED_PLACEHOLDER};
 pub use registry::{AppRecord, AppState, RegistryDb};
 pub use root::KilnRoot;
 pub use secrets::SecretStore;
-pub use settings::{AiConfig, AiProviderKind, MirrorConfig, MirrorPreset, Settings, UiLanguage};
+pub use settings::{
+    AiConfig, AiProviderKind, MirrorConfig, MirrorPreset, Settings, ThemeMode, UiLanguage,
+};
