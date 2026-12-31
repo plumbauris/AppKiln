@@ -44,6 +44,15 @@ struct PendingToolUse {
 
 impl AnthropicProvider {
     pub fn new(base_url: Option<&str>, model: &str, api_key: String) -> Result<Self, AgentError> {
+        Self::new_with_proxy(base_url, model, api_key, true)
+    }
+
+    pub fn new_with_proxy(
+        base_url: Option<&str>,
+        model: &str,
+        api_key: String,
+        inherit_system_proxy: bool,
+    ) -> Result<Self, AgentError> {
         let model = validate_model_non_empty(model)?;
         let api_key = api_key.trim().to_string();
         if api_key.is_empty() {
@@ -55,7 +64,7 @@ impl AnthropicProvider {
         let parsed_base = parse_base_url(base_url, DEFAULT_ANTHROPIC_BASE_URL)?;
         let endpoint = build_endpoint(&parsed_base)?;
         let redactor = build_redactor(&api_key);
-        let client = build_http_client()?;
+        let client = build_http_client(inherit_system_proxy)?;
 
         Ok(Self {
             client,

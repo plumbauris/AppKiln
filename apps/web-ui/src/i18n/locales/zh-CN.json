@@ -317,7 +317,10 @@
       "empty_recipe": "请先选择一个精选配方。"
     },
     "submit": "开始导入并装配",
-    "submitting": "正在创建沙盒…"
+    "submitting": "正在创建沙盒…",
+    "submittingGit": "正在克隆仓库…",
+    "submittingGitStatus": "正在克隆远程仓库并初始化沙盒（已用 {{seconds}} 秒）… 大型仓库可能需要数十秒，网络会自动遵循系统代理设置。",
+    "submittingLocalStatus": "正在复制源码并初始化沙盒（已用 {{seconds}} 秒）…"
   },
   "onboarding": {
     "title": "自动装配进度",

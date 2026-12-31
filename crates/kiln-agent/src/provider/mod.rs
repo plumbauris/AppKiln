@@ -118,30 +118,42 @@ pub trait LlmProvider: fmt::Debug + Send + Sync {
 }
 
 pub fn build_provider(config: &AiConfig, api_key: String) -> Result<Arc<dyn LlmProvider>, AgentError> {
+    build_provider_with_proxy(config, api_key, true)
+}
+
+pub fn build_provider_with_proxy(
+    config: &AiConfig,
+    api_key: String,
+    inherit_system_proxy: bool,
+) -> Result<Arc<dyn LlmProvider>, AgentError> {
     let provider: Arc<dyn LlmProvider> = match config.provider {
-        AiProviderKind::OpenAiCompatible => Arc::new(OpenAiProvider::new(
+        AiProviderKind::OpenAiCompatible => Arc::new(OpenAiProvider::new_with_proxy(
             config.base_url.as_deref(),
             &config.model,
             api_key,
+            inherit_system_proxy,
         )?),
-        AiProviderKind::Anthropic => Arc::new(AnthropicProvider::new(
+        AiProviderKind::Anthropic => Arc::new(AnthropicProvider::new_with_proxy(
             config.base_url.as_deref(),
             &config.model,
             api_key,
+            inherit_system_proxy,
         )?),
-        AiProviderKind::Gemini => Arc::new(GeminiProvider::new(
+        AiProviderKind::Gemini => Arc::new(GeminiProvider::new_with_proxy(
             config.base_url.as_deref(),
             &config.model,
             api_key,
+            inherit_system_proxy,
         )?),
     };
     Ok(provider)
 }
 
-pub(crate) fn build_http_client() -> Result<reqwest::Client, AgentError> {
-    reqwest::Client::builder()
+pub(crate) fn build_http_client(inherit_system_proxy: bool) -> Result<reqwest::Client, AgentError> {
+    let builder = reqwest::Client::builder()
         .redirect(Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    kiln_sandbox::apply_system_proxy_to_reqwest(builder, inherit_system_proxy)
         .build()
         .map_err(|err| AgentError::InvalidConfig(format!("failed to build HTTP client: {err}")))
 }

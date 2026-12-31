@@ -20,6 +20,10 @@ const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_APP_ID_ALLOC_ATTEMPTS: usize = 32;
 const MAX_STDERR_CHARS: usize = 1024;
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
+const GIT_HTTP_LOW_SPEED_LIMIT_BPS: &str = "1024";
+const GIT_HTTP_LOW_SPEED_TIME_SECS: &str = "45";
+#[cfg(windows)]
+const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 const UNIX_FILE_TYPE_MASK: u32 = 0o170000;
 const UNIX_REGULAR_FILE_TYPE: u32 = 0o100000;
 const UNIX_DIR_TYPE: u32 = 0o040000;
@@ -169,6 +173,17 @@ pub async fn import_source(
     git_exe: &Path,
     mirror_config: &MirrorConfig,
 ) -> Result<ImportResult, AgentError> {
+    import_source_with_options(root, source, preferred_name, git_exe, mirror_config, true).await
+}
+
+pub async fn import_source_with_options(
+    root: &KilnRoot,
+    source: &ImportSource,
+    preferred_name: Option<&str>,
+    git_exe: &Path,
+    mirror_config: &MirrorConfig,
+    inherit_system_proxy: bool,
+) -> Result<ImportResult, AgentError> {
     // Validate source inputs before allocating any sandbox directory on disk.
     let (validated_git, template_ref, recipe_ref) = match source {
         ImportSource::GitUrl { url } => {
@@ -225,7 +240,14 @@ pub async fn import_source(
     let (name, source_meta) = match source {
         ImportSource::GitUrl { .. } => {
             let (canonical_url, clone_url) = validated_git.expect("validated above");
-            clone_git_repo(git_exe, &canonical_url, &clone_url, &workspace_dir).await?;
+            clone_git_repo(
+                git_exe,
+                &canonical_url,
+                &clone_url,
+                &workspace_dir,
+                inherit_system_proxy,
+            )
+            .await?;
             let ws_check = workspace_dir.clone();
             tokio::task::spawn_blocking(move || ensure_no_reparse_or_escape(&ws_check))
                 .await
@@ -298,6 +320,7 @@ pub async fn import_source(
                 trimmed_preferred.as_deref(),
                 &imported_at,
                 &workspace_dir,
+                inherit_system_proxy,
             )
             .await?
         }
@@ -359,6 +382,7 @@ pub async fn import_recipe_from_url_override(
         trimmed_preferred,
         &imported_at,
         &workspace_dir,
+        true,
     )
     .await?;
 
@@ -383,8 +407,16 @@ async fn clone_and_seed_recipe(
     preferred_name: Option<&str>,
     imported_at: &str,
     workspace_dir: &Path,
+    inherit_system_proxy: bool,
 ) -> Result<(String, SourceMeta), AgentError> {
-    clone_git_repo(git_exe, canonical_clone_url, clone_url, workspace_dir).await?;
+    clone_git_repo(
+        git_exe,
+        canonical_clone_url,
+        clone_url,
+        workspace_dir,
+        inherit_system_proxy,
+    )
+    .await?;
     let ws_check = workspace_dir.to_path_buf();
     tokio::task::spawn_blocking(move || ensure_no_reparse_or_escape(&ws_check))
         .await
@@ -653,6 +685,7 @@ pub(crate) async fn clone_git_repo(
     canonical_url: &str,
     clone_url: &str,
     workspace_dir: &Path,
+    inherit_system_proxy: bool,
 ) -> Result<(), AgentError> {
     let is_file_scheme = canonical_url.starts_with("file://");
     let allow_protocols = if is_file_scheme {
@@ -670,34 +703,55 @@ pub(crate) async fn clone_git_repo(
     #[cfg(not(windows))]
     let hooks_path = "core.hooksPath=/dev/null";
 
-    let clone_future = Command::new(git_exe)
-        .stdin(Stdio::null())
+    let mut cmd = Command::new(git_exe);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_ALLOW_PROTOCOL", allow_protocols)
-        .args([
+        .env("GIT_ALLOW_PROTOCOL", allow_protocols);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW_FLAG);
+
+    if !is_file_scheme {
+        let proxy_overrides = kiln_sandbox::resolve_proxy_env_overrides(inherit_system_proxy);
+        for (key, value) in proxy_overrides.set {
+            cmd.env(key, value);
+        }
+    }
+
+    cmd.args([
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        hooks_path,
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        &format!("protocol.file.allow={file_allow}"),
+    ]);
+    if !is_file_scheme {
+        cmd.args([
             "-c",
-            "core.symlinks=false",
+            &format!("http.lowSpeedLimit={GIT_HTTP_LOW_SPEED_LIMIT_BPS}"),
             "-c",
-            "core.fsmonitor=false",
-            "-c",
-            hooks_path,
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            &format!("protocol.file.allow={file_allow}"),
-            "clone",
-            "--depth",
-            "1",
-            "--no-recurse-submodules",
-            "--",
-            clone_url,
-        ])
-        .arg(workspace_dir)
-        .output();
+            &format!("http.lowSpeedTime={GIT_HTTP_LOW_SPEED_TIME_SECS}"),
+        ]);
+    }
+    cmd.args([
+        "clone",
+        "--depth",
+        "1",
+        "--no-recurse-submodules",
+        "--",
+        clone_url,
+    ])
+    .arg(workspace_dir);
+
+    let clone_future = cmd.output();
 
     let output = timeout(GIT_CLONE_TIMEOUT, clone_future)
         .await

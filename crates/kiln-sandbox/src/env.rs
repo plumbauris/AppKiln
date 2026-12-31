@@ -223,14 +223,19 @@ fn apply_mirrors(env: &mut HashMap<String, String>, settings: &Settings) {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct SystemProxyConfig {
-    http_proxy: Option<String>,
-    https_proxy: Option<String>,
-    bypass: Option<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemProxyConfig {
+    pub http_proxy: Option<String>,
+    pub https_proxy: Option<String>,
+    pub bypass: Option<String>,
 }
 
-fn detect_system_proxy() -> Option<SystemProxyConfig> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProxyEnvOverrides {
+    pub set: Vec<(String, String)>,
+}
+
+pub fn detect_system_proxy() -> Option<SystemProxyConfig> {
     let mut cfg = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
     // SAFETY: `cfg` is a valid zero-initialized output struct for WinHTTP.
     let ok = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut cfg) };
@@ -312,7 +317,7 @@ fn parse_wininet_proxy_string(raw: &str) -> (Option<String>, Option<String>) {
     (http_proxy, https_proxy)
 }
 
-fn merge_no_proxy<'a>(extras: impl IntoIterator<Item = &'a str>) -> String {
+pub fn merge_no_proxy<'a>(extras: impl IntoIterator<Item = &'a str>) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut push_unique = |entry: &str| {
         let trimmed = entry.trim();
@@ -333,6 +338,166 @@ fn merge_no_proxy<'a>(extras: impl IntoIterator<Item = &'a str>) -> String {
         }
     }
     out.join(",")
+}
+
+fn env_non_empty(lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    lookup(key)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn has_explicit_env_proxy(lookup: &impl Fn(&str) -> Option<String>) -> bool {
+    const KEYS: &[&str] = &[
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    KEYS.iter().any(|k| env_non_empty(lookup, k).is_some())
+}
+
+fn existing_env_no_proxy(lookup: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    env_non_empty(lookup, "NO_PROXY").or_else(|| env_non_empty(lookup, "no_proxy"))
+}
+
+fn resolve_proxy_env_overrides_with(
+    inherit_system_proxy: bool,
+    lookup: impl Fn(&str) -> Option<String>,
+    detect: impl FnOnce() -> Option<SystemProxyConfig>,
+) -> ProxyEnvOverrides {
+    let existing_no = existing_env_no_proxy(&lookup);
+    if has_explicit_env_proxy(&lookup) {
+        let merged = merge_no_proxy(existing_no.as_deref());
+        return ProxyEnvOverrides {
+            set: vec![("NO_PROXY".into(), merged)],
+        };
+    }
+
+    let mut set = Vec::new();
+    let mut no_proxy_parts = Vec::new();
+    if let Some(existing) = existing_no {
+        no_proxy_parts.push(existing);
+    }
+
+    if inherit_system_proxy {
+        if let Some(cfg) = detect() {
+            if let Some(http_proxy) = cfg.http_proxy {
+                set.push(("HTTP_PROXY".into(), http_proxy));
+            }
+            if let Some(https_proxy) = cfg.https_proxy {
+                set.push(("HTTPS_PROXY".into(), https_proxy));
+            }
+            if let Some(bypass) = cfg.bypass {
+                no_proxy_parts.push(bypass);
+            }
+        }
+    }
+
+    let merged = merge_no_proxy(no_proxy_parts.iter().map(String::as_str));
+    set.push(("NO_PROXY".into(), merged));
+    ProxyEnvOverrides { set }
+}
+
+/// Computes `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment overrides for
+/// host-side child processes (such as `git clone`) so they inherit Windows
+/// WinINET system proxy settings when `inherit_system_proxy` is enabled, while
+/// always preserving explicit process-level proxy variables and loopback bypasses.
+pub fn resolve_proxy_env_overrides(inherit_system_proxy: bool) -> ProxyEnvOverrides {
+    resolve_proxy_env_overrides_with(
+        inherit_system_proxy,
+        |k| std::env::var(k).ok(),
+        detect_system_proxy,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReqwestProxyPlan {
+    KeepEnvDefault,
+    DirectNoProxy,
+    SystemProxy {
+        http_proxy: Option<String>,
+        https_proxy: Option<String>,
+        no_proxy: String,
+    },
+}
+
+fn plan_reqwest_proxy_with(
+    inherit_system_proxy: bool,
+    lookup: impl Fn(&str) -> Option<String>,
+    detect: impl FnOnce() -> Option<SystemProxyConfig>,
+) -> ReqwestProxyPlan {
+    if has_explicit_env_proxy(&lookup) {
+        return ReqwestProxyPlan::KeepEnvDefault;
+    }
+    if !inherit_system_proxy {
+        return ReqwestProxyPlan::DirectNoProxy;
+    }
+    let Some(cfg) = detect() else {
+        return ReqwestProxyPlan::DirectNoProxy;
+    };
+    if cfg.http_proxy.is_none() && cfg.https_proxy.is_none() {
+        return ReqwestProxyPlan::DirectNoProxy;
+    }
+    let mut extras = Vec::new();
+    if let Some(existing) = existing_env_no_proxy(&lookup) {
+        extras.push(existing);
+    }
+    if let Some(bypass) = cfg.bypass {
+        extras.push(bypass);
+    }
+    let no_proxy = merge_no_proxy(extras.iter().map(String::as_str));
+    ReqwestProxyPlan::SystemProxy {
+        http_proxy: cfg.http_proxy,
+        https_proxy: cfg.https_proxy,
+        no_proxy,
+    }
+}
+
+fn apply_proxy_plan_to_reqwest(
+    builder: reqwest::ClientBuilder,
+    plan: ReqwestProxyPlan,
+) -> reqwest::ClientBuilder {
+    match plan {
+        ReqwestProxyPlan::KeepEnvDefault => builder,
+        ReqwestProxyPlan::DirectNoProxy => builder.no_proxy(),
+        ReqwestProxyPlan::SystemProxy {
+            http_proxy,
+            https_proxy,
+            no_proxy,
+        } => {
+            let mut builder = builder.no_proxy();
+            let parsed_no_proxy = reqwest::NoProxy::from_string(&no_proxy);
+            if let Some(url) = http_proxy {
+                if let Ok(proxy) = reqwest::Proxy::http(&url) {
+                    builder = builder.proxy(proxy.no_proxy(parsed_no_proxy.clone()));
+                }
+            }
+            if let Some(url) = https_proxy {
+                if let Ok(proxy) = reqwest::Proxy::https(&url) {
+                    builder = builder.proxy(proxy.no_proxy(parsed_no_proxy));
+                }
+            }
+            builder
+        }
+    }
+}
+
+/// Configures a `reqwest::ClientBuilder` to inherit Windows WinINET system
+/// proxy settings when `inherit_system_proxy` is true and no explicit process
+/// `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` environment variable is set.
+/// Loopback hosts (`127.0.0.1`, `localhost`, `.kiln.local`) are always bypassed.
+pub fn apply_system_proxy_to_reqwest(
+    builder: reqwest::ClientBuilder,
+    inherit_system_proxy: bool,
+) -> reqwest::ClientBuilder {
+    let plan = plan_reqwest_proxy_with(
+        inherit_system_proxy,
+        |k| std::env::var(k).ok(),
+        detect_system_proxy,
+    );
+    apply_proxy_plan_to_reqwest(builder, plan)
 }
 
 #[cfg(test)]
@@ -392,5 +557,139 @@ mod tests {
         assert_eq!(env["CUSTOM_FLAG"], "1");
         assert!(!env.contains_key("pythonpath"));
         assert!(!env.contains_key("no_proxy"));
+    }
+
+    #[test]
+    fn resolve_proxy_env_overrides_respects_explicit_env_and_system_proxy() {
+        let wininet = || {
+            Some(SystemProxyConfig {
+                http_proxy: Some("http://127.0.0.1:7897".into()),
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                bypass: Some("10.*;<local>".into()),
+            })
+        };
+
+        // 1. No explicit env + inherit_system_proxy=true -> injects WinINET proxy + merged NO_PROXY.
+        let overrides = resolve_proxy_env_overrides_with(true, |_| None, wininet);
+        assert_eq!(
+            overrides.set,
+            vec![
+                ("HTTP_PROXY".into(), "http://127.0.0.1:7897".into()),
+                ("HTTPS_PROXY".into(), "http://127.0.0.1:7897".into()),
+                ("NO_PROXY".into(), "127.0.0.1,localhost,.kiln.local,10.*".into()),
+            ]
+        );
+
+        // 2. Explicit process env proxy -> preserves explicit proxy, never overwrites with WinINET.
+        let overrides_explicit = resolve_proxy_env_overrides_with(
+            true,
+            |k| match k {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:1".into()),
+                "NO_PROXY" => Some("corp.internal".into()),
+                _ => None,
+            },
+            wininet,
+        );
+        assert_eq!(
+            overrides_explicit.set,
+            vec![(
+                "NO_PROXY".into(),
+                "127.0.0.1,localhost,.kiln.local,corp.internal".into()
+            )]
+        );
+
+        // 3. inherit_system_proxy=false -> does not inject WinINET proxy.
+        let overrides_disabled = resolve_proxy_env_overrides_with(false, |_| None, wininet);
+        assert_eq!(
+            overrides_disabled.set,
+            vec![("NO_PROXY".into(), "127.0.0.1,localhost,.kiln.local".into())]
+        );
+    }
+
+    #[test]
+    fn reqwest_proxy_plan_prioritizes_explicit_env_over_wininet() {
+        let wininet = || {
+            Some(SystemProxyConfig {
+                http_proxy: Some("http://127.0.0.1:7897".into()),
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                bypass: Some("*.lan;<local>".into()),
+            })
+        };
+
+        assert_eq!(
+            plan_reqwest_proxy_with(
+                true,
+                |k| (k == "ALL_PROXY").then(|| "http://127.0.0.1:9".into()),
+                wininet
+            ),
+            ReqwestProxyPlan::KeepEnvDefault
+        );
+        assert_eq!(
+            plan_reqwest_proxy_with(false, |_| None, wininet),
+            ReqwestProxyPlan::DirectNoProxy
+        );
+        assert_eq!(
+            plan_reqwest_proxy_with(true, |_| None, wininet),
+            ReqwestProxyPlan::SystemProxy {
+                http_proxy: Some("http://127.0.0.1:7897".into()),
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                no_proxy: "127.0.0.1,localhost,.kiln.local,*.lan".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn reqwest_system_proxy_routes_external_through_proxy_and_bypasses_loopback() {
+        use axum::{routing::get, Router};
+
+        // 1. Live direct loopback origin.
+        let direct_app = Router::new().route("/ping", get(|| async { "direct-ok" }));
+        let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_addr = direct_listener.local_addr().unwrap();
+        let direct_server = tokio::spawn(async move {
+            let _ = axum::serve(direct_listener, direct_app).await;
+        });
+
+        // 2. Live mock HTTP proxy server that answers any proxied request.
+        let proxy_app = Router::new().fallback(|| async { "proxy-ok" });
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_server = tokio::spawn(async move {
+            let _ = axum::serve(proxy_listener, proxy_app).await;
+        });
+
+        let plan = ReqwestProxyPlan::SystemProxy {
+            http_proxy: Some(format!("http://{proxy_addr}")),
+            https_proxy: Some(format!("http://{proxy_addr}")),
+            no_proxy: merge_no_proxy(["127.*;<local>"]),
+        };
+        let client = apply_proxy_plan_to_reqwest(reqwest::Client::builder(), plan)
+            .build()
+            .unwrap();
+
+        // Loopback target must bypass proxy and reach direct origin.
+        let direct_body = client
+            .get(format!("http://{direct_addr}/ping"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(direct_body, "direct-ok");
+
+        // Non-loopback HTTP target must be forwarded to the configured WinINET proxy.
+        let proxied_body = client
+            .get("http://example.invalid/check")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(proxied_body, "proxy-ok");
+
+        direct_server.abort();
+        proxy_server.abort();
     }
 }

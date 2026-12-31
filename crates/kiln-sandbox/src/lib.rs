@@ -9,7 +9,10 @@ pub use driver::{
     CommandOutput, CommandSpec, LaunchSpec, ProgressEvent, ProgressSink, RunningSandboxHandle,
     SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
 };
-pub use env::EnvBuilder;
+pub use env::{
+    apply_system_proxy_to_reqwest, detect_system_proxy, merge_no_proxy,
+    resolve_proxy_env_overrides, EnvBuilder, ProxyEnvOverrides, SystemProxyConfig,
+};
 pub use job::{is_pid_alive, JobObjectGuard, SpawnedChild};
 pub use port::PortBroker;
 pub use runtime::{

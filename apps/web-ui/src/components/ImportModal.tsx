@@ -96,6 +96,8 @@ export function ImportModal({
   const [fieldError, setFieldError] = useState<ImportValidationError>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const isRemoteImport = tab === "git" || tab === "recipe";
 
   const filteredRecipes = useMemo(
     () => filterRecipesByCategory(recipes, recipeCategory),
@@ -111,6 +113,18 @@ export function ImportModal({
 
   useEffect(() => {
     submittingRef.current = submitting;
+  }, [submitting]);
+
+  useEffect(() => {
+    if (!submitting) {
+      setElapsedSec(0);
+      return;
+    }
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
   }, [submitting]);
 
   const titleId = useId();
@@ -411,11 +425,12 @@ export function ImportModal({
               id={`import-tab-${item}`}
               type="button"
               role="tab"
+              disabled={submitting}
               aria-selected={active}
               tabIndex={active ? 0 : -1}
               onClick={() => selectTab(item)}
               onKeyDown={(e) => handleTabKeyDown(e, item)}
-              className="kiln-tab inline-flex shrink-0 items-center gap-1.5 px-3.5 py-3 text-xs font-semibold sm:text-sm"
+              className="kiln-tab inline-flex shrink-0 items-center gap-1.5 px-3.5 py-3 text-xs font-semibold disabled:opacity-60 sm:text-sm"
             >
               <Icon className="h-4 w-4 shrink-0" />
               <span>{tabMeta[item].label}</span>
@@ -906,6 +921,29 @@ export function ImportModal({
           </div>
         </div>
 
+        {submitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex shrink-0 items-center gap-2.5 border-t px-5 py-2.5 text-xs sm:px-6"
+            style={{
+              borderColor: "var(--kiln-border)",
+              backgroundColor: "var(--kiln-accent-soft)",
+              color: "var(--kiln-ink)",
+            }}
+          >
+            <RefreshIcon
+              className="h-4 w-4 shrink-0 animate-spin"
+              style={{ color: "var(--kiln-accent)" }}
+            />
+            <span className="leading-relaxed">
+              {t(isRemoteImport ? "import.submittingGitStatus" : "import.submittingLocalStatus", {
+                seconds: elapsedSec,
+              })}
+            </span>
+          </div>
+        )}
+
         <div
           className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
@@ -934,7 +972,12 @@ export function ImportModal({
               color: "var(--kiln-accent-ink)",
             }}
           >
-            {submitting ? t("import.submitting") : t("import.submit")}
+            {submitting && <RefreshIcon className="h-4 w-4 animate-spin" />}
+            <span>
+              {submitting
+                ? t(isRemoteImport ? "import.submittingGit" : "import.submitting")
+                : t("import.submit")}
+            </span>
           </button>
         </div>
       </form>

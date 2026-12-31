@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use kiln_agent::{
-    build_provider, import_source, list_builtin_templates, list_curated_recipes, scan_workspace,
-    touches_dependency_manifest, ApprovalDecision, ApprovalRequest, ImportResult, ImportSource,
-    LlmProvider, SecretSubmission,
+    build_provider_with_proxy, import_source_with_options, list_builtin_templates,
+    list_curated_recipes, scan_workspace, touches_dependency_manifest, ApprovalDecision,
+    ApprovalRequest, ImportResult, ImportSource, LlmProvider, SecretSubmission,
 };
 use kiln_core::{
     AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
@@ -428,12 +428,13 @@ impl DaemonHandler {
         let provider = build_optional_provider(&root, &settings);
 
         // Perform import I/O outside DaemonState lock so polling/control RPCs stay responsive.
-        let imported = import_source(
+        let imported = import_source_with_options(
             &root,
             &source,
             preferred_name.as_deref(),
             &git_exe,
             &settings.mirror_config,
+            settings.inherit_system_proxy,
         )
         .await
         .map_err(|e| RpcError::invalid_request(e.to_string()))?;
@@ -2397,10 +2398,11 @@ impl DaemonHandler {
         let kind = parse_runtime_kind(raw_kind)?;
         let (_, settings, runtime_manager, _) = self.snapshot_context().await?;
         let binary_path = runtime_manager
-            .ensure_runtime_with_config(
+            .ensure_runtime_with_options(
                 kind,
                 settings.mirror_preset,
                 &settings.mirror_config,
+                settings.inherit_system_proxy,
                 None,
             )
             .await
@@ -2834,7 +2836,7 @@ fn build_optional_provider(root: &KilnRoot, settings: &Settings) -> Option<Arc<d
         .ok()
         .flatten()
         .unwrap_or_default();
-    build_provider(&settings.ai, api_key).ok()
+    build_provider_with_proxy(&settings.ai, api_key, settings.inherit_system_proxy).ok()
 }
 
 fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {

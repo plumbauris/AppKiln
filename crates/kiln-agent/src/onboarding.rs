@@ -1,5 +1,5 @@
 use crate::error::{redact_error_message, AgentError};
-use crate::importer::{import_source, ImportResult, ImportSource};
+use crate::importer::{import_source_with_options, ImportResult, ImportSource};
 use crate::policy::{is_reparse_or_symlink, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate};
 use crate::provider::{
     ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmStreamEvent, Role, StreamSink,
@@ -294,12 +294,13 @@ impl OnboardingOrchestrator {
                 self.emit_cancelled();
                 return Err(AgentError::Cancelled);
             }
-            res = import_source(
+            res = import_source_with_options(
                 &self.deps.root,
                 source,
                 preferred_name,
                 &self.deps.git_exe,
                 &self.deps.settings.mirror_config,
+                self.deps.settings.inherit_system_proxy,
             ) => match res {
                 Ok(imported) => imported,
                 Err(err) => {

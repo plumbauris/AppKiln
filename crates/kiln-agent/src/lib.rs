@@ -18,7 +18,8 @@ pub use customizer::{
 };
 pub use error::AgentError;
 pub use importer::{
-    import_source, list_builtin_templates, BuiltinTemplateInfo, ImportResult, ImportSource,
+    import_source, import_source_with_options, list_builtin_templates, BuiltinTemplateInfo,
+    ImportResult, ImportSource,
 };
 pub use onboarding::{
     approved_start_path, is_safe_manifest_start_command, load_approved_start,
@@ -32,8 +33,9 @@ pub use policy::{
     ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate,
 };
 pub use provider::{
-    build_provider, ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent,
-    Role, StreamSink, TokenUsage, ToolCall, ToolDefinition, ToolResult,
+    build_provider, build_provider_with_proxy, ChatMessage, ContentPart, LlmProvider, LlmRequest,
+    LlmResponse, LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall, ToolDefinition,
+    ToolResult,
 };
 pub use recipes::{
     find_curated_recipe, list_curated_recipes, parse_catalog_json, CuratedRecipeInfo,

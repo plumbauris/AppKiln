@@ -240,13 +240,15 @@ impl SandboxDriver for WinUserlandSandbox {
         let settings = self.current_settings();
         let mirror = settings.mirror_preset;
         let mirror_config = &settings.mirror_config;
+        let inherit_proxy = settings.inherit_system_proxy;
         if let Some(py_ver) = spec.python.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let uv_bin = self
                 .runtime_manager
-                .ensure_runtime_with_config(
+                .ensure_runtime_with_options(
                     RuntimeKind::Uv,
                     mirror,
                     mirror_config,
+                    inherit_proxy,
                     progress.clone(),
                 )
                 .await?;
@@ -255,15 +257,22 @@ impl SandboxDriver for WinUserlandSandbox {
         }
         if spec.node.is_some() {
             self.runtime_manager
-                .ensure_runtime_with_config(
+                .ensure_runtime_with_options(
                     RuntimeKind::Node,
                     mirror,
                     mirror_config,
+                    inherit_proxy,
                     progress.clone(),
                 )
                 .await?;
             self.runtime_manager
-                .ensure_runtime_with_config(RuntimeKind::Pnpm, mirror, mirror_config, progress)
+                .ensure_runtime_with_options(
+                    RuntimeKind::Pnpm,
+                    mirror,
+                    mirror_config,
+                    inherit_proxy,
+                    progress,
+                )
                 .await?;
         }
         Ok(())

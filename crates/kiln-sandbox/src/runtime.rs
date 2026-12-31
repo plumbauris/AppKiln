@@ -1,4 +1,5 @@
 use crate::driver::{ProgressEvent, ProgressSink, SandboxError};
+use crate::env::apply_system_proxy_to_reqwest;
 use kiln_core::{KilnRoot, MirrorConfig, MirrorPreset};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -169,24 +170,25 @@ impl RuntimeCatalog {
 pub struct RuntimeManager {
     root: KilnRoot,
     catalog: RuntimeCatalog,
-    client: reqwest::Client,
     install_locks: Arc<Mutex<HashMap<RuntimeKind, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl RuntimeManager {
     pub fn new(root: KilnRoot, catalog: RuntimeCatalog) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-            .read_timeout(DOWNLOAD_READ_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
         Self {
             root,
             catalog,
-            client,
             install_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn build_download_client(inherit_system_proxy: bool) -> reqwest::Client {
+        let builder = reqwest::Client::builder()
+            .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+            .read_timeout(DOWNLOAD_READ_TIMEOUT);
+        apply_system_proxy_to_reqwest(builder, inherit_system_proxy)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
     }
 
     /// Returns the installed binary path for `kind` if it is present on disk
@@ -252,6 +254,20 @@ impl RuntimeManager {
         mirror_config: &MirrorConfig,
         progress: Option<ProgressSink>,
     ) -> Result<PathBuf, SandboxError> {
+        self.ensure_runtime_with_options(kind, mirror, mirror_config, true, progress)
+            .await
+    }
+
+    /// Like `ensure_runtime_with_config`, also controlling whether runtime
+    /// archive downloads inherit Windows WinINET system proxy settings.
+    pub async fn ensure_runtime_with_options(
+        &self,
+        kind: RuntimeKind,
+        mirror: MirrorPreset,
+        mirror_config: &MirrorConfig,
+        inherit_system_proxy: bool,
+        progress: Option<ProgressSink>,
+    ) -> Result<PathBuf, SandboxError> {
         let asset = self
             .catalog
             .get(kind)
@@ -291,12 +307,11 @@ impl RuntimeManager {
         let stage_guard = TempDirGuard::create(temp_root.join(format!("dl-{}", Uuid::new_v4())))?;
         let download_path = stage_guard.path().join("artifact");
 
+        let client = Self::build_download_client(inherit_system_proxy);
         let mut errors = Vec::new();
         let mut verified = false;
         for url in &urls {
-            match download_and_hash(&self.client, kind, url, &download_path, progress.as_ref())
-                .await
-            {
+            match download_and_hash(&client, kind, url, &download_path, progress.as_ref()).await {
                 Ok(actual_sha256) => {
                     emit_progress(&progress, kind, "verifying", 0, None);
                     if actual_sha256.eq_ignore_ascii_case(expected_sha256) {

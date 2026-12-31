@@ -317,7 +317,10 @@
       "empty_recipe": "Select a curated recipe first."
     },
     "submit": "Import & Assemble",
-    "submitting": "Creating sandbox…"
+    "submitting": "Creating sandbox…",
+    "submittingGit": "Cloning repository…",
+    "submittingGitStatus": "Cloning repository and initializing sandbox ({{seconds}}s)… Larger repos can take a moment; system proxy settings are applied automatically.",
+    "submittingLocalStatus": "Preparing files and initializing sandbox ({{seconds}}s)…"
   },
   "onboarding": {
     "title": "Live Onboarding",
