@@ -2,11 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertIcon, CheckIcon, CloseIcon, EyeIcon, ShieldKeyIcon } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
   AI_OPENAI_PRESETS,
   AI_PROVIDER_DEFAULT_BASE_URLS,
   AI_PROVIDER_SECRET_KEYS,
-  bindDialogLightDismiss,
   extractErrorMessage,
   getDefaultModelForProvider,
   listSecretKeys,
@@ -35,11 +35,9 @@ export function AiSettingsModal({
   onSettingsChange,
 }: AiSettingsModalProps) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
-  const savingRef = useRef(false);
   const keysSeqRef = useRef(0);
 
   const initialProvider: AiProviderKind = settings.ai?.provider ?? "openai_compatible";
@@ -56,24 +54,13 @@ export function AiSettingsModal({
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    savingRef.current = saving;
-  }, [saving]);
-
   const titleId = useId();
   const baseUrlId = useId();
   const modelId = useId();
   const apiKeyId = useId();
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     if (open) {
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
       if (!wasOpenRef.current) {
         wasOpenRef.current = true;
         if (bodyRef.current) {
@@ -103,32 +90,8 @@ export function AiSettingsModal({
     } else {
       wasOpenRef.current = false;
       keysSeqRef.current += 1;
-      if (dialog.open) {
-        dialog.close();
-      }
     }
   }, [open, settings.ai]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (open) {
-        onClose();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!savingRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      cleanup?.();
-    };
-  }, [open, onClose]);
 
   const activeSecretKey = AI_PROVIDER_SECRET_KEYS[provider];
   const keyIsConfigured = configuredKeys.includes(activeSecretKey);
@@ -177,19 +140,17 @@ export function AiSettingsModal({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-dialog"
-      onCancel={(e) => {
-        if (saving) {
-          e.preventDefault();
-        }
-      }}
-      {...({ closedby: saving ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open}
+      variant="dialog"
+      canDismiss={!saving}
+      lightDismiss
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
     >
       <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
@@ -204,7 +165,7 @@ export function AiSettingsModal({
           type="button"
           disabled={saving}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -216,7 +177,7 @@ export function AiSettingsModal({
       </div>
 
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-        <div ref={bodyRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
+        <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           {error && (
             <div
               role="alert"
@@ -442,7 +403,7 @@ export function AiSettingsModal({
         </div>
 
         <div
-          className="flex items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
+          className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -451,7 +412,7 @@ export function AiSettingsModal({
           <button
             type="button"
             disabled={saving}
-            onClick={() => dialogRef.current?.close()}
+            onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
             style={{
               borderColor: "var(--kiln-border-strong)",
@@ -473,6 +434,6 @@ export function AiSettingsModal({
           </button>
         </div>
       </form>
-    </dialog>
+    </StageOverlay>
   );
 }

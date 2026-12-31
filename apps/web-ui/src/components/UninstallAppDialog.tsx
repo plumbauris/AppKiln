@@ -7,8 +7,8 @@ import {
   RefreshIcon,
   TrashIcon,
 } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   extractErrorMessage,
   formatBytes,
   uninstallApp,
@@ -39,21 +39,15 @@ export function UninstallAppDialog({
 }: UninstallAppDialogProps) {
   const { t } = useTranslation();
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const doneBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const appRef = useRef<AppRecord | null>(app);
   const activeAppIdRef = useRef<string | null>(app?.id ?? null);
   const requestSeqRef = useRef(0);
-  const busyRef = useRef(false);
-  const openRef = useRef(open);
-  const onCloseRef = useRef(onClose);
   const onUninstalledRef = useRef(onUninstalled);
 
   appRef.current = app;
-  openRef.current = open;
-  onCloseRef.current = onClose;
   onUninstalledRef.current = onUninstalled;
   const appId = app?.id ?? null;
 
@@ -72,19 +66,12 @@ export function UninstallAppDialog({
   }, []);
 
   useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
-
-  useEffect(() => {
     if (open && result !== null) {
       doneBtnRef.current?.focus({ preventScroll: true });
     }
   }, [open, result]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     const currentApp = appRef.current;
     if (open && currentApp) {
       activeAppIdRef.current = currentApp.id;
@@ -92,47 +79,11 @@ export function UninstallAppDialog({
       setBusy(false);
       setError(null);
       setResult(null);
-      if (!dialog.open) {
-        dialog.showModal();
-        // Focus the safe Cancel control by default in destructive confirmations.
-        cancelBtnRef.current?.focus({ preventScroll: true });
-      }
     } else {
       activeAppIdRef.current = null;
       requestSeqRef.current += 1;
-      if (dialog.open) {
-        dialog.close();
-      }
     }
   }, [open, appId]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (openRef.current) {
-        onCloseRef.current();
-      }
-    };
-    const onDialogCancel = (event: Event) => {
-      if (busyRef.current) {
-        event.preventDefault();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    dialog.addEventListener("cancel", onDialogCancel);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!busyRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      dialog.removeEventListener("cancel", onDialogCancel);
-      cleanup?.();
-    };
-  }, []);
 
   async function handleConfirm() {
     if (!app || busy) return;
@@ -162,19 +113,21 @@ export function UninstallAppDialog({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      aria-describedby={descId}
-      className="kiln-dialog"
-      style={{ maxWidth: "min(500px, calc(100vw - 1.5rem))" }}
-      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open && Boolean(app)}
+      variant="dialog"
+      canDismiss={!busy}
+      lightDismiss
+      labelledBy={titleId}
+      describedBy={descId}
+      initialFocusRef={cancelBtnRef}
+      onClose={onClose}
+      panelStyle={{ maxWidth: "min(500px, 100%)" }}
     >
-      <div className="flex max-h-[calc(100dvh-2.5rem)] min-h-0 flex-1 flex-col">
-        <div
-          className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-          style={{ borderColor: "var(--kiln-border)" }}
-        >
+      <div
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+        style={{ borderColor: "var(--kiln-border)" }}
+      >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             {result ? (
@@ -199,7 +152,7 @@ export function UninstallAppDialog({
           type="button"
           disabled={busy}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -210,7 +163,7 @@ export function UninstallAppDialog({
         </button>
       </div>
 
-      <div id={descId} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+      <div id={descId} className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
         {result ? (
           <section
             role="status"
@@ -318,7 +271,7 @@ export function UninstallAppDialog({
           <button
             ref={doneBtnRef}
             type="button"
-            onClick={() => dialogRef.current?.close()}
+            onClick={onClose}
             className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"
             style={{
               backgroundColor: "var(--kiln-accent)",
@@ -333,7 +286,7 @@ export function UninstallAppDialog({
               ref={cancelBtnRef}
               type="button"
               disabled={busy}
-              onClick={() => dialogRef.current?.close()}
+              onClick={onClose}
               className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
               style={{
                 borderColor: "var(--kiln-border-strong)",
@@ -364,7 +317,6 @@ export function UninstallAppDialog({
           </>
         )}
       </div>
-      </div>
-    </dialog>
+    </StageOverlay>
   );
 }

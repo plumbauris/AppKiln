@@ -503,7 +503,7 @@ export function CompanionPanel({
       <header
         onPointerDown={handleHeaderPointerDown}
         title={standalone && !pinned ? t("companion.header.dragHint") : undefined}
-        className={`kiln-drag-strip flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 ${
+        className={`kiln-drag-strip relative z-50 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 ${
           standalone && !pinned ? "cursor-grab active:cursor-grabbing" : ""
         }`}
         style={{
@@ -621,6 +621,12 @@ export function CompanionPanel({
         </div>
       </header>
 
+      {/* Stage below draggable Companion header */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          id={standalone ? "kiln-main-content" : undefined}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
       {/* 2. Context Preview Strip */}
       <section
         className="shrink-0 space-y-2 border-b px-3 py-2.5"
@@ -1429,6 +1435,14 @@ export function CompanionPanel({
           onApply={handleApplyAnnotation}
         />
       )}
+        </div>
+        {standalone && (
+          <div
+            id="kiln-stage-overlay"
+            className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
+          />
+        )}
+      </div>
     </div>
   );
 }

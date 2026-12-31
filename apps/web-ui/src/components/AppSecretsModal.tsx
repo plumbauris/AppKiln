@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertIcon, CheckIcon, CloseIcon, EyeIcon, ShieldKeyIcon } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   extractErrorMessage,
   getAppSecretStatus,
   revokeByokProxy,
@@ -34,11 +34,9 @@ export function AppSecretsModal({
   onCancelOnboarding,
 }: AppSecretsModalProps) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
-  const busyRef = useRef(false);
 
   const [status, setStatus] = useState<AppSecretStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,10 +55,6 @@ export function AppSecretsModal({
 
   const busy = saving || revoking;
   const canSubmit = !busy && !loading && status !== null;
-
-  useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
 
   const titleId = useId();
   const customKeyId = useId();
@@ -88,14 +82,7 @@ export function AppSecretsModal({
   }, []);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     if (open) {
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
       }
@@ -114,32 +101,8 @@ export function AppSecretsModal({
       }
     } else {
       fetchSeqRef.current += 1;
-      if (dialog.open) {
-        dialog.close();
-      }
     }
   }, [open, appId, loadStatus]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (open) {
-        onClose();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!busyRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      cleanup?.();
-    };
-  }, [open, onClose]);
 
   const requirements = useMemo<SecretRequirement[]>(() => {
     const merged: SecretRequirement[] = [];
@@ -197,7 +160,7 @@ export function AppSecretsModal({
       }
       onSaved(res.byok_proxy_enabled);
       if (jobId) {
-        dialogRef.current?.close();
+        onClose();
       }
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -223,19 +186,17 @@ export function AppSecretsModal({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-dialog"
-      onCancel={(e) => {
-        if (busy) {
-          e.preventDefault();
-        }
-      }}
-      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open}
+      variant="dialog"
+      canDismiss={!busy}
+      lightDismiss
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
     >
       <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
@@ -250,7 +211,7 @@ export function AppSecretsModal({
           type="button"
           disabled={busy}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -262,7 +223,7 @@ export function AppSecretsModal({
       </div>
 
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-        <div ref={bodyRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
+        <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           <p
             className="flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
             style={{
@@ -590,7 +551,7 @@ export function AppSecretsModal({
         </div>
 
         <div
-          className="flex flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5 sm:px-6"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -603,7 +564,7 @@ export function AppSecretsModal({
                 disabled={busy}
                 onClick={() => {
                   onCancelOnboarding();
-                  dialogRef.current?.close();
+                  onClose();
                 }}
                 className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
                 style={{
@@ -620,7 +581,7 @@ export function AppSecretsModal({
             <button
               type="button"
               disabled={busy}
-              onClick={() => dialogRef.current?.close()}
+              onClick={onClose}
               className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
               style={{
                 borderColor: "var(--kiln-border-strong)",
@@ -647,6 +608,6 @@ export function AppSecretsModal({
           </div>
         </div>
       </form>
-    </dialog>
+    </StageOverlay>
   );
 }

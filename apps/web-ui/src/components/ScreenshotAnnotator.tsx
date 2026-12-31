@@ -10,8 +10,8 @@ import {
   TrashIcon,
   UndoIcon,
 } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   normalizeAnnotationBox,
   stripDataUrlPrefix,
 } from "../lib/kilnApi";
@@ -82,20 +82,13 @@ export function ScreenshotAnnotator({
 }: ScreenshotAnnotatorProps) {
   const { t } = useTranslation();
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const exportingRef = useRef(false);
-  const openRef = useRef(open);
-  const onCloseRef = useRef(onClose);
   const activePointerIdRef = useRef<number | null>(null);
   const dragStartRef = useRef<Point | null>(null);
   const draftStrokeRef = useRef<AnnotationStroke | null>(null);
-
-  openRef.current = open;
-  onCloseRef.current = onClose;
 
   const [tool, setTool] = useState<AnnotationTool>("box");
   const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
@@ -115,60 +108,20 @@ export function ScreenshotAnnotator({
 
   const titleId = useId();
 
+  // Reset annotator drawing state when opening or switching screenshots.
   useEffect(() => {
-    exportingRef.current = exporting;
-  }, [exporting]);
-
-  // Open/close native modal dialog and focus heading.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     if (open) {
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
       setTool("box");
       setStrokes([]);
       draftStrokeRef.current = null;
       setDraftStroke(null);
       setExportError(null);
       setExporting(false);
-    } else if (dialog.open) {
+    } else {
       draftStrokeRef.current = null;
       setDraftStroke(null);
-      dialog.close();
     }
   }, [open, screenshotBase64]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (openRef.current) {
-        onCloseRef.current();
-      }
-    };
-    const onDialogCancel = (event: Event) => {
-      if (exportingRef.current) {
-        event.preventDefault();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    dialog.addEventListener("cancel", onDialogCancel);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!exportingRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      dialog.removeEventListener("cancel", onDialogCancel);
-      cleanup?.();
-    };
-  }, [open]);
 
   // Load base screenshot image.
   useEffect(() => {
@@ -423,7 +376,7 @@ export function ScreenshotAnnotator({
         throw new Error(t("annotator.exportError"));
       }
       onApply(rawBase64);
-      dialogRef.current?.close();
+      onClose();
     } catch {
       setExportError(t("annotator.exportError"));
     } finally {
@@ -432,15 +385,18 @@ export function ScreenshotAnnotator({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-dialog"
-      style={{ maxWidth: "min(860px, calc(100vw - 1.5rem))" }}
-      {...({ closedby: exporting ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open}
+      variant="dialog"
+      canDismiss={!exporting}
+      lightDismiss
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
+      panelStyle={{ maxWidth: "min(860px, 100%)" }}
     >
       <div
-        className="flex items-start justify-between gap-3 border-b px-5 py-4"
+        className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div className="min-w-0">
@@ -460,7 +416,7 @@ export function ScreenshotAnnotator({
           type="button"
           disabled={exporting}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -473,7 +429,7 @@ export function ScreenshotAnnotator({
 
       {/* Toolbar */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5"
         style={{
           borderColor: "var(--kiln-border)",
           backgroundColor: "var(--kiln-surface-muted)",
@@ -562,7 +518,7 @@ export function ScreenshotAnnotator({
       {/* Canvas Stage */}
       <div
         ref={stageRef}
-        className="flex min-h-[240px] flex-1 items-center justify-center overflow-auto p-4"
+        className="kiln-scroll flex min-h-[240px] flex-1 items-center justify-center overflow-auto p-4"
         style={{ backgroundColor: "var(--kiln-bg)" }}
       >
         {loadError ? (
@@ -603,7 +559,7 @@ export function ScreenshotAnnotator({
 
       {/* Footer */}
       <div
-        className="space-y-2 border-t px-5 py-3"
+        className="shrink-0 space-y-2 border-t px-5 py-3"
         style={{
           borderColor: "var(--kiln-border)",
           backgroundColor: "var(--kiln-surface)",
@@ -630,7 +586,7 @@ export function ScreenshotAnnotator({
           <button
             type="button"
             disabled={exporting}
-            onClick={() => dialogRef.current?.close()}
+            onClick={onClose}
             className="min-h-9 rounded-xl border px-4 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
               borderColor: "var(--kiln-border-strong)",
@@ -653,6 +609,6 @@ export function ScreenshotAnnotator({
           </button>
         </div>
       </div>
-    </dialog>
+    </StageOverlay>
   );
 }

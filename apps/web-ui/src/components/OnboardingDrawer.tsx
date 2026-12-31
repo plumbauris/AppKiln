@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApprovalCard } from "./ApprovalCard";
+import { StageOverlay } from "./StageOverlay";
 import {
   AlertIcon,
   CheckIcon,
@@ -78,7 +79,6 @@ export function OnboardingDrawer({
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
@@ -115,36 +115,10 @@ export function OnboardingDrawer({
   const titleId = useId();
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (open && jobId) {
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
-      }
-    } else if (dialog.open) {
-      dialog.close();
+    if (open && jobId && bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
     }
   }, [open, jobId]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (open) {
-        onClose();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-    };
-  }, [open, onClose]);
 
   const fetchOnce = useCallback(
     async (
@@ -249,7 +223,7 @@ export function OnboardingDrawer({
     setPollError(null);
     try {
       await launchApp(targetAppId, true);
-      dialogRef.current?.close();
+      onClose();
     } catch (err) {
       setPollError(extractErrorMessage(err));
     } finally {
@@ -288,14 +262,17 @@ export function OnboardingDrawer({
       : null;
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-drawer"
-      {...({ closedby: "closerequest" } as Record<string, string>)}
+    <StageOverlay
+      open={open && Boolean(jobId)}
+      variant="drawer"
+      canDismiss
+      lightDismiss={false}
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
     >
       <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4"
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div className="min-w-0">
@@ -341,7 +318,7 @@ export function OnboardingDrawer({
         <button
           type="button"
           aria-label={t("onboarding.closeDrawer")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition"
           style={{
             borderColor: "var(--kiln-border)",
@@ -886,7 +863,7 @@ export function OnboardingDrawer({
       </div>
 
       <div
-        className="flex flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5"
         style={{
           borderColor: "var(--kiln-border)",
           backgroundColor: "var(--kiln-surface-muted)",
@@ -913,7 +890,7 @@ export function OnboardingDrawer({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => dialogRef.current?.close()}
+            onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition"
             style={{
               borderColor: "var(--kiln-border-strong)",
@@ -954,6 +931,6 @@ export function OnboardingDrawer({
           )}
         </div>
       </div>
-    </dialog>
+    </StageOverlay>
   );
 }

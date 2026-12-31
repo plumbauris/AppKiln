@@ -9,8 +9,8 @@ import {
   RefreshIcon,
   ShortcutIcon,
 } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   detectShortcutPresence,
   extractErrorMessage,
   installApp,
@@ -41,22 +41,16 @@ export function InstallAppModal({
 }: InstallAppModalProps) {
   const { t } = useTranslation();
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const doneBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const appRef = useRef<AppRecord | null>(app);
   const activeAppIdRef = useRef<string | null>(app?.id ?? null);
   const requestSeqRef = useRef(0);
-  const busyRef = useRef(false);
-  const openRef = useRef(open);
-  const onCloseRef = useRef(onClose);
   const onInstalledRef = useRef(onInstalled);
   const onShortcutsUpdatedRef = useRef(onShortcutsUpdated);
 
   appRef.current = app;
-  openRef.current = open;
-  onCloseRef.current = onClose;
   onInstalledRef.current = onInstalled;
   onShortcutsUpdatedRef.current = onShortcutsUpdated;
   const appId = app?.id ?? null;
@@ -82,19 +76,12 @@ export function InstallAppModal({
   }, []);
 
   useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
-
-  useEffect(() => {
     if (open && hasResult) {
       doneBtnRef.current?.focus({ preventScroll: true });
     }
   }, [open, hasResult]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     const currentApp = appRef.current;
     if (open && currentApp) {
       activeAppIdRef.current = currentApp.id;
@@ -111,46 +98,11 @@ export function InstallAppModal({
         setCreateDesktop(true);
         setCreateStartMenu(true);
       }
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
     } else {
       activeAppIdRef.current = null;
       requestSeqRef.current += 1;
-      if (dialog.open) {
-        dialog.close();
-      }
     }
   }, [open, appId, mode]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (openRef.current) {
-        onCloseRef.current();
-      }
-    };
-    const onDialogCancel = (event: Event) => {
-      if (busyRef.current) {
-        event.preventDefault();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    dialog.addEventListener("cancel", onDialogCancel);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!busyRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      dialog.removeEventListener("cancel", onDialogCancel);
-      cleanup?.();
-    };
-  }, []);
 
   const isInstallMode = mode === "install";
 
@@ -197,12 +149,15 @@ export function InstallAppModal({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-dialog"
-      style={{ maxWidth: "min(520px, calc(100vw - 1.5rem))" }}
-      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open && Boolean(app)}
+      variant="dialog"
+      canDismiss={!busy}
+      lightDismiss
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
+      panelStyle={{ maxWidth: "min(520px, 100%)" }}
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
@@ -237,7 +192,7 @@ export function InstallAppModal({
           type="button"
           disabled={busy}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -249,7 +204,7 @@ export function InstallAppModal({
       </div>
 
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        <div className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
           {installResult ? (
             <section
               role="status"
@@ -474,7 +429,7 @@ export function InstallAppModal({
             <button
               ref={doneBtnRef}
               type="button"
-              onClick={() => dialogRef.current?.close()}
+              onClick={onClose}
               className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"
               style={{
                 backgroundColor: "var(--kiln-accent)",
@@ -488,7 +443,7 @@ export function InstallAppModal({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => dialogRef.current?.close()}
+                onClick={onClose}
                 className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
                 style={{
                   borderColor: "var(--kiln-border-strong)",
@@ -521,6 +476,6 @@ export function InstallAppModal({
           )}
         </div>
       </form>
-    </dialog>
+    </StageOverlay>
   );
 }

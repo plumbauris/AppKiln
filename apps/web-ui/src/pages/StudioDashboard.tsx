@@ -31,9 +31,9 @@ import {
 import { ImportModal } from "../components/ImportModal";
 import { InstallAppModal } from "../components/InstallAppModal";
 import { OnboardingDrawer } from "../components/OnboardingDrawer";
+import { StageOverlay } from "../components/StageOverlay";
 import { UninstallAppDialog } from "../components/UninstallAppDialog";
 import {
-  bindDialogLightDismiss,
   cancelOnboarding,
   ensureRuntime,
   extractErrorMessage,
@@ -154,7 +154,6 @@ export function StudioDashboard({
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
-  const logsDialogRef = useRef<HTMLDialogElement | null>(null);
   const logsTitleRef = useRef<HTMLHeadingElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const logsTitleId = useId();
@@ -354,35 +353,6 @@ export function StudioDashboard({
       window.clearInterval(timer);
     };
   }, [shouldPoll, onStatusChange]);
-
-  // Logs native dialog lifecycle
-  useEffect(() => {
-    const dialog = logsDialogRef.current;
-    if (!dialog) return;
-    if (logsTarget) {
-      if (!dialog.open) {
-        dialog.showModal();
-        logsTitleRef.current?.focus({ preventScroll: true });
-      }
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [logsTarget]);
-
-  useEffect(() => {
-    const dialog = logsDialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (logsTarget) setLogsTarget(null);
-    };
-    dialog.addEventListener("close", onDialogClose);
-    const cleanup = bindDialogLightDismiss(dialog, () => dialog.close());
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      cleanup?.();
-    };
-  }, [logsTarget]);
 
   useEffect(() => {
     if (logsTarget && logLines.length > 0) {
@@ -2280,14 +2250,17 @@ export function StudioDashboard({
       />
 
       {/* Redacted App Logs Viewer Dialog */}
-      <dialog
-        ref={logsDialogRef}
-        aria-labelledby={logsTitleId}
-        className="kiln-dialog"
-        {...({ closedby: "any" } as Record<string, string>)}
+      <StageOverlay
+        open={Boolean(logsTarget)}
+        variant="dialog"
+        canDismiss
+        lightDismiss
+        labelledBy={logsTitleId}
+        initialFocusRef={logsTitleRef}
+        onClose={() => setLogsTarget(null)}
       >
         <div
-          className="flex items-start justify-between gap-4 border-b px-5 py-4"
+          className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4"
           style={{ borderColor: "var(--kiln-border)" }}
         >
           <div className="min-w-0">
@@ -2319,7 +2292,7 @@ export function StudioDashboard({
             <button
               type="button"
               aria-label={t("common.close")}
-              onClick={() => logsDialogRef.current?.close()}
+              onClick={() => setLogsTarget(null)}
               className="inline-flex h-9 w-9 items-center justify-center rounded-xl border"
               style={{
                 borderColor: "var(--kiln-border)",
@@ -2331,7 +2304,7 @@ export function StudioDashboard({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="kiln-scroll min-h-0 flex-1 overflow-y-auto p-5">
           {logsError ? (
             <div
               role="alert"
@@ -2354,7 +2327,7 @@ export function StudioDashboard({
             </p>
           ) : (
             <div
-              className="font-mono-tech max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-[11px] leading-relaxed"
+              className="kiln-scroll font-mono-tech max-h-[55dvh] overflow-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-[11px] leading-relaxed"
               style={{
                 backgroundColor: "var(--kiln-surface-muted)",
                 borderColor: "var(--kiln-border)",
@@ -2367,7 +2340,7 @@ export function StudioDashboard({
             </div>
           )}
         </div>
-      </dialog>
+      </StageOverlay>
     </div>
   );
 }

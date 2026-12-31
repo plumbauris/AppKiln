@@ -8,8 +8,8 @@ import {
   RefreshIcon,
   ShieldKeyIcon,
 } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   extractErrorMessage,
   listAppSnapshots,
   rollbackAppSnapshot,
@@ -64,13 +64,11 @@ export function SnapshotTimeline({
   const [rollingBack, setRollingBack] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(appId);
   const loadSeqRef = useRef(0);
   const rollbackSeqRef = useRef(0);
-  const rollingBackRef = useRef(false);
   const onCountRef = useRef(onSnapshotCountChange);
   const onRollbackCompleteRef = useRef(onRollbackComplete);
 
@@ -88,10 +86,6 @@ export function SnapshotTimeline({
       mountedRef.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    rollingBackRef.current = rollingBack;
-  }, [rollingBack]);
 
   const loadSnapshots = useCallback(async () => {
     const reqAppId = appId;
@@ -137,47 +131,10 @@ export function SnapshotTimeline({
     }
   }, [active, refreshToken, loadSnapshots]);
 
-  // Confirmation dialog lifecycle
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (target) {
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [target]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      setTarget(null);
-      setRestoreData(false);
-      setDialogError(null);
-    };
-    const onDialogCancel = (event: Event) => {
-      if (rollingBackRef.current) {
-        event.preventDefault();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    dialog.addEventListener("cancel", onDialogCancel);
-    const cleanup = bindDialogLightDismiss(dialog, () => {
-      if (!rollingBackRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      dialog.removeEventListener("cancel", onDialogCancel);
-      cleanup?.();
-    };
+  const closeConfirm = useCallback(() => {
+    setTarget(null);
+    setRestoreData(false);
+    setDialogError(null);
   }, []);
 
   function openConfirm(snapshot: SnapshotInfo) {
@@ -202,7 +159,7 @@ export function SnapshotTimeline({
       const res = await rollbackAppSnapshot(reqAppId, target.rev, shouldRestoreData);
       if (isStale()) return;
       setResultBanner(res);
-      dialogRef.current?.close();
+      closeConfirm();
       onRollbackCompleteRef.current?.(res);
       await loadSnapshots();
     } catch (err) {
@@ -424,16 +381,19 @@ export function SnapshotTimeline({
         </ol>
       )}
 
-      {/* Rollback Confirmation Native Dialog */}
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        className="kiln-dialog"
-        style={{ maxWidth: "min(440px, calc(100vw - 1.5rem))" }}
-        {...({ closedby: rollingBack ? "none" : "any" } as Record<string, string>)}
+      {/* Rollback Confirmation Stage Dialog */}
+      <StageOverlay
+        open={Boolean(target)}
+        variant="dialog"
+        canDismiss={!rollingBack}
+        lightDismiss
+        labelledBy={titleId}
+        initialFocusRef={titleRef}
+        onClose={closeConfirm}
+        panelStyle={{ maxWidth: "min(440px, 100%)" }}
       >
         <div
-          className="flex items-start justify-between gap-3 border-b px-5 py-4"
+          className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4"
           style={{ borderColor: "var(--kiln-border)" }}
         >
           <h1
@@ -448,7 +408,7 @@ export function SnapshotTimeline({
             type="button"
             disabled={rollingBack}
             aria-label={t("common.close")}
-            onClick={() => dialogRef.current?.close()}
+            onClick={closeConfirm}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border disabled:opacity-60"
             style={{
               borderColor: "var(--kiln-border)",
@@ -459,7 +419,7 @@ export function SnapshotTimeline({
           </button>
         </div>
 
-        <div className="space-y-3.5 px-5 py-4">
+        <div className="kiln-scroll min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           {target && (
             <>
               <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
@@ -521,7 +481,7 @@ export function SnapshotTimeline({
         </div>
 
         <div
-          className="flex items-center justify-end gap-2 border-t px-5 py-3"
+          className="flex shrink-0 items-center justify-end gap-2 border-t px-5 py-3"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -530,7 +490,7 @@ export function SnapshotTimeline({
           <button
             type="button"
             disabled={rollingBack}
-            onClick={() => dialogRef.current?.close()}
+            onClick={closeConfirm}
             className="min-h-9 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
               borderColor: "var(--kiln-border-strong)",
@@ -552,7 +512,7 @@ export function SnapshotTimeline({
             {rollingBack ? t("timeline.dialog.rollingBack") : t("timeline.dialog.confirm")}
           </button>
         </div>
-      </dialog>
+      </StageOverlay>
     </div>
   );
 }

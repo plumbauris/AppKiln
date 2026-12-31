@@ -11,8 +11,8 @@ import {
   RefreshIcon,
   SparkIcon,
 } from "./Icons";
+import { StageOverlay } from "./StageOverlay";
 import {
-  bindDialogLightDismiss,
   extractErrorMessage,
   filterRecipesByCategory,
   importSource,
@@ -60,19 +60,15 @@ export function ImportModal({
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Partial<Record<ImportSourceType, HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
   const openRef = useRef(open);
-  const onCloseRef = useRef(onClose);
-  const submittingRef = useRef(false);
   const recipesReqSeqRef = useRef(0);
   const templatesReqSeqRef = useRef(0);
 
   openRef.current = open;
-  onCloseRef.current = onClose;
 
   const [tab, setTab] = useState<ImportSourceType>("recipe");
   const [recipeCategory, setRecipeCategory] = useState<RecipeCategory | "all">("all");
@@ -112,10 +108,6 @@ export function ImportModal({
   }, []);
 
   useEffect(() => {
-    submittingRef.current = submitting;
-  }, [submitting]);
-
-  useEffect(() => {
     if (!submitting) {
       setElapsedSec(0);
       return;
@@ -142,47 +134,16 @@ export function ImportModal({
   const nameInputId = useId();
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (open) {
-      if (initialTab) {
-        setTab(initialTab);
-      }
-      if (!dialog.open) {
-        dialog.showModal();
-        titleRef.current?.focus({ preventScroll: true });
-      }
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
-      }
-      setFieldError(null);
-      setSubmitError(null);
-    } else if (dialog.open) {
-      dialog.close();
+    if (!open) return;
+    if (initialTab) {
+      setTab(initialTab);
     }
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    setFieldError(null);
+    setSubmitError(null);
   }, [open, initialTab]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const onDialogClose = () => {
-      dialog.returnValue = "";
-      if (openRef.current) {
-        onCloseRef.current();
-      }
-    };
-    dialog.addEventListener("close", onDialogClose);
-    const cleanupLightDismiss = bindDialogLightDismiss(dialog, () => {
-      if (!submittingRef.current) {
-        dialog.close();
-      }
-    });
-    return () => {
-      dialog.removeEventListener("close", onDialogClose);
-      cleanupLightDismiss?.();
-    };
-  }, []);
 
   const loadRecipes = useCallback(() => {
     const seq = ++recipesReqSeqRef.current;
@@ -347,7 +308,7 @@ export function ImportModal({
       setCustomName("");
       setFieldError(null);
       if (!openRef.current) return;
-      dialogRef.current?.close();
+      onClose();
       onImported(result.job_id, result.app_id);
     } catch (err) {
       if (mountedRef.current) {
@@ -369,16 +330,15 @@ export function ImportModal({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="kiln-dialog max-w-[min(760px,calc(100vw-2rem))]"
-      onCancel={(e) => {
-        if (submitting) {
-          e.preventDefault();
-        }
-      }}
-      {...({ closedby: submitting ? "none" : "any" } as Record<string, string>)}
+    <StageOverlay
+      open={open}
+      variant="dialog"
+      canDismiss={!submitting}
+      lightDismiss
+      labelledBy={titleId}
+      initialFocusRef={titleRef}
+      onClose={onClose}
+      panelStyle={{ maxWidth: "min(760px, 100%)" }}
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
@@ -396,7 +356,7 @@ export function ImportModal({
           type="button"
           disabled={submitting}
           aria-label={t("common.close")}
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
             borderColor: "var(--kiln-border)",
@@ -440,7 +400,7 @@ export function ImportModal({
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-        <div ref={bodyRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
           {submitError && (
             <div
               role="alert"
@@ -954,7 +914,7 @@ export function ImportModal({
           <button
             type="button"
             disabled={submitting}
-            onClick={() => dialogRef.current?.close()}
+            onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
             style={{
               borderColor: "var(--kiln-border-strong)",
@@ -981,6 +941,6 @@ export function ImportModal({
           </button>
         </div>
       </form>
-    </dialog>
+    </StageOverlay>
   );
 }

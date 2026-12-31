@@ -349,7 +349,7 @@ export function App() {
           if ((e.target as HTMLElement | null)?.closest("button, a, input")) return;
           void getCurrentWindow().toggleMaximize();
         }}
-        className="kiln-drag-strip z-10 shrink-0 border-b backdrop-blur-md"
+        className="kiln-drag-strip relative z-50 shrink-0 border-b backdrop-blur-md"
         style={{
           backgroundColor:
             "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
@@ -543,7 +543,12 @@ export function App() {
         </div>
       </header>
 
-      <main ref={mainScrollRef} className="kiln-scroll min-h-0 flex-1 overflow-y-auto">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main
+          id="kiln-main-content"
+          ref={mainScrollRef}
+          className="kiln-scroll min-h-0 flex-1 overflow-y-auto"
+        >
         {route === "/companion" ? (
           <div className="mx-auto max-w-3xl space-y-6 px-5 py-9">
             <section className="kiln-card rounded-2xl p-6 sm:p-8">
@@ -840,7 +845,12 @@ export function App() {
             onSettingsChange={setSettings}
           />
         )}
-      </main>
+        </main>
+        <div
+          id="kiln-stage-overlay"
+          className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
+        />
+      </div>
     </div>
   );
 }
