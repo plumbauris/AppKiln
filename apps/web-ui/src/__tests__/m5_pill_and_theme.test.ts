@@ -5,6 +5,7 @@ import {
   PILL_HOTKEY_PRESETS,
   applyThemeToDocument,
   classifyOmniInput,
+  startThemeSubscription,
   validatePillHotkeyInput,
 } from "../lib/theme";
 import type {
@@ -226,6 +227,93 @@ describe("applyThemeToDocument", () => {
     );
     expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
     expect(fake.props.size).toBe(0);
+  });
+});
+
+describe("startThemeSubscription", () => {
+  it("does not overwrite a newer theme event with a stale initial fetch", async () => {
+    const fake = makeFakeTarget();
+    let resolveFetch!: (res: ThemeTokensResponse) => void;
+    let emitEvent!: (payload: ThemeTokensResponse) => void;
+    const updates: ThemeTokensResponse[] = [];
+
+    const dispose = startThemeSubscription({
+      target: fake.target,
+      isDark: () => false,
+      fetchTokens: () =>
+        new Promise<ThemeTokensResponse>((resolve) => {
+          resolveFetch = resolve;
+        }),
+      listenThemeUpdated: async (handler) => {
+        emitEvent = handler;
+        return () => {};
+      },
+      onUpdate: (res) => {
+        updates.push(res);
+      },
+    });
+
+    await Promise.resolve();
+
+    const newerEvent: ThemeTokensResponse = {
+      mode: "warm_clay",
+      tokens: SAMPLE_WALLPAPER_TOKENS,
+    };
+    emitEvent(newerEvent);
+    expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
+    expect(fake.props.size).toBe(0);
+    expect(updates).toEqual([newerEvent]);
+
+    resolveFetch({
+      mode: "wallpaper_dynamic",
+      tokens: SAMPLE_WALLPAPER_TOKENS,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
+    expect(fake.props.size).toBe(0);
+    expect(updates).toEqual([newerEvent]);
+
+    dispose();
+  });
+
+  it("ignores initial fetch resolution after dispose", async () => {
+    const fake = makeFakeTarget();
+    let resolveFetch!: (res: ThemeTokensResponse) => void;
+    let unlistenCalled = false;
+    const updates: ThemeTokensResponse[] = [];
+
+    const dispose = startThemeSubscription({
+      target: fake.target,
+      isDark: () => true,
+      fetchTokens: () =>
+        new Promise<ThemeTokensResponse>((resolve) => {
+          resolveFetch = resolve;
+        }),
+      listenThemeUpdated: async () => () => {
+        unlistenCalled = true;
+      },
+      onUpdate: (res) => {
+        updates.push(res);
+      },
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    dispose();
+    expect(unlistenCalled).toBe(true);
+
+    resolveFetch({
+      mode: "wallpaper_dynamic",
+      tokens: SAMPLE_WALLPAPER_TOKENS,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fake.attrs.size).toBe(0);
+    expect(fake.props.size).toBe(0);
+    expect(updates).toEqual([]);
   });
 });
 

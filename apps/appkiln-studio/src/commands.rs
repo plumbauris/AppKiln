@@ -555,6 +555,14 @@ pub async fn configure_kiln_root(
         }
     }
 
+    if let Ok(theme_payload) = rpc_call_no_spawn(&state, "get_theme_tokens", json!({})).await {
+        let _ = app_handle.emit(EVENT_THEME_UPDATED, theme_payload);
+    }
+    let handle_for_backdrop = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        refresh_all_window_backdrops(&handle_for_backdrop);
+    });
+
     Ok(status)
 }
 
@@ -1339,8 +1347,17 @@ pub async fn refresh_wallpaper_theme(
 }
 
 #[tauri::command]
-pub async fn get_pill_summary(state: State<'_, StudioState>) -> Result<Value, String> {
-    rpc_call(&state, "get_pill_summary", json!({})).await
+pub async fn get_pill_summary(
+    state: State<'_, StudioState>,
+    allow_spawn: Option<bool>,
+) -> Result<Value, String> {
+    if allow_spawn == Some(false) {
+        rpc_call_no_spawn(&state, "get_pill_summary", json!({}))
+            .await
+            .map_err(|e| format!("RPC 'get_pill_summary' failed: {e}"))
+    } else {
+        rpc_call(&state, "get_pill_summary", json!({})).await
+    }
 }
 
 #[tauri::command]

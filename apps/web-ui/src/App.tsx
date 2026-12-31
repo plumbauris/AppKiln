@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -145,19 +146,55 @@ export function App() {
     [inDesktop],
   );
 
-  // Sync saved language preference for standalone Companion window without blocking render.
+  // Sync saved language preference for standalone Companion or Pill window without blocking render.
   useEffect(() => {
-    if (!isStandaloneCompanion || !inDesktop) return;
+    if ((!isStandaloneCompanion && !isPillRoute) || !inDesktop) return;
     if (window.localStorage.getItem("appkiln.lang")) return;
+    let active = true;
     void getSettings()
       .then((nextSettings) => {
+        if (!active) return;
         if (nextSettings.language === "zh-CN" || nextSettings.language === "en") {
           applyDocumentLang(nextSettings.language);
           void i18nRef.current.changeLanguage(nextSettings.language);
         }
       })
       .catch(() => {});
-  }, [isStandaloneCompanion, inDesktop]);
+    return () => {
+      active = false;
+    };
+  }, [isStandaloneCompanion, isPillRoute, inDesktop]);
+
+  // Keep language (and Studio settings) synchronized live across /studio, /companion, and /pill.
+  useEffect(() => {
+    if (!inDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<Settings>("kiln://settings-updated", (event) => {
+      if (!active || !event.payload) return;
+      if (!isStandaloneCompanion && !isPillRoute) {
+        setSettings(event.payload);
+      }
+      const nextLang = event.payload.language;
+      const resolved: SupportedLocale =
+        nextLang === "zh-CN" || nextLang === "en"
+          ? nextLang
+          : window.navigator.language.toLowerCase().startsWith("zh")
+            ? "zh-CN"
+            : "en";
+      applyDocumentLang(resolved);
+      void i18nRef.current.changeLanguage(resolved);
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [inDesktop, isStandaloneCompanion, isPillRoute]);
 
   useEffect(() => {
     if (isStandaloneCompanion || isPillRoute) return;

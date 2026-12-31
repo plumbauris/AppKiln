@@ -107,17 +107,20 @@ export function PillView() {
     };
   }, []);
 
-  const refreshSummary = useCallback(async () => {
-    if (!inDesktop) return;
-    try {
-      const next = await getPillSummary();
-      if (mountedRef.current) {
-        setSummary(next);
+  const refreshSummary = useCallback(
+    async (allowSpawn = true) => {
+      if (!inDesktop) return;
+      try {
+        const next = await getPillSummary({ allowSpawn });
+        if (mountedRef.current) {
+          setSummary(next);
+        }
+      } catch {
+        // Transient startup error; retried on next expand or poll tick.
       }
-    } catch {
-      // Transient startup error; retried on next expand or poll tick.
-    }
-  }, [inDesktop]);
+    },
+    [inDesktop],
+  );
 
   useEffect(() => {
     if (!inDesktop) return;
@@ -151,12 +154,12 @@ export function PillView() {
     };
   }, [inDesktop, refreshSummary]);
 
-  // Refresh live counts while expanded or when jobs/apps are active.
+  // Refresh live counts in the background without respawning a stopped appkilnd.exe.
   useEffect(() => {
     if (!inDesktop) return;
     const intervalMs = pillState.expanded ? 2000 : 5000;
     const timer = window.setInterval(() => {
-      void refreshSummary();
+      void refreshSummary(false);
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [inDesktop, pillState.expanded, refreshSummary]);
@@ -311,7 +314,13 @@ export function PillView() {
   }
 
   async function handleLaunchOrFocus(app: PillAppEntry) {
-    if (!inDesktop) return;
+    if (
+      !inDesktop ||
+      app.state === "importing" ||
+      app.state === "uninstalling"
+    ) {
+      return;
+    }
     setActionError(null);
     setBusyAppId(app.id);
     try {
@@ -462,7 +471,7 @@ export function PillView() {
 
           <kbd
             aria-hidden="true"
-            className="font-mono-tech hidden max-w-[78px] shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none min-[230px]:inline-block"
+            className="font-mono-tech hidden max-w-[104px] shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none min-[230px]:inline-block"
             style={{
               borderColor: "color-mix(in oklab, var(--kiln-border-tint) 45%, transparent)",
               backgroundColor: "color-mix(in oklab, var(--kiln-surface) 55%, transparent)",
@@ -580,11 +589,11 @@ export function PillView() {
             <p
               id={omniErrId}
               role="alert"
-              className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+              className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium"
               style={{ color: "var(--kiln-danger)" }}
             >
-              <AlertIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{omniError}</span>
+              <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{omniError}</span>
             </p>
           )}
 
@@ -615,11 +624,11 @@ export function PillView() {
           {actionError && (
             <p
               role="alert"
-              className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+              className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium"
               style={{ color: "var(--kiln-danger)" }}
             >
-              <AlertIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{actionError}</span>
+              <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{actionError}</span>
             </p>
           )}
         </header>
@@ -767,12 +776,14 @@ export function PillView() {
                   {filteredApps.map((app) => {
                     const iconSrc = safeIconSrc(app.icon_data_url);
                     const busy = busyAppId === app.id;
+                    const isTransitioning =
+                      app.state === "importing" || app.state === "uninstalling";
                     return (
                       <article
                         key={app.id}
                         className="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition"
                         style={{
-                          borderColor: app.running
+                          borderColor: app.running && !isTransitioning
                             ? "color-mix(in oklab, var(--kiln-sage) 55%, var(--kiln-border))"
                             : "var(--kiln-border)",
                           backgroundColor:
@@ -781,9 +792,9 @@ export function PillView() {
                       >
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || isTransitioning}
                           onClick={() => void handleLaunchOrFocus(app)}
-                          className="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-start disabled:opacity-60"
+                          className="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-start disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           <div
                             className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl"
@@ -822,14 +833,30 @@ export function PillView() {
                               className="mt-0.5 truncate text-[10px]"
                               style={{ color: "var(--kiln-ink-muted)" }}
                             >
-                              {app.running
-                                ? t("pill.apps.running")
-                                : t(`apps.kind.${app.kind}`)}
+                              {isTransitioning
+                                ? t(`apps.state.${app.state}`)
+                                : app.running
+                                  ? t("pill.apps.running")
+                                  : t(`apps.kind.${app.kind}`)}
                             </p>
                           </div>
                         </button>
 
-                        {app.running ? (
+                        {isTransitioning ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex min-h-6 w-full cursor-not-allowed items-center justify-center gap-1 rounded-lg border px-2 text-[10px] font-semibold opacity-60"
+                            style={{
+                              borderColor: "var(--kiln-border-strong)",
+                              backgroundColor: "var(--kiln-surface)",
+                              color: "var(--kiln-ink-muted)",
+                            }}
+                          >
+                            <RefreshIcon className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                            <span>{t(`apps.state.${app.state}`)}</span>
+                          </button>
+                        ) : app.running ? (
                           <div className="flex items-center gap-1">
                             <button
                               type="button"

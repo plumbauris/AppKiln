@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use kiln_ipc::{default_pipe_name, IpcClient, IpcError};
+use kiln_ipc::{
+    default_pipe_name, studio_message_window_class, IpcClient, IpcError, STUDIO_WM_QUIT,
+};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -29,6 +31,7 @@ enum LaunchMode {
     App(String),
     Studio,
     ShutdownDaemon,
+    ShutdownAll,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,6 +74,9 @@ fn parse_args_from(raw_args: impl IntoIterator<Item = String>) -> Result<Option<
             "--shutdown-daemon" => {
                 mode = Some(LaunchMode::ShutdownDaemon);
             }
+            "--shutdown-all" => {
+                mode = Some(LaunchMode::ShutdownAll);
+            }
             "--pipe" => {
                 let val = args
                     .next()
@@ -103,7 +109,7 @@ fn parse_args_from(raw_args: impl IntoIterator<Item = String>) -> Result<Option<
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only | --shutdown-daemon] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>] [--no-ui]"
+                    "Usage: appkiln-launcher [--app <id> | --studio | --ping-only | --shutdown-daemon | --shutdown-all] [--pipe <name>] [--daemon-bin <path>] [--kiln-root <dir>] [--idle-secs <n>] [--no-ui]"
                 );
                 return Ok(None);
             }
@@ -478,11 +484,130 @@ fn extract_shutdown_pid(response: &serde_json::Value) -> Option<u32> {
         .filter(|&p| p > 0)
 }
 
-fn is_daemon_image_path(path: &Path) -> bool {
+fn is_image_filename(path: &Path, expected: &str) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .map(|name| name.eq_ignore_ascii_case("appkilnd.exe"))
+        .map(|name| name.eq_ignore_ascii_case(expected))
         .unwrap_or(false)
+}
+
+fn is_daemon_image_path(path: &Path) -> bool {
+    is_image_filename(path, "appkilnd.exe")
+}
+
+fn is_studio_image_path(path: &Path) -> bool {
+    is_image_filename(path, "appkiln-studio.exe")
+}
+
+fn shutdown_studio_on_pipe(pipe_name: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, PostMessageW, HWND_MESSAGE,
+    };
+
+    let class_w: Vec<u16> = studio_message_window_class(pipe_name)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: `class_w` is valid null-terminated UTF-16 living across `FindWindowExW`.
+    let Ok(hwnd) = (unsafe {
+        FindWindowExW(
+            HWND_MESSAGE,
+            HWND::default(),
+            PCWSTR(class_w.as_ptr()),
+            PCWSTR::null(),
+        )
+    }) else {
+        return Ok(());
+    };
+    if hwnd.0.is_null() {
+        return Ok(());
+    }
+
+    let mut pid: u32 = 0;
+    // SAFETY: Win32 tolerates stale HWNDs and writes 0 when the window no longer exists.
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return Ok(());
+    }
+
+    // SAFETY: `OpenProcess` either fails (already exited) or returns an owned handle closed below.
+    let Ok(process) = (unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )
+    }) else {
+        return Ok(());
+    };
+
+    let mut path_buf = vec![0u16; 4096];
+    let mut path_len = path_buf.len() as u32;
+    // SAFETY: `process` is a live handle with PROCESS_QUERY_LIMITED_INFORMATION.
+    let queried = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut path_len,
+        )
+        .is_ok()
+    };
+
+    let result = if queried && path_len > 0 {
+        let image_path = PathBuf::from(String::from_utf16_lossy(&path_buf[..path_len as usize]));
+        if is_studio_image_path(&image_path) {
+            // SAFETY: `PostMessageW` is non-blocking; PID image was verified as appkiln-studio.exe.
+            let post_res = unsafe { PostMessageW(hwnd, STUDIO_WM_QUIT, WPARAM(0), LPARAM(0)) };
+            if let Err(post_err) = post_res {
+                // If the window closed because Studio is already exiting, allow brief exit wait.
+                let event = unsafe { WaitForSingleObject(process, 1000) };
+                if event == WAIT_OBJECT_0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "failed to post STUDIO_WM_QUIT to appkiln-studio.exe (pid {pid}): {post_err}"
+                    ))
+                }
+            } else {
+                let wait_ms =
+                    u32::try_from(SHUTDOWN_EXIT_WAIT_TIMEOUT.as_millis()).unwrap_or(u32::MAX);
+                // Wait strictly outside Tokio threads so file locks release before NSIS continues.
+                // SAFETY: `process` is a live handle with PROCESS_SYNCHRONIZE.
+                let event = unsafe { WaitForSingleObject(process, wait_ms) };
+                if event == WAIT_OBJECT_0 {
+                    Ok(())
+                } else if event == WAIT_TIMEOUT {
+                    Err(format!(
+                        "timed out waiting {}ms for appkiln-studio.exe (pid {pid}) to exit",
+                        SHUTDOWN_EXIT_WAIT_TIMEOUT.as_millis()
+                    ))
+                } else {
+                    Err(format!(
+                        "WaitForSingleObject failed for appkiln-studio.exe (pid {pid}): {}",
+                        event.0
+                    ))
+                }
+            }
+        } else {
+            Ok(())
+        }
+    } else {
+        Ok(())
+    };
+
+    // SAFETY: `process` is closed exactly once before returning.
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+
+    result
 }
 
 fn wait_for_daemon_pid_exit(pid: u32, timeout: Duration) -> Result<(), String> {
@@ -624,20 +749,14 @@ async fn send_shutdown_and_wait(pipe_name: &str) -> Result<Option<u32>, String> 
     }
 }
 
-fn shutdown_daemon(cli: &CliArgs) -> Result<(), String> {
-    let pipe_name = match &cli.pipe {
-        Some(name) => name.clone(),
-        None => default_pipe_name()
-            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
-    };
-
+fn shutdown_daemon_on_pipe(pipe_name: &str) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("failed to initialize async runtime: {e}"))?;
 
     // Never spawn appkilnd.exe in shutdown mode.
-    let daemon_pid = rt.block_on(send_shutdown_and_wait(&pipe_name))?;
+    let daemon_pid = rt.block_on(send_shutdown_and_wait(pipe_name))?;
     drop(rt);
 
     // Wait for appkilnd.exe process exit strictly outside Tokio threads so file
@@ -647,6 +766,30 @@ fn shutdown_daemon(cli: &CliArgs) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn shutdown_daemon(cli: &CliArgs) -> Result<(), String> {
+    let pipe_name = match &cli.pipe {
+        Some(name) => name.clone(),
+        None => default_pipe_name()
+            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
+    };
+    shutdown_daemon_on_pipe(&pipe_name)
+}
+
+fn shutdown_all(cli: &CliArgs) -> Result<(), String> {
+    let pipe_name = match &cli.pipe {
+        Some(name) => name.clone(),
+        None => default_pipe_name()
+            .map_err(|e| format!("failed to determine default pipe name: {e}"))?,
+    };
+    let studio_res = shutdown_studio_on_pipe(&pipe_name);
+    let daemon_res = shutdown_daemon_on_pipe(&pipe_name);
+    match (studio_res, daemon_res) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(e1), Err(e2)) => Err(format!("{e1}; {e2}")),
+    }
 }
 
 fn run(cli: &CliArgs) -> Result<(), String> {
@@ -666,6 +809,7 @@ fn run(cli: &CliArgs) -> Result<(), String> {
         }
         LaunchMode::Studio => launch_or_focus_studio(),
         LaunchMode::ShutdownDaemon => shutdown_daemon(cli),
+        LaunchMode::ShutdownAll => shutdown_all(cli),
     }
 }
 
@@ -712,6 +856,7 @@ fn main() {
                 LaunchMode::Studio => format!("Failed to open AppKiln Studio.\n\n{err}"),
                 LaunchMode::PingOnly => err.clone(),
                 LaunchMode::ShutdownDaemon => format!("Failed to stop AppKiln daemon.\n\n{err}"),
+                LaunchMode::ShutdownAll => format!("Failed to stop AppKiln.\n\n{err}"),
             };
             show_error_dialog("AppKiln", &dialog_msg);
         }
@@ -754,6 +899,17 @@ mod tests {
         .unwrap();
         assert_eq!(shutdown_cli.mode, LaunchMode::ShutdownDaemon);
         assert!(shutdown_cli.no_ui);
+
+        let shutdown_all_cli = parse_args_from(
+            ["--shutdown-all", "--pipe", r"\\.\pipe\p", "--no-ui"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(shutdown_all_cli.mode, LaunchMode::ShutdownAll);
+        assert_eq!(shutdown_all_cli.pipe.as_deref(), Some(r"\\.\pipe\p"));
+        assert!(shutdown_all_cli.no_ui);
     }
 
     #[test]
@@ -792,6 +948,10 @@ mod tests {
         assert!(is_daemon_image_path(Path::new(r"C:\AppKiln\appkilnd.exe")));
         assert!(is_daemon_image_path(Path::new(r"C:\AppKiln\APPKILND.EXE")));
         assert!(!is_daemon_image_path(Path::new(r"C:\AppKiln\appkiln-launcher.exe")));
+
+        assert!(is_studio_image_path(Path::new(r"C:\AppKiln\appkiln-studio.exe")));
+        assert!(is_studio_image_path(Path::new(r"C:\AppKiln\APPKILN-STUDIO.EXE")));
+        assert!(!is_studio_image_path(Path::new(r"C:\AppKiln\appkilnd.exe")));
     }
 
     #[test]

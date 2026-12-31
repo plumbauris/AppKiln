@@ -276,6 +276,83 @@ export function validatePillHotkeyInput(raw: string): PillHotkeyValidationError 
   return null;
 }
 
+export interface ThemeSubscriptionDeps {
+  fetchTokens: () => Promise<ThemeTokensResponse>;
+  listenThemeUpdated: (
+    handler: (payload: ThemeTokensResponse) => void,
+  ) => Promise<() => void>;
+  isDark?: () => boolean;
+  watchColorScheme?: (onChange: () => void) => () => void;
+  target?: ThemeStyleTarget;
+  onUpdate?: (res: ThemeTokensResponse) => void;
+}
+
+/**
+ * Starts a theme subscription that ignores the initial `fetchTokens()` result if a
+ * newer `kiln://theme-updated` event arrived before the fetch resolved.
+ */
+export function startThemeSubscription(deps: ThemeSubscriptionDeps): () => void {
+  let active = true;
+  let receivedEvent = false;
+  let latest: ThemeTokensResponse | null = null;
+  let unlisten: (() => void) | null = null;
+
+  const applyLatest = (res: ThemeTokensResponse | null) => {
+    if (!active || !res) {
+      return;
+    }
+    applyThemeToDocument(res, Boolean(deps.isDark?.()), deps.target);
+  };
+
+  const handleThemePayload = (res: ThemeTokensResponse) => {
+    if (!active) {
+      return;
+    }
+    latest = res;
+    applyLatest(res);
+    deps.onUpdate?.(res);
+  };
+
+  const unwatchScheme = deps.watchColorScheme?.(() => {
+    applyLatest(latest);
+  });
+
+  void deps
+    .listenThemeUpdated((payload) => {
+      if (!active) {
+        return;
+      }
+      receivedEvent = true;
+      handleThemePayload(payload);
+    })
+    .then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {});
+
+  void deps
+    .fetchTokens()
+    .then((res) => {
+      if (!active || receivedEvent) {
+        return;
+      }
+      handleThemePayload(res);
+    })
+    .catch(() => {
+      // Keep default warm clay CSS tokens until daemon is ready.
+    });
+
+  return () => {
+    active = false;
+    unlisten?.();
+    unwatchScheme?.();
+  };
+}
+
 /**
  * Fetches active theme tokens, listens to `kiln://theme-updated`, and re-applies
  * tokens whenever the OS `prefers-color-scheme` media query changes.
@@ -287,74 +364,33 @@ export function subscribeDesktopTheme(
     return () => {};
   }
 
-  let active = true;
-  let latest: ThemeTokensResponse | null = null;
-  let unlisten: (() => void) | null = null;
-
   const media =
     typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)")
       : null;
 
-  const applyLatest = (res: ThemeTokensResponse | null) => {
-    if (!active || !res) {
-      return;
-    }
-    applyThemeToDocument(res, Boolean(media?.matches));
-  };
-
-  const handleThemePayload = (res: ThemeTokensResponse) => {
-    if (!active) {
-      return;
-    }
-    latest = res;
-    applyLatest(res);
-    onUpdate?.(res);
-  };
-
-  const handleColorSchemeChange = () => {
-    applyLatest(latest);
-  };
-
-  if (media) {
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", handleColorSchemeChange);
-    } else if (typeof media.addListener === "function") {
-      media.addListener(handleColorSchemeChange);
-    }
-  }
-
-  void getThemeTokens()
-    .then((res) => {
-      handleThemePayload(res);
-    })
-    .catch(() => {
-      // Keep default warm clay CSS tokens until daemon is ready.
-    });
-
-  void listen<ThemeTokensResponse>(EVENT_THEME_UPDATED, (event) => {
-    if (event.payload) {
-      handleThemePayload(event.payload);
-    }
-  })
-    .then((fn) => {
-      if (!active) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    })
-    .catch(() => {});
-
-  return () => {
-    active = false;
-    unlisten?.();
-    if (media) {
-      if (typeof media.removeEventListener === "function") {
-        media.removeEventListener("change", handleColorSchemeChange);
-      } else if (typeof media.removeListener === "function") {
-        media.removeListener(handleColorSchemeChange);
-      }
-    }
-  };
+  return startThemeSubscription({
+    fetchTokens: () => getThemeTokens(),
+    listenThemeUpdated: (handler) =>
+      listen<ThemeTokensResponse>(EVENT_THEME_UPDATED, (event) => {
+        if (event.payload) {
+          handler(event.payload);
+        }
+      }),
+    isDark: () => Boolean(media?.matches),
+    watchColorScheme: media
+      ? (onChange) => {
+          if (typeof media.addEventListener === "function") {
+            media.addEventListener("change", onChange);
+            return () => media.removeEventListener("change", onChange);
+          }
+          if (typeof media.addListener === "function") {
+            media.addListener(onChange);
+            return () => media.removeListener(onChange);
+          }
+          return () => {};
+        }
+      : undefined,
+    onUpdate,
+  });
 }

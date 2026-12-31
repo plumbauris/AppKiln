@@ -1407,8 +1407,12 @@ export async function refreshWallpaperTheme(): Promise<ThemeTokensResponse> {
   return invoke<ThemeTokensResponse>("refresh_wallpaper_theme");
 }
 
-export async function getPillSummary(): Promise<PillSummary> {
-  return invoke<PillSummary>("get_pill_summary");
+export async function getPillSummary(options?: {
+  allowSpawn?: boolean;
+}): Promise<PillSummary> {
+  return invoke<PillSummary>("get_pill_summary", {
+    allowSpawn: options?.allowSpawn ?? true,
+  });
 }
 
 export async function getPillState(): Promise<PillStateSnapshot> {

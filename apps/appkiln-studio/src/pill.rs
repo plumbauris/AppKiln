@@ -1,5 +1,6 @@
 use crate::commands::StudioState;
 use kiln_core::Settings;
+use kiln_ipc::{studio_message_window_class, STUDIO_WM_QUIT, STUDIO_WM_SHOW_MAIN};
 use kiln_window::{
     apply_window_backdrop, backdrop_support_for_build, compute_pill_rect,
     detect_fullscreen_occlusion, detect_windows_build, get_monitor_work_area, get_window_dpi,
@@ -35,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW,
     EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, HWND_MESSAGE, HWND_TOPMOST, MSG, SPI_SETDESKWALLPAPER,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED,
     WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
@@ -50,11 +51,18 @@ const THEME_REFRESH_DEBOUNCE_MS: u64 = 250;
 const FULLSCREEN_TIMER_MS: u32 = 1500;
 const PILL_HOTKEY_ID: i32 = 0x4B49;
 const FULLSCREEN_TIMER_ID: usize = 0x4B50;
-const WM_APP_SHOW_STUDIO: u32 = WM_APP + 1;
+const WM_APP_SHOW_STUDIO: u32 = STUDIO_WM_SHOW_MAIN;
 const WM_APP_UPDATE_HOTKEY: u32 = WM_APP + 2;
 const WM_APP_UPDATE_WATCHERS: u32 = WM_APP + 3;
 const WM_APP_CHECK_FULLSCREEN: u32 = WM_APP + 4;
 const WM_APP_SHUTDOWN: u32 = WM_APP + 5;
+
+const _: () = assert!(STUDIO_WM_SHOW_MAIN == WM_APP + 1);
+const _: () = assert!(STUDIO_WM_QUIT != WM_APP_SHOW_STUDIO);
+const _: () = assert!(STUDIO_WM_QUIT != WM_APP_UPDATE_HOTKEY);
+const _: () = assert!(STUDIO_WM_QUIT != WM_APP_UPDATE_WATCHERS);
+const _: () = assert!(STUDIO_WM_QUIT != WM_APP_CHECK_FULLSCREEN);
+const _: () = assert!(STUDIO_WM_QUIT != WM_APP_SHUTDOWN);
 const MAX_SETTING_CHANGE_WCHARS: usize = 64;
 const FALLBACK_WORK_AREA: RectPx = RectPx {
     left: 0,
@@ -357,7 +365,29 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Computes the deterministic message-only window class name bound to `pipe_name`.
 pub fn message_window_class_name(pipe_name: &str) -> String {
-    format!("AppKilnStudioMsg_{:016x}", fnv1a_64(pipe_name.as_bytes()))
+    studio_message_window_class(pipe_name)
+}
+
+fn find_studio_message_window(pipe_name: &str) -> Option<HWND> {
+    let class_name = to_wide_null(&message_window_class_name(pipe_name));
+    // `FindWindowW` skips message-only windows; `FindWindowExW` with `HWND_MESSAGE` locates them.
+    // SAFETY: `class_name` is valid null-terminated UTF-16 living across the call.
+    let existing = unsafe {
+        FindWindowExW(
+            HWND_MESSAGE,
+            HWND::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+        )
+    };
+    let Ok(hwnd) = existing else {
+        return None;
+    };
+    if hwnd.0.is_null() {
+        None
+    } else {
+        Some(hwnd)
+    }
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -409,28 +439,24 @@ pub fn try_acquire_single_instance(pipe_name: &str) -> Result<Option<SingleInsta
 /// Returns `true` when an existing instance was found (posting `WM_APP_SHOW_STUDIO`
 /// unless `minimized_to_pill` is set).
 pub fn notify_existing_instance(pipe_name: &str, minimized_to_pill: bool) -> bool {
-    let class_name = to_wide_null(&message_window_class_name(pipe_name));
-    // `FindWindowW` skips message-only windows; `FindWindowExW` with `HWND_MESSAGE` locates them.
-    // SAFETY: `class_name` is valid null-terminated UTF-16 living across the call.
-    let existing = unsafe {
-        FindWindowExW(
-            HWND_MESSAGE,
-            HWND::default(),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR::null(),
-        )
-    };
-    let Ok(hwnd) = existing else {
+    let Some(hwnd) = find_studio_message_window(pipe_name) else {
         return false;
     };
-    if hwnd.0.is_null() {
-        return false;
-    }
     if !minimized_to_pill {
         // SAFETY: `PostMessageW` is non-blocking and safe against an external HWND.
         let _ = unsafe { PostMessageW(hwnd, WM_APP_SHOW_STUDIO, WPARAM(0), LPARAM(0)) };
     }
     true
+}
+
+/// Posts `STUDIO_WM_QUIT` to the resident Studio instance owning `pipe_name`'s `HWND_MESSAGE` window.
+#[cfg(test)]
+pub fn notify_studio_quit(pipe_name: &str) -> bool {
+    let Some(hwnd) = find_studio_message_window(pipe_name) else {
+        return false;
+    };
+    // SAFETY: `PostMessageW` is non-blocking and safe against an external HWND.
+    unsafe { PostMessageW(hwnd, STUDIO_WM_QUIT, WPARAM(0), LPARAM(0)).is_ok() }
 }
 
 /// Polls for the primary instance's message-only window up to `timeout` after losing the
@@ -476,6 +502,17 @@ pub fn is_system_dark() -> bool {
     status.is_ok() && data == 0
 }
 
+fn backdrop_spec_for_pill_state(
+    visual_state: PillVisualState,
+) -> (BackdropKind, WindowCornerStyle) {
+    match visual_state {
+        PillVisualState::Expanded => (BackdropKind::Acrylic, WindowCornerStyle::Round),
+        PillVisualState::Collapsed | PillVisualState::AutoHiddenEdge => {
+            (BackdropKind::None, WindowCornerStyle::Default)
+        }
+    }
+}
+
 pub fn refresh_all_window_backdrops(app_handle: &AppHandle) {
     let dark = is_system_dark();
     if let Some(main_win) = app_handle.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) {
@@ -500,12 +537,16 @@ pub fn refresh_all_window_backdrops(app_handle: &AppHandle) {
     }
     if let Some(pill_win) = app_handle.get_webview_window(PILL_WINDOW_LABEL) {
         if let Ok(raw) = pill_win.hwnd() {
-            let _ = apply_window_backdrop(
-                raw.0 as isize,
-                BackdropKind::Acrylic,
-                WindowCornerStyle::Round,
-                dark,
-            );
+            let pill_ctrl = app_handle.try_state::<Arc<PillWindowController>>();
+            let visual_state = pill_ctrl
+                .as_ref()
+                .map(|c| c.inner().visual_state())
+                .unwrap_or(PillVisualState::Collapsed);
+            let (kind, corners) = backdrop_spec_for_pill_state(visual_state);
+            let support = apply_window_backdrop(raw.0 as isize, kind, corners, dark);
+            if let Some(ctrl) = pill_ctrl {
+                ctrl.inner().record_applied_backdrop(kind, corners, dark, support);
+            }
         }
     }
 }
@@ -520,6 +561,7 @@ struct PillInner {
     theme_refresh_seq: u64,
     window_gen: u64,
     intentional_destroy_hwnds: HashSet<isize>,
+    last_applied_backdrop: Option<(BackdropKind, WindowCornerStyle, bool)>,
 }
 
 impl PillInner {
@@ -569,8 +611,29 @@ impl PillWindowController {
                 theme_refresh_seq: 0,
                 window_gen: 0,
                 intentional_destroy_hwnds: HashSet::new(),
+                last_applied_backdrop: None,
             }),
         }
+    }
+
+    pub fn visual_state(&self) -> PillVisualState {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sm
+            .visual_state()
+    }
+
+    fn record_applied_backdrop(
+        &self,
+        kind: BackdropKind,
+        corners: WindowCornerStyle,
+        dark: bool,
+        support: WindowsBackdropSupport,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.last_applied_backdrop = Some((kind, corners, dark));
+        inner.sm.set_backdrop_support(support);
     }
 
     pub fn snapshot(&self) -> PillStateSnapshot {
@@ -622,12 +685,19 @@ impl PillWindowController {
             }
         };
 
-        let created_hwnd = rx.recv_timeout(Duration::from_secs(3)).unwrap_or(0);
-        {
+        // Store the join handle immediately so `shutdown()` can always join cleanly even if
+        // the ready signal times out. The message thread itself writes `inner.msg_hwnd` under lock.
+        let need_abort = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner.msg_hwnd = created_hwnd;
             inner.msg_thread = Some(join_handle);
+            inner.shutting_down
+        };
+        if need_abort {
+            self.shutdown();
+            return;
         }
+
+        let _ = rx.recv_timeout(Duration::from_secs(3));
     }
 
     /// Synchronizes the pill controller, window geometry, hotkey registration, and
@@ -940,6 +1010,7 @@ impl PillWindowController {
         visual_state: PillVisualState,
         focus: bool,
     ) {
+        let mut created_now = false;
         let window = match app_handle.get_webview_window(PILL_WINDOW_LABEL) {
             Some(existing) => existing,
             None => {
@@ -964,9 +1035,10 @@ impl PillWindowController {
                         return;
                     }
                 };
+                created_now = true;
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd = HWND(raw_hwnd.0 as *mut c_void);
-                    // Mark pill as tool window so it never clutters Alt+Tab.
+                    // Mark pill as tool window so it never clutters Alt+Tab and flush frame style once.
                     // SAFETY: `hwnd` belongs to this process's freshly created pill window.
                     unsafe {
                         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -975,18 +1047,16 @@ impl PillWindowController {
                             GWL_EXSTYLE,
                             ex_style | (WS_EX_TOOLWINDOW.0 as isize),
                         );
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND::default(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
                     }
-                    let support = apply_window_backdrop(
-                        raw_hwnd.0 as isize,
-                        BackdropKind::Acrylic,
-                        WindowCornerStyle::Round,
-                        is_system_dark(),
-                    );
-                    self.inner
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .sm
-                        .set_backdrop_support(support);
                 }
                 win
             }
@@ -995,7 +1065,7 @@ impl PillWindowController {
         // Re-check generation after `.build()` because WebView2 init pumps messages and a newer
         // state transition (e.g., fullscreen occlusion or disable) may have superseded this op.
         let win_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-        let (still_current, must_destroy) = {
+        let (still_current, must_destroy, last_backdrop) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let current = !inner.shutting_down
                 && inner.window_gen == expected_gen
@@ -1005,7 +1075,7 @@ impl PillWindowController {
             if destroy_new {
                 inner.mark_intentional_destroy(win_hwnd);
             }
-            (current, destroy_new)
+            (current, destroy_new, inner.last_applied_backdrop)
         };
         if !still_current {
             if must_destroy && window.destroy().is_err() && win_hwnd != 0 {
@@ -1016,6 +1086,15 @@ impl PillWindowController {
                     .remove(&win_hwnd);
             }
             return;
+        }
+
+        if win_hwnd != 0 {
+            let dark = is_system_dark();
+            let (kind, corners) = backdrop_spec_for_pill_state(visual_state);
+            if created_now || last_backdrop != Some((kind, corners, dark)) {
+                let support = apply_window_backdrop(win_hwnd, kind, corners, dark);
+                self.record_applied_backdrop(kind, corners, dark, support);
+            }
         }
 
         apply_pill_geometry(&window, app_handle, visual_state, focus);
@@ -1045,6 +1124,11 @@ impl PillWindowController {
                 .unwrap_or_else(|p| p.into_inner())
                 .intentional_destroy_hwnds
                 .remove(&win_hwnd);
+        } else {
+            self.inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .last_applied_backdrop = None;
         }
     }
 
@@ -1137,7 +1221,7 @@ fn apply_pill_geometry(
     let rect = compute_pill_rect(work_area, dpi, visual_state);
     if let Ok(raw_hwnd) = window.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as *mut c_void);
-        let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
+        let flags = SWP_NOACTIVATE;
         // SAFETY: `hwnd` belongs to this process's live pill window.
         unsafe {
             let _ = SetWindowPos(
@@ -1225,10 +1309,29 @@ fn run_message_loop(
         return;
     };
 
+    let raw_hwnd = hwnd.0 as isize;
+    let already_shutting_down = {
+        let mut inner = controller.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if inner.shutting_down {
+            true
+        } else {
+            inner.msg_hwnd = raw_hwnd;
+            false
+        }
+    };
+    if already_shutting_down {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            let _ = UnregisterClassW(PCWSTR(class_w.as_ptr()), hinstance);
+        }
+        let _ = ready_tx.send(0);
+        return;
+    }
+
     MSG_CTX.with(|cell| {
         *cell.borrow_mut() = Some(MsgThreadContext {
             app_handle,
-            controller,
+            controller: Arc::clone(&controller),
             hwnd,
             hotkey_registered: false,
             hook: HWINEVENTHOOK::default(),
@@ -1236,14 +1339,21 @@ fn run_message_loop(
         });
     });
 
-    let _ = ready_tx.send(hwnd.0 as isize);
+    let _ = ready_tx.send(raw_hwnd);
 
     let mut msg = MSG::default();
-    // SAFETY: Runs exclusively on this dedicated OS thread until `PostQuitMessage(0)`.
+    // SAFETY: Runs exclusively on this dedicated OS thread until `PostQuitMessage(0)` or error (`-1`).
     unsafe {
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+    }
+
+    {
+        let mut inner = controller.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if inner.msg_hwnd == raw_hwnd {
+            inner.msg_hwnd = 0;
         }
     }
 
@@ -1379,6 +1489,10 @@ fn check_fullscreen_on_msg_thread() {
     controller.apply_fullscreen_state(&app_handle, occluded);
 }
 
+fn matches_setting_change_name(text: &str) -> bool {
+    text.eq_ignore_ascii_case("ImmersiveColorSet") || text.eq_ignore_ascii_case("Wallpaper")
+}
+
 fn is_immersive_color_set_change(wparam: WPARAM, lparam: LPARAM) -> bool {
     if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize {
         return true;
@@ -1399,7 +1513,7 @@ fn is_immersive_color_set_change(wparam: WPARAM, lparam: LPARAM) -> bool {
     }
     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
     let text = String::from_utf16_lossy(slice);
-    text.eq_ignore_ascii_case("ImmersiveColorSet")
+    matches_setting_change_name(&text)
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -1496,6 +1610,16 @@ unsafe extern "system" fn msg_wnd_proc(
                 }
             });
             let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        STUDIO_WM_QUIT => {
+            let app_opt = MSG_CTX.with(|cell| cell.borrow().as_ref().map(|c| c.app_handle.clone()));
+            if let Some(app_handle) = app_opt {
+                if let Some(state) = app_handle.try_state::<StudioState>() {
+                    state.set_explicit_quit(true);
+                }
+                app_handle.exit(0);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1782,6 +1906,55 @@ mod tests {
             "non-silent duplicate launch must post WM_APP_SHOW_STUDIO"
         );
         assert_eq!(wake_msg.message, WM_APP_SHOW_STUDIO);
+    }
+
+    #[test]
+    fn notify_studio_quit_delivers_quit_message_to_message_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE};
+
+        let pipe = format!(
+            r"\\.\pipe\appkiln-test-quit-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        );
+        let win = TempMsgWindow::new(&pipe);
+
+        assert!(notify_studio_quit(&pipe));
+        let mut quit_msg = MSG::default();
+        let has_quit_msg = unsafe {
+            PeekMessageW(&mut quit_msg, win.hwnd, STUDIO_WM_QUIT, STUDIO_WM_QUIT, PM_REMOVE)
+                .as_bool()
+        };
+        assert!(has_quit_msg, "notify_studio_quit must post STUDIO_WM_QUIT");
+        assert_eq!(quit_msg.message, STUDIO_WM_QUIT);
+
+        assert!(!notify_studio_quit(&format!("{pipe}-missing")));
+    }
+
+    #[test]
+    fn backdrop_spec_avoids_acrylic_corners_when_collapsed_or_auto_hidden() {
+        assert_eq!(
+            backdrop_spec_for_pill_state(PillVisualState::Collapsed),
+            (BackdropKind::None, WindowCornerStyle::Default)
+        );
+        assert_eq!(
+            backdrop_spec_for_pill_state(PillVisualState::AutoHiddenEdge),
+            (BackdropKind::None, WindowCornerStyle::Default)
+        );
+        assert_eq!(
+            backdrop_spec_for_pill_state(PillVisualState::Expanded),
+            (BackdropKind::Acrylic, WindowCornerStyle::Round)
+        );
+    }
+
+    #[test]
+    fn setting_change_matches_immersive_color_set_and_wallpaper() {
+        assert!(matches_setting_change_name("ImmersiveColorSet"));
+        assert!(matches_setting_change_name("immersivecolorset"));
+        assert!(matches_setting_change_name("Wallpaper"));
+        assert!(matches_setting_change_name("wallpaper"));
+        assert!(!matches_setting_change_name("Environment"));
+        assert!(!matches_setting_change_name(""));
     }
 
     #[test]
