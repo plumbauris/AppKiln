@@ -391,7 +391,10 @@ export function SettingsView({
                     role="img"
                     aria-label={t("settings.aiNotConfiguredAria")}
                     className="ms-auto h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: "var(--kiln-amber)" }}
+                    style={{
+                      backgroundColor: "var(--kiln-amber)",
+                      forcedColorAdjust: "none",
+                    }}
                   />
                 )}
               </button>
@@ -721,6 +724,7 @@ export function SettingsView({
                         style={{
                           backgroundColor: themePreview.tokens.accentLight,
                           borderColor: "var(--kiln-border-strong)",
+                          forcedColorAdjust: "none",
                         }}
                       />
                       <span
@@ -729,6 +733,7 @@ export function SettingsView({
                         style={{
                           backgroundColor: themePreview.tokens.accentDark,
                           borderColor: "var(--kiln-border-strong)",
+                          forcedColorAdjust: "none",
                         }}
                       />
                       {themePreview.tokens.sampledRgb && (
@@ -738,6 +743,7 @@ export function SettingsView({
                           style={{
                             backgroundColor: `rgb(${themePreview.tokens.sampledRgb.join(", ")})`,
                             borderColor: "var(--kiln-border-strong)",
+                            forcedColorAdjust: "none",
                           }}
                         />
                       )}
@@ -1155,6 +1161,11 @@ export function SettingsView({
                         <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.pacLabel")}</dt>
                         <button
                           type="button"
+                          aria-label={
+                            copiedField === "pac"
+                              ? `${t("common.copied")} ${t("dashboard.pacLabel")}`
+                              : `${t("common.copy")} ${t("dashboard.pacLabel")}`
+                          }
                           onClick={() => void handleCopy(status.pac_url, "pac")}
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
                           style={{
@@ -1192,6 +1203,11 @@ export function SettingsView({
                     {status.kiln_root && (
                       <button
                         type="button"
+                        aria-label={
+                          copiedField === "root"
+                            ? `${t("common.copied")} ${t("dashboard.rootCardTitle")}`
+                            : `${t("common.copy")} ${t("dashboard.rootCardTitle")}`
+                        }
                         onClick={() => void handleCopy(status.kiln_root ?? "", "root")}
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
                         style={{
@@ -1294,7 +1310,10 @@ export function SettingsView({
                         <dt style={{ color: "var(--kiln-ink-muted)" }}>
                           {t("dashboard.verifyCard.originLabel")}
                         </dt>
-                        <dd className="font-mono-tech mt-0.5 font-semibold">
+                        <dd
+                          className="font-mono-tech mt-0.5 truncate font-semibold"
+                          title={launchDemoResult.origin}
+                        >
                           {launchDemoResult.origin}
                         </dd>
                       </div>

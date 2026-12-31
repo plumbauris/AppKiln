@@ -212,6 +212,7 @@ export function AppCard({
               style={{
                 backgroundColor: "var(--kiln-sage)",
                 border: "2px solid var(--kiln-surface)",
+                forcedColorAdjust: "none",
               }}
             />
           )}
@@ -451,7 +452,7 @@ export function AppCard({
               color: "var(--kiln-amber)",
             }}
           >
-            <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
+            <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
             <span>{t("home.card.uninstalling")}</span>
           </button>
         ) : isRunning ? (
@@ -506,14 +507,14 @@ export function AppCard({
             type="button"
             disabled={isBusy}
             onClick={() => onLaunch(app)}
-            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+            className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
             style={{
               backgroundColor: "var(--kiln-accent)",
               color: "var(--kiln-accent-ink)",
             }}
           >
             <PlayIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>{t("apps.actions.launch")}</span>
+            <span className="truncate">{t("apps.actions.launch")}</span>
           </button>
         ) : app.state === "draft" ? (
           <>
@@ -521,14 +522,14 @@ export function AppCard({
               type="button"
               disabled={isBusy}
               onClick={() => onLaunch(app)}
-              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
                 backgroundColor: "var(--kiln-accent)",
                 color: "var(--kiln-accent-ink)",
               }}
             >
               <PlayIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>{t("apps.actions.launch")}</span>
+              <span className="truncate">{t("apps.actions.launch")}</span>
             </button>
 
             <button
@@ -545,7 +546,7 @@ export function AppCard({
           <button
             type="button"
             onClick={() => onOpenProgress(activeJobId, app.id)}
-            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition"
+            className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition"
             style={{
               backgroundColor: "var(--kiln-amber-soft)",
               borderColor:
@@ -553,8 +554,8 @@ export function AppCard({
               color: "var(--kiln-amber)",
             }}
           >
-            <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin" />
-            <span>{t("apps.actions.progress")}</span>
+            <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
+            <span className="truncate">{t("apps.actions.progress")}</span>
           </button>
         ) : (
           <>
@@ -562,14 +563,14 @@ export function AppCard({
               type="button"
               disabled={isBusy}
               onClick={() => onRetryOnboarding(app.id)}
-              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
                 backgroundColor: "var(--kiln-accent)",
                 color: "var(--kiln-accent-ink)",
               }}
             >
               <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>{t("apps.actions.retryOnboarding")}</span>
+              <span className="truncate">{t("apps.actions.retryOnboarding")}</span>
             </button>
 
             {viewJobId && (

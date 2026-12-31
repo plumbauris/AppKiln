@@ -246,6 +246,7 @@ export function buildPendingBannerItems(
   approvals: readonly PillPendingApproval[],
   activeJobs: readonly OnboardingJobSnapshot[],
   apps: readonly AppRecord[],
+  locale: "zh-CN" | "en" = "zh-CN",
 ): PendingBannerItem[] {
   const appNames = new Map<string, string>();
   for (const app of apps) {
@@ -264,9 +265,13 @@ export function buildPendingBannerItems(
       onboardingApprovalAppIds.add(item.app_id);
     }
     const label =
-      item.approval.summary_zh.trim() ||
-      item.approval.summary_en.trim() ||
-      item.approval.raw_command;
+      locale === "en"
+        ? item.approval.summary_en.trim() ||
+          item.approval.summary_zh.trim() ||
+          item.approval.raw_command
+        : item.approval.summary_zh.trim() ||
+          item.approval.summary_en.trim() ||
+          item.approval.raw_command;
     items.push({
       id: `${kind}:${item.app_id}:${item.approval.id}`,
       kind,

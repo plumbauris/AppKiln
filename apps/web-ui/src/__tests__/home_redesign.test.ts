@@ -492,6 +492,61 @@ describe("buildPendingBannerItems (Review Focus #1)", () => {
       "onboarding_job",
     ]);
   });
+
+  it("picks summary_en in en mode and summary_zh in zh-CN mode with clean fallbacks", () => {
+    const approvals: PillPendingApproval[] = [
+      {
+        source: "companion",
+        app_id: "app-comp",
+        job_id: null,
+        approval: makeApproval({
+          id: "apr-both",
+          app_id: "app-comp",
+          summary_zh: "允许修改按钮样式",
+          summary_en: "Allow updating button styles",
+          raw_command: "write_file src/Button.tsx",
+        }),
+      },
+      {
+        source: "onboarding",
+        app_id: "app-onboard",
+        job_id: "job-onboard",
+        approval: makeApproval({
+          id: "apr-en-blank",
+          app_id: "app-onboard",
+          summary_zh: "仅中文摘要",
+          summary_en: "   ",
+          raw_command: "uv sync",
+        }),
+      },
+      {
+        source: "companion",
+        app_id: "app-comp",
+        job_id: null,
+        approval: makeApproval({
+          id: "apr-zh-blank",
+          app_id: "app-comp",
+          summary_zh: "  ",
+          summary_en: "English only summary",
+          raw_command: "npm run build",
+        }),
+      },
+    ];
+
+    const enItems = buildPendingBannerItems(approvals, [], apps, "en");
+    expect(enItems.map((item) => item.label)).toEqual([
+      "Allow updating button styles",
+      "仅中文摘要",
+      "English only summary",
+    ]);
+
+    const zhItems = buildPendingBannerItems(approvals, [], apps, "zh-CN");
+    expect(zhItems.map((item) => item.label)).toEqual([
+      "允许修改按钮样式",
+      "仅中文摘要",
+      "English only summary",
+    ]);
+  });
 });
 
 describe("hasConfiguredAiKey (Review Focus #5)", () => {

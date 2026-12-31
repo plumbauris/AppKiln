@@ -125,7 +125,7 @@ export function CuratedGallery({
           style={{ color: "var(--kiln-ink-muted)" }}
         >
           <RefreshIcon
-            className="h-4 w-4 animate-spin"
+            className="h-4 w-4 motion-safe:animate-spin"
             style={{ color: "var(--kiln-accent)" }}
           />
           <span>{t("import.fields.recipeLoading")}</span>
@@ -216,6 +216,7 @@ export function CuratedGallery({
                   <p
                     className="line-clamp-2 text-xs leading-relaxed"
                     style={{ color: "var(--kiln-ink-muted)" }}
+                    title={displayDesc}
                   >
                     {displayDesc}
                   </p>
@@ -289,7 +290,7 @@ export function CuratedGallery({
                         color: "var(--kiln-amber)",
                       }}
                     >
-                      <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
                       <span>{t("home.gallery.assembling")}</span>
                     </button>
                   ) : match.status === "incomplete" ? (
@@ -310,7 +311,7 @@ export function CuratedGallery({
                     >
                       {isThisInstalling ? (
                         <>
-                          <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                          <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
                           <span>{t("home.gallery.installing")}</span>
                         </>
                       ) : (

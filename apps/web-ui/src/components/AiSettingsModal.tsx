@@ -35,6 +35,12 @@ export function AiSettingsModal({
   const titleId = useId();
 
   useEffect(() => {
+    return () => {
+      keysSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     if (open) {
       if (!wasOpenRef.current) {
         wasOpenRef.current = true;

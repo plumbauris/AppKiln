@@ -136,7 +136,7 @@ export function OmniCommandBar({
                   color: "var(--kiln-accent-ink)",
                 }}
               >
-                {submitting && <RefreshIcon className="h-3.5 w-3.5 animate-spin" />}
+                {submitting && <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />}
                 <span>{importActionLabel}</span>
               </button>
             )}
@@ -157,16 +157,19 @@ export function OmniCommandBar({
       {submitting ? (
         <p
           id={messageId}
-          role="status"
-          aria-live="polite"
           className="flex items-center gap-2 px-1 text-xs"
           style={{ color: "var(--kiln-ink-muted)" }}
         >
           <RefreshIcon
-            className="h-3.5 w-3.5 shrink-0 animate-spin"
+            className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
             style={{ color: "var(--kiln-accent)" }}
           />
-          <span>{t("home.omni.importingStatus", { seconds: elapsedSec })}</span>
+          <span role="status" aria-live="polite" className="visually-hidden">
+            {t("pill.omni.importing")}
+          </span>
+          <span aria-hidden="true">
+            {t("home.omni.importingStatus", { seconds: elapsedSec })}
+          </span>
         </p>
       ) : displayError ? (
         <p

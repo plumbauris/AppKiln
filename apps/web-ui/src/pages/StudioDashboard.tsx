@@ -219,6 +219,8 @@ export function StudioDashboard({
   const recipesSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
+  const omniSubmittingRef = useRef(false);
+  const installingRecipeRef = useRef(false);
   const omniTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const pendingScrollToGalleryRef = useRef(false);
@@ -261,8 +263,14 @@ export function StudioDashboard({
   );
 
   const pendingItems = useMemo(
-    () => buildPendingBannerItems(pillPendingApprovals, pillActiveJobs, apps),
-    [pillPendingApprovals, pillActiveJobs, apps],
+    () =>
+      buildPendingBannerItems(
+        pillPendingApprovals,
+        pillActiveJobs,
+        apps,
+        currentLocale,
+      ),
+    [pillPendingApprovals, pillActiveJobs, apps, currentLocale],
   );
 
   const storageByApp = useMemo(() => {
@@ -618,7 +626,8 @@ export function StudioDashboard({
     async (
       action: Extract<HomeOmniAction, { kind: "git" | "local_dir" | "zip" }>,
     ) => {
-      if (omniSubmitting) return;
+      if (omniSubmittingRef.current) return;
+      omniSubmittingRef.current = true;
       setOmniError(null);
       setOmniSubmitting(true);
       setOmniElapsedSec(0);
@@ -647,6 +656,7 @@ export function StudioDashboard({
           setOmniError(extractErrorMessage(err));
         }
       } finally {
+        omniSubmittingRef.current = false;
         if (omniTimerRef.current !== null) {
           window.clearInterval(omniTimerRef.current);
           omniTimerRef.current = null;
@@ -657,7 +667,7 @@ export function StudioDashboard({
         }
       }
     },
-    [omniSubmitting, handleImported],
+    [handleImported],
   );
 
   const handleRetryOnboarding = useCallback(
@@ -684,7 +694,8 @@ export function StudioDashboard({
 
   const handleInstallRecipe = useCallback(
     async (recipe: CuratedRecipeInfo) => {
-      if (installingRecipeId !== null) return;
+      if (installingRecipeRef.current) return;
+      installingRecipeRef.current = true;
       setActionError(null);
       setInstallingRecipeId(recipe.id);
       try {
@@ -700,12 +711,13 @@ export function StudioDashboard({
           setActionError(extractErrorMessage(err));
         }
       } finally {
+        installingRecipeRef.current = false;
         if (mountedRef.current) {
           setInstallingRecipeId(null);
         }
       }
     },
-    [installingRecipeId, handleImported],
+    [handleImported],
   );
 
   const handleOnboardingUpdated = useCallback((snapshot: OnboardingJobSnapshot) => {
@@ -1194,6 +1206,7 @@ export function StudioDashboard({
                               backgroundColor: active
                                 ? "var(--kiln-accent-ink)"
                                 : "var(--kiln-sage)",
+                              forcedColorAdjust: "none",
                             }}
                           />
                         )}
