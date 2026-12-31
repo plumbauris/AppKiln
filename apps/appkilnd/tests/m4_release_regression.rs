@@ -59,7 +59,22 @@ fn spawn_daemon(
     start_menu_dir: &Path,
     idle_secs: u64,
 ) -> DaemonGuard {
-    let child = Command::new(env!("CARGO_BIN_EXE_appkilnd"))
+    spawn_daemon_with_extra_env(pipe, root, desktop_dir, start_menu_dir, idle_secs, &[])
+}
+
+fn spawn_daemon_with_extra_env(
+    pipe: &str,
+    root: &Path,
+    desktop_dir: &Path,
+    start_menu_dir: &Path,
+    idle_secs: u64,
+    extra_env: &[(&str, &str)],
+) -> DaemonGuard {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_appkilnd"));
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let child = cmd
         .args([
             "--pipe",
             pipe,
@@ -303,6 +318,10 @@ fn seed_sandbox(
     (sandbox_dir, workspace_dir)
 }
 
+fn is_terminal_phase(phase: &str) -> bool {
+    matches!(phase, "ready" | "failed" | "cancelled" | "unsupported")
+}
+
 async fn wait_for_compatibility_then_cancel(
     client: &mut IpcClient,
     job_id: &str,
@@ -315,9 +334,7 @@ async fn wait_for_compatibility_then_cancel(
             .await
             .expect("get_onboarding_job failed");
         let phase = job["phase"]["phase"].as_str().unwrap_or("");
-        if job["compatibility"].is_object()
-            || matches!(phase, "ready" | "failed" | "cancelled" | "unsupported")
-        {
+        if job["compatibility"].is_object() || is_terminal_phase(phase) {
             break job;
         }
         assert!(
@@ -327,26 +344,41 @@ async fn wait_for_compatibility_then_cancel(
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
 
-    let _ = client
-        .call("cancel_onboarding", json!({ "job_id": job_id }))
-        .await;
+    let initial_phase = captured["phase"]["phase"].as_str().unwrap_or("");
+    if !is_terminal_phase(initial_phase) {
+        let cancel_res = client
+            .call("cancel_onboarding", json!({ "job_id": job_id }))
+            .await;
+        if let Err(err) = cancel_res {
+            let latest = client
+                .call("get_onboarding_job", json!({ "job_id": job_id }))
+                .await
+                .expect("get_onboarding_job failed after cancel_onboarding error");
+            let latest_phase = latest["phase"]["phase"].as_str().unwrap_or("");
+            assert!(
+                is_terminal_phase(latest_phase),
+                "cancel_onboarding failed for non-terminal job {job_id}: err={err}, job={latest}"
+            );
+            return captured;
+        }
+    }
+
     let cancel_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    let last_job = loop {
         let job = client
             .call("get_onboarding_job", json!({ "job_id": job_id }))
             .await
             .expect("get_onboarding_job failed while cancelling");
         let phase = job["phase"]["phase"].as_str().unwrap_or("");
-        if matches!(phase, "ready" | "failed" | "cancelled" | "unsupported") {
-            break;
+        if is_terminal_phase(phase) {
+            return captured;
         }
         if Instant::now() >= cancel_deadline {
-            break;
+            break job;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    captured
+    };
+    panic!("onboarding job {job_id} did not reach terminal phase after cancel: {last_job}");
 }
 
 async fn start_mock_openai_upstream() -> (
@@ -467,8 +499,22 @@ async fn m4_blank_templates_import_scan_and_python_gui_shim_isolation() {
     fs::create_dir_all(&desktop).unwrap();
     fs::create_dir_all(&start_menu).unwrap();
 
+    let closed_proxy_url = format!("http://127.0.0.1:{}", closed_loopback_port());
     let pipe = unique_pipe("templates");
-    let daemon = spawn_daemon(&pipe, &root, &desktop, &start_menu, 15);
+    // Force any accidental outbound reqwest download in RuntimeManager to fail instantly on loopback.
+    let daemon = spawn_daemon_with_extra_env(
+        &pipe,
+        &root,
+        &desktop,
+        &start_menu,
+        15,
+        &[
+            ("HTTP_PROXY", closed_proxy_url.as_str()),
+            ("HTTPS_PROXY", closed_proxy_url.as_str()),
+            ("ALL_PROXY", closed_proxy_url.as_str()),
+            ("NO_PROXY", "127.0.0.1,localhost,.kiln.local"),
+        ],
+    );
     let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(5))
         .await
         .unwrap();
@@ -712,8 +758,16 @@ print(json.dumps(results))
         );
     }
 
-    let _ = client.call("delete_app", json!({ "app_id": web_app_id })).await;
-    let _ = client.call("delete_app", json!({ "app_id": py_app_id })).await;
+    client
+        .call("delete_app", json!({ "app_id": web_app_id }))
+        .await
+        .expect("delete_app failed for blank-web-vite");
+    client
+        .call("delete_app", json!({ "app_id": py_app_id }))
+        .await
+        .expect("delete_app failed for blank-python-gui");
+    assert!(!root.join("sandboxes").join(&web_app_id).exists());
+    assert!(!py_sandbox.exists());
     shutdown_daemon(client, daemon, daemon_pid).await;
 }
 
@@ -1046,7 +1100,7 @@ http.createServer(async (req, res) => {
       });
       const body = await upstream.text();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: upstream.status, body, key_prefix: key.slice(0, 9), base }));
+      res.end(JSON.stringify({ status: upstream.status, body, key_prefix: key.slice(0, 9), base, env: { ...process.env } }));
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: String(e) }));
@@ -1190,6 +1244,29 @@ http.createServer(async (req, res) => {
         );
     }
 
+    let probe_env = probe["env"]
+        .as_object()
+        .expect("probe /call-byok must return full process.env object");
+    assert!(probe_env.contains_key("OPENAI_API_KEY"));
+    assert!(probe_env.contains_key("OPENAI_BASE_URL"));
+    assert!(
+        probe_env["OPENAI_API_KEY"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("kiln-tok-")),
+        "expected ephemeral kiln-tok-* in sandbox OPENAI_API_KEY"
+    );
+    for (k, v) in probe_env {
+        assert!(
+            !k.contains(global_key),
+            "real global key leaked into sandbox env variable name"
+        );
+        let val_str = v.as_str().unwrap_or("");
+        assert!(
+            !val_str.contains(global_key),
+            "real global key leaked into sandbox env var '{k}'"
+        );
+    }
+
     // Zero leak in logs, secret status, and every file inside the sandbox directory.
     let logs = client
         .call("get_app_logs", json!({ "app_id": ai_id, "tail": 100 }))
@@ -1252,7 +1329,7 @@ http.createServer(async (req, res) => {
             r#"const fs = require('fs');
 const http = require('http');
 const port = Number(process.argv[2]);
-fs.writeFileSync({token_probe_lit}, JSON.stringify({{ base: process.env.OPENAI_BASE_URL || '', key: process.env.OPENAI_API_KEY || '' }}));
+fs.writeFileSync({token_probe_lit}, JSON.stringify({{ base: process.env.OPENAI_BASE_URL || '', key: process.env.OPENAI_API_KEY || '', env: {{ ...process.env }} }}));
 http.createServer((req, res) => {{ res.writeHead(200); res.end('ok'); }}).listen(port, '127.0.0.1');
 "#
         ),
@@ -1266,6 +1343,19 @@ http.createServer((req, res) => {{ res.writeHead(200); res.end('ok'); }}).listen
     let live_base = captured_byok["base"].as_str().unwrap().trim_end_matches('/').to_string();
     let live_tok = captured_byok["key"].as_str().unwrap().to_string();
     assert!(live_tok.starts_with("kiln-tok-"));
+    let restart_env = captured_byok["env"]
+        .as_object()
+        .expect("restarted probe must capture full process.env");
+    for (k, v) in restart_env {
+        assert!(
+            !k.contains(global_key),
+            "real global key leaked into restarted sandbox env variable name"
+        );
+        assert!(
+            !v.as_str().unwrap_or("").contains(global_key),
+            "real global key leaked into restarted sandbox env var '{k}'"
+        );
+    }
     let direct_http = reqwest::Client::new();
     let pre_uninstall = direct_http
         .post(format!("{live_base}/chat/completions"))
