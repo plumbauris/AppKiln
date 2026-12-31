@@ -141,23 +141,51 @@ impl WinUserlandSandbox {
         }
 
         emit_python_progress(&progress, "downloading");
-        let install_out = run_uv_python_cmd(
-            uv_bin,
-            &["python", "install", version],
-            &env,
-            UV_PYTHON_INSTALL_TIMEOUT,
-        )
-        .await?;
-        if install_out.exit_code != 0 {
+        let primary_mirror = env.get("UV_PYTHON_INSTALL_MIRROR").cloned();
+        let candidates =
+            python_install_mirror_candidates(primary_mirror.as_deref(), settings.mirror_preset);
+        let mut last_err_msg: Option<String> = None;
+        let mut installed_ok = false;
+
+        for (idx, candidate_mirror) in candidates.iter().enumerate() {
+            let mut attempt_env = env.clone();
+            match candidate_mirror {
+                Some(url) => {
+                    attempt_env.insert("UV_PYTHON_INSTALL_MIRROR".into(), url.clone());
+                }
+                None => {
+                    attempt_env.remove("UV_PYTHON_INSTALL_MIRROR");
+                }
+            }
+            if idx > 0 {
+                emit_python_progress(&progress, "downloading (mirror fallback)");
+            }
+            let install_out = run_uv_python_cmd(
+                uv_bin,
+                &["python", "install", version],
+                &attempt_env,
+                UV_PYTHON_INSTALL_TIMEOUT,
+            )
+            .await?;
+            if install_out.exit_code == 0 {
+                installed_ok = true;
+                break;
+            }
             let detail = if install_out.stderr.trim().is_empty() {
                 install_out.stdout.trim()
             } else {
                 install_out.stderr.trim()
             };
-            return Err(SandboxError::Runtime(format!(
+            last_err_msg = Some(format!(
                 "uv python install {version} failed (exit {}): {detail}",
                 install_out.exit_code
-            )));
+            ));
+        }
+
+        if !installed_ok {
+            return Err(SandboxError::Runtime(last_err_msg.unwrap_or_else(|| {
+                format!("uv python install {version} failed")
+            })));
         }
 
         if let Some(installed) =
@@ -582,6 +610,28 @@ async fn finish_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> S
     }
 }
 
+fn python_install_mirror_candidates(
+    primary_mirror: Option<&str>,
+    preset: kiln_core::MirrorPreset,
+) -> Vec<Option<String>> {
+    let trimmed_primary = primary_mirror
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(primary) = trimmed_primary else {
+        return vec![None];
+    };
+    let mut out = vec![Some(primary.to_string())];
+    if preset == kiln_core::MirrorPreset::China
+        && !primary.eq_ignore_ascii_case(crate::env::CHINA_UV_PYTHON_MIRROR)
+        && !primary.to_ascii_lowercase().contains("registry.npmmirror.com")
+    {
+        out.push(Some(crate::env::CHINA_UV_PYTHON_MIRROR.to_string()));
+    }
+    // Always fall back to upstream GitHub Releases if a mirror returns 404 or times out.
+    out.push(None);
+    out
+}
+
 fn abort_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) {
     if let Some(handle) = task {
         handle.abort();
@@ -660,5 +710,47 @@ mod tests {
         );
         assert!(validate_python_version_spec("3.12").is_ok());
         assert!(validate_python_version_spec("--flag").is_err());
+    }
+
+    #[test]
+    fn python_install_mirror_candidates_fall_back_to_npmmirror_and_upstream() {
+        let china_default = python_install_mirror_candidates(
+            Some(crate::env::CHINA_UV_PYTHON_MIRROR),
+            MirrorPreset::China,
+        );
+        assert_eq!(
+            china_default,
+            vec![Some(crate::env::CHINA_UV_PYTHON_MIRROR.to_string()), None]
+        );
+
+        let china_legacy_nju = python_install_mirror_candidates(
+            Some("https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/"),
+            MirrorPreset::China,
+        );
+        assert_eq!(
+            china_legacy_nju,
+            vec![
+                Some(
+                    "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/"
+                        .to_string()
+                ),
+                Some(crate::env::CHINA_UV_PYTHON_MIRROR.to_string()),
+                None,
+            ]
+        );
+
+        let custom = python_install_mirror_candidates(
+            Some("https://custom.mirror.example/py/"),
+            MirrorPreset::Custom,
+        );
+        assert_eq!(
+            custom,
+            vec![Some("https://custom.mirror.example/py/".to_string()), None]
+        );
+
+        assert_eq!(
+            python_install_mirror_candidates(None, MirrorPreset::Global),
+            vec![None]
+        );
     }
 }

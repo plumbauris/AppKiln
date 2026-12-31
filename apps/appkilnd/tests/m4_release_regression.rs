@@ -1642,7 +1642,7 @@ async fn m4_china_mirror_preset_and_offline_graceful_failure() {
     assert_eq!(env["NPM_CONFIG_REGISTRY"], "https://registry.npmmirror.com");
     assert_eq!(
         env["UV_PYTHON_INSTALL_MIRROR"],
-        "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/"
+        "https://registry.npmmirror.com/-/binary/python-build-standalone/"
     );
 
     // 3. Verify resolve_git_clone_url applies github_proxy_prefix end-to-end and fails cleanly without orphan sandbox.

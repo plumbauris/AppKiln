@@ -212,7 +212,7 @@ export const CHINA_MIRROR_URLS = {
   pypi: "https://pypi.tuna.tsinghua.edu.cn/simple",
   npm: "https://registry.npmmirror.com",
   uvPython:
-    "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/",
+    "https://registry.npmmirror.com/-/binary/python-build-standalone/",
 } as const;
 
 export function isDesktopRuntime(): boolean {

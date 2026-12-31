@@ -10,8 +10,8 @@ use windows::Win32::Networking::WinHttp::{
 const REQUIRED_NO_PROXY: &[&str] = &["127.0.0.1", "localhost", ".kiln.local"];
 
 const CHINA_PYPI_INDEX: &str = "https://pypi.tuna.tsinghua.edu.cn/simple";
-const CHINA_UV_PYTHON_MIRROR: &str =
-    "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/";
+pub(crate) const CHINA_UV_PYTHON_MIRROR: &str =
+    "https://registry.npmmirror.com/-/binary/python-build-standalone/";
 const CHINA_NPM_REGISTRY: &str = "https://registry.npmmirror.com";
 
 const HOST_SYSTEM_VARS: &[&str] = &[
