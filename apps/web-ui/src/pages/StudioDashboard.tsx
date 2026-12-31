@@ -2,91 +2,103 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AiSettingsModal } from "../components/AiSettingsModal";
+import { AppCard } from "../components/AppCard";
 import { AppSecretsModal } from "../components/AppSecretsModal";
-import { DiskSaverPanel } from "../components/DiskSaverPanel";
+import { CuratedGallery } from "../components/CuratedGallery";
 import {
   AlertIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ClockIcon,
   CloseIcon,
-  CopyIcon,
-  DownloadIcon,
-  FolderIcon,
-  GlobeIcon,
   HardDriveIcon,
-  LaunchIcon,
-  PackageIcon,
-  PlayIcon,
   PlusIcon,
   RefreshIcon,
-  SettingsIcon,
-  ShieldKeyIcon,
-  ShortcutIcon,
+  SearchIcon,
   SparkIcon,
-  StopIcon,
-  TerminalIcon,
-  TrashIcon,
 } from "../components/Icons";
 import { ImportModal } from "../components/ImportModal";
 import { InstallAppModal } from "../components/InstallAppModal";
+import { OmniCommandBar } from "../components/OmniCommandBar";
 import { OnboardingDrawer } from "../components/OnboardingDrawer";
+import { SettingsView } from "../components/SettingsView";
 import { StageOverlay } from "../components/StageOverlay";
 import { UninstallAppDialog } from "../components/UninstallAppDialog";
+import type { SupportedLocale } from "../i18n";
+import {
+  buildPendingBannerItems,
+  classifyHomeOmniAction,
+  computeAppFilterCounts,
+  filterAppsByTabAndQuery,
+} from "../lib/homeView";
+import type {
+  AppFilterTab,
+  HomeOmniAction,
+  SettingsSection,
+} from "../lib/homeView";
 import {
   cancelOnboarding,
-  ensureRuntime,
   extractErrorMessage,
   formatBytes,
   getAppLogs,
   getDaemonStatus,
   getPillState,
+  getPillSummary,
   getStorageUsage,
   getThemeTokens,
+  importSource,
   isTerminalOnboardingPhase,
   launchApp,
-  launchM0DemoWindow,
   listApps,
+  listRecipes,
   openCompanionWindow,
-  pickFolder,
-  refreshWallpaperTheme,
   retryOnboarding,
-  saveSettings,
-  setAutostart,
   stopApp,
   takePendingStudioAction,
 } from "../lib/kilnApi";
 import type {
   AppRecord,
   AppStorageEntry,
+  CuratedRecipeInfo,
   DaemonStatus,
   ImportSourceType,
   InstallAppResult,
-  LaunchDemoResult,
-  MirrorPreset,
   OnboardingJobSnapshot,
   OnboardingPhase,
+  PillPendingApproval,
   PillStateSnapshot,
-  RuntimeKind,
+  PillSummary,
+  RecipeCategory,
   RuntimeStatus,
   SecretRequirement,
   Settings,
   StorageBreakdown,
-  ThemeMode,
   ThemeTokensResponse,
   UninstallAppResult,
   UpdateShortcutsResult,
 } from "../lib/kilnApi";
-import { EVENT_THEME_UPDATED, PILL_HOTKEY_PRESETS } from "../lib/theme";
+import { EVENT_THEME_UPDATED } from "../lib/theme";
+
+const APP_FILTER_ORDER: readonly AppFilterTab[] = [
+  "all",
+  "running",
+  "ready",
+  "pending",
+] as const;
 
 interface StudioDashboardProps {
   status: DaemonStatus;
   settings: Settings;
   runtimes: RuntimeStatus[];
   refreshing: boolean;
+  viewMode: "home" | "settings";
+  settingsSection: SettingsSection;
+  currentLocale: SupportedLocale;
+  configuredSecretKeys: readonly string[];
+  onViewModeChange: (next: "home" | "settings") => void;
+  onSettingsSectionChange: (section: SettingsSection) => void;
+  onLanguageSwitch: (nextLang: SupportedLocale) => Promise<void>;
   onRefresh: () => void;
   onStatusChange: (next: DaemonStatus) => void;
   onSettingsChange: (next: Settings) => void;
+  onSecretKeysChange: (keys: string[]) => void;
 }
 
 interface SecretsModalTarget {
@@ -101,35 +113,114 @@ interface InstallModalTarget {
   mode: "install" | "shortcuts";
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function buildIconsByApp(summary: PillSummary): Record<string, string | null> {
+  const icons: Record<string, string | null> = {};
+  for (const entry of summary.apps) {
+    icons[entry.id] = entry.icon_data_url ?? null;
+  }
+  return icons;
+}
+
+function mergeActiveJobs(
+  prev: Record<string, string>,
+  summaryJobs: readonly OnboardingJobSnapshot[],
+  importingIds?: ReadonlySet<string>,
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  let changed = false;
+
+  for (const [appId, jobId] of Object.entries(prev)) {
+    if (!importingIds || importingIds.has(appId)) {
+      next[appId] = jobId;
+    } else {
+      changed = true;
+    }
+  }
+
+  for (const job of summaryJobs) {
+    if (isTerminalOnboardingPhase(job.phase.phase)) {
+      continue;
+    }
+    if (next[job.app_id] !== job.job_id) {
+      next[job.app_id] = job.job_id;
+      changed = true;
+    }
+  }
+
+  if (!changed && Object.keys(next).length === Object.keys(prev).length) {
+    return prev;
+  }
+  return next;
+}
+
 export function StudioDashboard({
   status,
   settings,
   runtimes,
   refreshing,
+  viewMode,
+  settingsSection,
+  currentLocale,
+  configuredSecretKeys,
+  onViewModeChange,
+  onSettingsSectionChange,
+  onLanguageSwitch,
   onRefresh,
   onStatusChange,
   onSettingsChange,
+  onSecretKeysChange,
 }: StudioDashboardProps) {
   const { t } = useTranslation();
 
   // App Library state
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
-  const [appOrigins, setAppOrigins] = useState<Record<string, string>>({});
+  const [iconsByApp, setIconsByApp] = useState<Record<string, string | null>>({});
   const [activeJobsByApp, setActiveJobsByApp] = useState<Record<string, string>>({});
   const [lastJobsByApp, setLastJobsByApp] = useState<
     Record<string, { jobId: string; phase: OnboardingPhase["phase"] }>
   >({});
+  const [pillActiveJobs, setPillActiveJobs] = useState<OnboardingJobSnapshot[]>([]);
+  const [pillPendingApprovals, setPillPendingApprovals] = useState<
+    PillPendingApproval[]
+  >([]);
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
-  const [installTarget, setInstallTarget] = useState<InstallModalTarget | null>(null);
-  const [uninstallTarget, setUninstallTarget] = useState<AppRecord | null>(null);
+  const [highlightedAppId, setHighlightedAppId] = useState<string | null>(null);
 
-  // Storage & Disk Saver state
+  // Omni command bar & filtering state
+  const [omniQuery, setOmniQuery] = useState("");
+  const [omniSubmitting, setOmniSubmitting] = useState(false);
+  const [omniElapsedSec, setOmniElapsedSec] = useState(0);
+  const [omniError, setOmniError] = useState<string | null>(null);
+  const [appFilter, setAppFilter] = useState<AppFilterTab>("all");
+
+  // Curated Gallery state
+  const [recipes, setRecipes] = useState<CuratedRecipeInfo[]>([]);
+  const [recipesLoading, setRecipesLoading] = useState(true);
+  const [recipesError, setRecipesError] = useState<string | null>(null);
+  const [recipeCategory, setRecipeCategory] = useState<RecipeCategory | "all">("all");
+  const [installingRecipeId, setInstallingRecipeId] = useState<string | null>(null);
+
+  // Storage & desktop appearance state
   const [storageUsage, setStorageUsage] = useState<StorageBreakdown | null>(null);
   const [storageLoading, setStorageLoading] = useState(true);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const storageSeqRef = useRef(0);
-  const mountedRef = useRef(true);
+  const [themePreview, setThemePreview] = useState<ThemeTokensResponse | null>(null);
+  const [pillState, setPillState] = useState<PillStateSnapshot | null>(null);
 
   // Overlays state
   const [importOpen, setImportOpen] = useState(false);
@@ -141,37 +232,66 @@ export function StudioDashboard({
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
   const [drawerAppId, setDrawerAppId] = useState<string | null>(null);
   const [secretsTarget, setSecretsTarget] = useState<SecretsModalTarget | null>(null);
-
-  // M5 desktop appearance & Kiln Pill state
-  const [themePreview, setThemePreview] = useState<ThemeTokensResponse | null>(null);
-  const [refreshingWallpaper, setRefreshingWallpaper] = useState(false);
-  const [pillState, setPillState] = useState<PillStateSnapshot | null>(null);
-  const diagnosticsDetailsRef = useRef<HTMLDetailsElement | null>(null);
-  const desktopAppearanceRef = useRef<HTMLElement | null>(null);
+  const [installTarget, setInstallTarget] = useState<InstallModalTarget | null>(null);
+  const [uninstallTarget, setUninstallTarget] = useState<AppRecord | null>(null);
 
   // Logs modal state
   const [logsTarget, setLogsTarget] = useState<AppRecord | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const storageSeqRef = useRef(0);
+  const recipesSeqRef = useRef(0);
+  const summarySeqRef = useRef(0);
+  const pollInFlightRef = useRef(false);
+  const omniTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingScrollToGalleryRef = useRef(false);
   const logsTitleRef = useRef<HTMLHeadingElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const logsTitleId = useId();
 
-  // Diagnostics / M0 state
-  const [launchingDemo, setLaunchingDemo] = useState(false);
-  const [launchDemoResult, setLaunchDemoResult] = useState<LaunchDemoResult | null>(null);
-  const [installingRuntime, setInstallingRuntime] = useState<RuntimeKind | null>(null);
-  const [savingPrefs, setSavingPrefs] = useState(false);
-  const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir ?? "");
-  const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-
   useEffect(() => {
-    setDownloadDirDraft(settings.downloadDir ?? "");
-  }, [settings.downloadDir]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (omniTimerRef.current !== null) {
+        window.clearInterval(omniTimerRef.current);
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
-  const runningAppSet = new Set(status.running_apps);
+  const runningAppSet = useMemo(
+    () => new Set(status.running_apps),
+    [status.running_apps],
+  );
+
+  const omniAction = useMemo(
+    () => classifyHomeOmniAction(omniQuery),
+    [omniQuery],
+  );
+  const searchQuery = omniAction.kind === "search" ? omniAction.query : "";
+
+  const filterCounts = useMemo(
+    () => computeAppFilterCounts(apps, runningAppSet),
+    [apps, runningAppSet],
+  );
+
+  const filteredApps = useMemo(
+    () => filterAppsByTabAndQuery(apps, runningAppSet, appFilter, searchQuery),
+    [apps, runningAppSet, appFilter, searchQuery],
+  );
+
+  const pendingItems = useMemo(
+    () => buildPendingBannerItems(pillPendingApprovals, pillActiveJobs, apps),
+    [pillPendingApprovals, pillActiveJobs, apps],
+  );
 
   const storageByApp = useMemo(() => {
     const map = new Map<string, AppStorageEntry>();
@@ -181,12 +301,17 @@ export function StudioDashboard({
     return map;
   }, [storageUsage]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const applyPillSummary = useCallback(
+    (summary: PillSummary, importingIds?: ReadonlySet<string>) => {
+      setIconsByApp(buildIconsByApp(summary));
+      setPillActiveJobs(summary.active_jobs);
+      setPillPendingApprovals(summary.pending_approvals);
+      setActiveJobsByApp((prev) =>
+        mergeActiveJobs(prev, summary.active_jobs, importingIds),
+      );
+    },
+    [],
+  );
 
   const refreshApps = useCallback(async () => {
     try {
@@ -202,6 +327,17 @@ export function StudioDashboard({
       }
     }
   }, []);
+
+  const refreshSummary = useCallback(async () => {
+    const seq = ++summarySeqRef.current;
+    try {
+      const summary = await getPillSummary();
+      if (!mountedRef.current || summarySeqRef.current !== seq) return;
+      applyPillSummary(summary);
+    } catch {
+      // Non-fatal: icons/pending strip stay on previous snapshot until next poll.
+    }
+  }, [applyPillSummary]);
 
   const refreshStorage = useCallback(async () => {
     const seq = ++storageSeqRef.current;
@@ -221,36 +357,75 @@ export function StudioDashboard({
     }
   }, []);
 
-  useEffect(() => {
-    void refreshApps();
-    void refreshStorage();
-  }, [refreshApps, refreshStorage]);
-
-  const applyStudioAction = useCallback((action: string | null | undefined) => {
-    if (!action) return;
-    if (action === "open-recipes") {
-      setImportInitialTab("recipe");
-      setImportOpen(true);
-    } else if (action === "open-import") {
-      setImportInitialTab("git");
-      setImportOpen(true);
-    } else if (action === "open-settings") {
-      if (diagnosticsDetailsRef.current) {
-        diagnosticsDetailsRef.current.open = true;
+  const refreshRecipes = useCallback(async () => {
+    const seq = ++recipesSeqRef.current;
+    setRecipesLoading(true);
+    setRecipesError(null);
+    try {
+      const list = await listRecipes();
+      if (!mountedRef.current || recipesSeqRef.current !== seq) return;
+      setRecipes(list);
+    } catch (err) {
+      if (!mountedRef.current || recipesSeqRef.current !== seq) return;
+      setRecipesError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current && recipesSeqRef.current === seq) {
+        setRecipesLoading(false);
       }
-      const reduced =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      window.requestAnimationFrame(() => {
-        desktopAppearanceRef.current?.scrollIntoView({
-          behavior: reduced ? "auto" : "smooth",
-          block: "start",
-        });
-      });
     }
   }, []);
 
-  // Subscribe to M5 desktop events and consume cold-start pending Studio action.
+  useEffect(() => {
+    void refreshApps();
+    void refreshSummary();
+    void refreshStorage();
+    void refreshRecipes();
+  }, [refreshApps, refreshSummary, refreshStorage, refreshRecipes]);
+
+  const scrollToGallery = useCallback(() => {
+    const target = document.getElementById("curated-gallery");
+    if (!target) return false;
+    target.scrollIntoView({
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      block: "start",
+    });
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (viewMode !== "home" || !pendingScrollToGalleryRef.current) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollToGallery()) {
+        pendingScrollToGalleryRef.current = false;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [viewMode, scrollToGallery]);
+
+  const applyStudioAction = useCallback(
+    (action: string | null | undefined) => {
+      if (!action) return;
+      if (action === "open-settings") {
+        onSettingsSectionChange("appearance");
+        onViewModeChange("settings");
+      } else if (action === "open-recipes") {
+        pendingScrollToGalleryRef.current = true;
+        onViewModeChange("home");
+        window.requestAnimationFrame(() => {
+          if (scrollToGallery()) {
+            pendingScrollToGalleryRef.current = false;
+          }
+        });
+      } else if (action === "open-import") {
+        onViewModeChange("home");
+        setImportInitialTab(undefined);
+        setImportOpen(true);
+      }
+    },
+    [onSettingsSectionChange, onViewModeChange, scrollToGallery],
+  );
+
+  // Subscribe to desktop events and consume cold-start pending Studio action.
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -294,9 +469,6 @@ export function StudioDashboard({
     register<PillStateSnapshot>("kiln://pill-state", (payload) => {
       setPillState(payload);
     });
-    register<Settings>("kiln://settings-updated", (payload) => {
-      onSettingsChange(payload);
-    });
     register<{ action?: string }>("kiln://studio-action", (payload) => {
       applyStudioAction(payload?.action);
     });
@@ -307,52 +479,74 @@ export function StudioDashboard({
         unlisten();
       }
     };
-  }, [applyStudioAction, onSettingsChange]);
+  }, [applyStudioAction]);
 
-  // Poll daemon status & app list while any app is running or has an active onboarding job.
+  // Poll status, apps, icons, and pending approvals/jobs while activity is in flight.
+  const hasPendingAppState = useMemo(
+    () =>
+      apps.some(
+        (app) => app.state === "importing" || app.state === "uninstalling",
+      ),
+    [apps],
+  );
   const shouldPoll =
-    status.running_apps.length > 0 || Object.keys(activeJobsByApp).length > 0;
+    status.running_apps.length > 0 ||
+    hasPendingAppState ||
+    Object.keys(activeJobsByApp).length > 0 ||
+    pillPendingApprovals.length > 0;
 
   useEffect(() => {
     if (!shouldPoll) return;
     let active = true;
+
     const timer = window.setInterval(() => {
-      void getDaemonStatus()
-        .then((next) => {
-          if (active) onStatusChange(next);
-        })
-        .catch(() => {
-          // Ignore transient poll error; user can click Refresh.
-        });
-      void listApps()
-        .then((list) => {
-          if (!active) return;
-          setApps(list);
-          setActiveJobsByApp((prev) => {
-            const importingIds = new Set(
-              list.filter((app) => app.state === "importing").map((app) => app.id),
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      const summarySeq = ++summarySeqRef.current;
+
+      void Promise.allSettled([
+        getDaemonStatus(),
+        listApps(),
+        getPillSummary(),
+      ])
+        .then(([statusRes, appsRes, summaryRes]) => {
+          if (!active || !mountedRef.current) return;
+          if (statusRes.status === "fulfilled") {
+            onStatusChange(statusRes.value);
+          }
+
+          let importingIds: Set<string> | undefined;
+          if (appsRes.status === "fulfilled") {
+            const list = appsRes.value;
+            setApps(list);
+            importingIds = new Set(
+              list
+                .filter((app) => app.state === "importing")
+                .map((app) => app.id),
             );
-            let changed = false;
-            const next: Record<string, string> = {};
-            for (const [id, jid] of Object.entries(prev)) {
-              if (importingIds.has(id)) {
-                next[id] = jid;
-              } else {
-                changed = true;
-              }
-            }
-            return changed ? next : prev;
-          });
+          }
+
+          if (
+            summaryRes.status === "fulfilled" &&
+            summarySeqRef.current === summarySeq
+          ) {
+            applyPillSummary(summaryRes.value, importingIds);
+          } else if (importingIds) {
+            setActiveJobsByApp((prev) =>
+              mergeActiveJobs(prev, [], importingIds),
+            );
+          }
         })
-        .catch(() => {
-          // Ignore transient poll error.
+        .finally(() => {
+          pollInFlightRef.current = false;
         });
     }, 2000);
+
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [shouldPoll, onStatusChange]);
+  }, [shouldPoll, onStatusChange, applyPillSummary]);
 
   useEffect(() => {
     if (logsTarget && logLines.length > 0) {
@@ -365,62 +559,163 @@ export function StudioDashboard({
     setLogsError(null);
     try {
       const lines = await getAppLogs(appId, 250);
-      setLogLines(lines);
+      if (mountedRef.current) {
+        setLogLines(lines);
+      }
     } catch (err) {
-      setLogsError(extractErrorMessage(err));
+      if (mountedRef.current) {
+        setLogsError(extractErrorMessage(err));
+      }
     } finally {
-      setLogsLoading(false);
+      if (mountedRef.current) {
+        setLogsLoading(false);
+      }
     }
   }, []);
 
-  function handleOpenLogs(app: AppRecord) {
-    setLogLines([]);
-    setLogsError(null);
-    setLogsTarget(app);
-    void loadAppLogs(app.id);
-  }
+  const handleOpenLogs = useCallback(
+    (app: AppRecord) => {
+      setLogLines([]);
+      setLogsError(null);
+      setLogsTarget(app);
+      void loadAppLogs(app.id);
+    },
+    [loadAppLogs],
+  );
 
-  function handleRefreshAll() {
+  const handleRefreshAll = useCallback(() => {
     setActionError(null);
     onRefresh();
     void refreshApps();
+    void refreshSummary();
     void refreshStorage();
-  }
+    void refreshRecipes();
+  }, [onRefresh, refreshApps, refreshSummary, refreshStorage, refreshRecipes]);
 
-  function handleImported(jobId: string, appId: string) {
-    setActiveJobsByApp((prev) => ({ ...prev, [appId]: jobId }));
-    setLastJobsByApp((prev) => {
-      if (!(appId in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[appId];
-      return copy;
-    });
+  const handleOpenProgress = useCallback((jobId: string, appId: string) => {
     setDrawerJobId(jobId);
     setDrawerAppId(appId);
     setDrawerOpen(true);
-    void refreshApps();
-  }
+  }, []);
 
-  async function handleRetryOnboarding(appId: string) {
-    setActionError(null);
-    setBusyAppId(appId);
-    try {
-      const res = await retryOnboarding(appId);
-      handleImported(res.job_id, res.app_id);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setBusyAppId(null);
-    }
-  }
+  const handleImported = useCallback(
+    (jobId: string, appId: string) => {
+      setActiveJobsByApp((prev) => ({ ...prev, [appId]: jobId }));
+      setLastJobsByApp((prev) => {
+        if (!(appId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[appId];
+        return copy;
+      });
+      setDrawerJobId(jobId);
+      setDrawerAppId(appId);
+      setDrawerOpen(true);
+      void refreshApps();
+      void refreshSummary();
+    },
+    [refreshApps, refreshSummary],
+  );
+
+  const handleOmniQueryChange = useCallback((next: string) => {
+    setOmniQuery(next);
+    setOmniError(null);
+  }, []);
+
+  const handleOmniSubmitImport = useCallback(
+    async (
+      action: Extract<HomeOmniAction, { kind: "git" | "local_dir" | "zip" }>,
+    ) => {
+      if (omniSubmitting) return;
+      setOmniError(null);
+      setOmniSubmitting(true);
+      setOmniElapsedSec(0);
+      if (omniTimerRef.current !== null) {
+        window.clearInterval(omniTimerRef.current);
+      }
+      omniTimerRef.current = window.setInterval(() => {
+        if (mountedRef.current) {
+          setOmniElapsedSec((prev) => prev + 1);
+        }
+      }, 1000);
+
+      try {
+        const res = await importSource(
+          action.kind === "git"
+            ? { sourceType: "git", url: action.url }
+            : action.kind === "zip"
+              ? { sourceType: "zip", path: action.path }
+              : { sourceType: "local_dir", path: action.path },
+        );
+        if (!mountedRef.current) return;
+        setOmniQuery("");
+        handleImported(res.job_id, res.app_id);
+      } catch (err) {
+        if (mountedRef.current) {
+          setOmniError(extractErrorMessage(err));
+        }
+      } finally {
+        if (omniTimerRef.current !== null) {
+          window.clearInterval(omniTimerRef.current);
+          omniTimerRef.current = null;
+        }
+        if (mountedRef.current) {
+          setOmniSubmitting(false);
+          setOmniElapsedSec(0);
+        }
+      }
+    },
+    [omniSubmitting, handleImported],
+  );
+
+  const handleRetryOnboarding = useCallback(
+    async (appId: string) => {
+      setActionError(null);
+      setBusyAppId(appId);
+      try {
+        const res = await retryOnboarding(appId);
+        if (mountedRef.current) {
+          handleImported(res.job_id, res.app_id);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [handleImported],
+  );
+
+  const handleInstallRecipe = useCallback(
+    async (recipe: CuratedRecipeInfo) => {
+      if (installingRecipeId !== null) return;
+      setActionError(null);
+      setInstallingRecipeId(recipe.id);
+      try {
+        const res = await importSource({
+          sourceType: "recipe",
+          recipeId: recipe.id,
+        });
+        if (mountedRef.current) {
+          handleImported(res.job_id, res.app_id);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setInstallingRecipeId(null);
+        }
+      }
+    },
+    [installingRecipeId, handleImported],
+  );
 
   const handleOnboardingUpdated = useCallback((snapshot: OnboardingJobSnapshot) => {
-    if (snapshot.origin) {
-      const origin = snapshot.origin;
-      setAppOrigins((prev) =>
-        prev[snapshot.app_id] === origin ? prev : { ...prev, [snapshot.app_id]: origin },
-      );
-    }
     if (isTerminalOnboardingPhase(snapshot.phase.phase)) {
       setActiveJobsByApp((prev) => {
         if (!(snapshot.app_id in prev)) return prev;
@@ -432,79 +727,174 @@ export function StudioDashboard({
         ...prev,
         [snapshot.app_id]: { jobId: snapshot.job_id, phase: snapshot.phase.phase },
       }));
+      setPillActiveJobs((prev) =>
+        prev.filter((job) => job.job_id !== snapshot.job_id),
+      );
+      setPillPendingApprovals((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.source === "onboarding" &&
+              (item.job_id === snapshot.job_id ||
+                item.app_id === snapshot.app_id)
+            ),
+        ),
+      );
     }
   }, []);
 
   const handleOnboardingCompleted = useCallback(
     (snapshot: OnboardingJobSnapshot) => {
-      setActiveJobsByApp((prev) => {
-        if (!(snapshot.app_id in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[snapshot.app_id];
-        return copy;
-      });
-      setLastJobsByApp((prev) => ({
-        ...prev,
-        [snapshot.app_id]: { jobId: snapshot.job_id, phase: snapshot.phase.phase },
-      }));
-      if (snapshot.origin) {
-        const origin = snapshot.origin;
-        setAppOrigins((prev) => ({ ...prev, [snapshot.app_id]: origin }));
-      }
+      handleOnboardingUpdated(snapshot);
       void refreshApps();
+      void refreshSummary();
       void refreshStorage();
       void getDaemonStatus()
-        .then((next) => onStatusChange(next))
+        .then((next) => {
+          if (mountedRef.current) onStatusChange(next);
+        })
         .catch(() => {});
     },
-    [onStatusChange, refreshApps, refreshStorage],
+    [
+      handleOnboardingUpdated,
+      onStatusChange,
+      refreshApps,
+      refreshSummary,
+      refreshStorage,
+    ],
   );
 
-  async function handleLaunchApp(app: AppRecord) {
-    setActionError(null);
-    setBusyAppId(app.id);
-    try {
-      const res = await launchApp(app.id, true);
-      if (res.origin) {
-        const origin = res.origin;
-        setAppOrigins((prev) => ({ ...prev, [app.id]: origin }));
+  const handleLaunchApp = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        await launchApp(app.id, true);
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
       }
-      const nextStatus = await getDaemonStatus();
-      onStatusChange(nextStatus);
-      await refreshApps();
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setBusyAppId(null);
-    }
-  }
+    },
+    [onStatusChange, refreshApps, refreshSummary],
+  );
 
-  async function handleStopApp(app: AppRecord) {
-    setActionError(null);
-    setBusyAppId(app.id);
-    try {
-      await stopApp(app.id);
-      const nextStatus = await getDaemonStatus();
-      onStatusChange(nextStatus);
-      await refreshApps();
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setBusyAppId(null);
-    }
-  }
+  const handleStopApp = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        await stopApp(app.id);
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [onStatusChange, refreshApps, refreshSummary],
+  );
 
-  async function handleOpenCompanion(app: AppRecord) {
+  const handleOpenCompanionById = useCallback(async (appId: string) => {
     setActionError(null);
-    setBusyAppId(app.id);
+    setBusyAppId(appId);
     try {
-      await openCompanionWindow(app.id);
+      await openCompanionWindow(appId);
     } catch (err) {
-      setActionError(extractErrorMessage(err));
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
     } finally {
-      setBusyAppId(null);
+      if (mountedRef.current) {
+        setBusyAppId(null);
+      }
     }
-  }
+  }, []);
+
+  const handleLaunchAndCustomize = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        await launchApp(app.id, true);
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await openCompanionWindow(app.id);
+        await Promise.all([refreshApps(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [onStatusChange, refreshApps, refreshSummary],
+  );
+
+  const handleFocusLibraryApp = useCallback(
+    (app: AppRecord) => {
+      setAppFilter("all");
+      const needle = searchQuery.trim().toLowerCase();
+      if (
+        needle &&
+        !app.name.toLowerCase().includes(needle) &&
+        !app.id.toLowerCase().includes(needle)
+      ) {
+        setOmniQuery("");
+      }
+
+      setHighlightedAppId(app.id);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setHighlightedAppId((current) => (current === app.id ? null : current));
+        }
+        highlightTimerRef.current = null;
+      }, 1600);
+
+      window.requestAnimationFrame(() => {
+        const card = document.querySelector<HTMLElement>(
+          `[data-app-card-id="${escapeAttrValue(app.id)}"]`,
+        );
+        card?.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
+      });
+    },
+    [searchQuery],
+  );
+
+  const handleClearFilters = useCallback(() => {
+    setAppFilter("all");
+    if (omniAction.kind === "search") {
+      setOmniQuery("");
+    }
+  }, [omniAction.kind]);
 
   const handleInstalled = useCallback(
     (result: InstallAppResult) => {
@@ -512,9 +902,10 @@ export function StudioDashboard({
         prev.map((item) => (item.id === result.app.id ? result.app : item)),
       );
       void refreshApps();
+      void refreshSummary();
       void refreshStorage();
     },
-    [refreshApps, refreshStorage],
+    [refreshApps, refreshSummary, refreshStorage],
   );
 
   const handleShortcutsUpdated = useCallback(
@@ -531,6 +922,12 @@ export function StudioDashboard({
     (result: UninstallAppResult) => {
       const removedId = result.app_id;
       setApps((prev) => prev.filter((item) => item.id !== removedId));
+      setIconsByApp((prev) => {
+        if (!(removedId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
       setActiveJobsByApp((prev) => {
         if (!(removedId in prev)) return prev;
         const copy = { ...prev };
@@ -543,1625 +940,437 @@ export function StudioDashboard({
         delete copy[removedId];
         return copy;
       });
-      setAppOrigins((prev) => {
-        if (!(removedId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[removedId];
-        return copy;
-      });
+      setPillActiveJobs((prev) =>
+        prev.filter((job) => job.app_id !== removedId),
+      );
+      setPillPendingApprovals((prev) =>
+        prev.filter((item) => item.app_id !== removedId),
+      );
       void getDaemonStatus()
         .then((next) => {
           if (mountedRef.current) onStatusChange(next);
         })
         .catch(() => {});
       void refreshApps();
+      void refreshSummary();
       void refreshStorage();
     },
-    [onStatusChange, refreshApps, refreshStorage],
+    [onStatusChange, refreshApps, refreshSummary, refreshStorage],
   );
 
-  async function handleInstallRuntime(kind: RuntimeKind) {
-    setActionError(null);
-    setInstallingRuntime(kind);
-    try {
-      await ensureRuntime(kind);
-      onRefresh();
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setInstallingRuntime(null);
-    }
-  }
-
-  async function handleLaunchDemo() {
-    setActionError(null);
-    setLaunchingDemo(true);
-    try {
-      const result = await launchM0DemoWindow();
-      setLaunchDemoResult(result);
-      onRefresh();
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setLaunchingDemo(false);
-    }
-  }
-
-  async function handleMirrorChange(preset: MirrorPreset) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ mirrorPreset: preset });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleProxyToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ inheritSystemProxy: checked });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleBorderVisibleToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ borderVisible: checked });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleBorderWidthChange(widthPx: 1 | 2) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ borderWidthPx: widthPx });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleSaveDownloadDir(rawDir: string | null) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const trimmed = rawDir?.trim() ?? "";
-      const next = await saveSettings({ downloadDir: trimmed ? trimmed : null });
-      onSettingsChange(next);
-      setDownloadDirDraft(next.downloadDir ?? "");
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handlePickDownloadDir() {
-    setActionError(null);
-    try {
-      const picked = await pickFolder(downloadDirDraft.trim() || settings.downloadDir);
-      if (picked) {
-        setDownloadDirDraft(picked);
-        await handleSaveDownloadDir(picked);
-      }
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    }
-  }
-
-  async function handleThemeModeChange(mode: ThemeMode) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ themeMode: mode });
-      onSettingsChange(next);
-      const latestTokens = await getThemeTokens().catch(() => null);
-      if (latestTokens && mountedRef.current) {
-        setThemePreview(latestTokens);
-      }
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleRefreshWallpaperTheme() {
-    setActionError(null);
-    setRefreshingWallpaper(true);
-    try {
-      const res = await refreshWallpaperTheme();
-      if (mountedRef.current) {
-        setThemePreview(res);
-      }
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      if (mountedRef.current) {
-        setRefreshingWallpaper(false);
-      }
-    }
-  }
-
-  async function handlePillEnabledToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ pillEnabled: checked });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handlePillAutoHideToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ pillAutoHide: checked });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleAutostartToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await setAutostart(checked);
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleAutoTileToggle(checked: boolean) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ autoTileCompanion: checked });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handlePillHotkeyPreset(preset: string) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ pillHotkey: preset });
-      onSettingsChange(next);
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setSavingPrefs(false);
-    }
-  }
-
-  async function handleCopy(value: string, field: "root" | "pac") {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      window.setTimeout(() => {
-        setCopiedField((cur) => (cur === field ? null : cur));
-      }, 1600);
-    } catch {
-      // Clipboard may be unavailable outside secure contexts.
-    }
-  }
-
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-5 py-7 sm:py-9">
-      {/* Studio Workspace Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
-            style={{
-              backgroundColor: "var(--kiln-sage-soft)",
-              color: "var(--kiln-sage)",
-            }}
-          >
-            <CheckIcon className="h-3.5 w-3.5" />
-            <span>{t("dashboard.eyebrow")}</span>
-          </span>
-          <h1 className="mt-2.5 text-2xl font-bold tracking-tight sm:text-3xl">
-            {t("dashboard.title")}
-          </h1>
-          <p className="mt-1 max-w-xl text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
-            {t("dashboard.subtitle")}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setAiSettingsOpen(true)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition"
-            style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
-            }}
-          >
-            <SettingsIcon className="h-4 w-4" />
-            <span>{t("dashboard.aiSettingsCta")}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleRefreshAll}
-            disabled={refreshing}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition disabled:opacity-60"
-            style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
-            }}
-          >
-            <RefreshIcon className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            <span>{refreshing ? t("common.refreshing") : t("common.refresh")}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
-            style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
-            }}
-          >
-            <PlusIcon className="h-4 w-4" />
-            <span>{t("dashboard.importCta")}</span>
-          </button>
-        </div>
-      </div>
-
-      {actionError && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm"
-          style={{
-            backgroundColor: "var(--kiln-danger-soft)",
-            borderColor: "var(--kiln-danger)",
-            color: "var(--kiln-danger)",
-          }}
-        >
-          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="min-w-0 flex-1 break-words">
-            {t("common.errorPrefix")}: {actionError}
-          </span>
-          <button
-            type="button"
-            aria-label={t("common.close")}
-            onClick={() => setActionError(null)}
-            className="shrink-0 rounded-lg p-0.5"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Primary Section: App Library */}
-      <section className="space-y-4" aria-labelledby="app-library-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="app-library-heading" className="text-lg font-semibold">
-            {t("apps.sectionTitle")}
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            {storageUsage && (
-              <span
-                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
-                }}
-              >
-                <HardDriveIcon className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {t("diskSaver.totalBadge", {
-                    size: formatBytes(storageUsage.total_bytes),
-                  })}
-                </span>
-              </span>
-            )}
-            <span
-              className="rounded-full px-2.5 py-0.5 text-xs font-medium"
-              style={{
-                backgroundColor: "var(--kiln-surface-muted)",
-                color: "var(--kiln-ink-muted)",
-              }}
-            >
-              {t("apps.countLabel", { count: apps.length })}
-            </span>
-          </div>
-        </div>
-
-        {appsLoading ? (
-          <div className="kiln-card flex items-center justify-center gap-2.5 rounded-2xl p-10 text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
-            <RefreshIcon className="h-4 w-4 animate-spin" style={{ color: "var(--kiln-accent)" }} />
-            <span>{t("common.loading")}</span>
-          </div>
-        ) : apps.length === 0 ? (
-          <div className="kiln-card flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center">
+    <>
+      {viewMode === "settings" ? (
+        <SettingsView
+          activeSection={settingsSection}
+          onSelectSection={onSettingsSectionChange}
+          status={status}
+          settings={settings}
+          runtimes={runtimes}
+          storageUsage={storageUsage}
+          storageLoading={storageLoading}
+          storageError={storageError}
+          themePreview={themePreview}
+          pillState={pillState}
+          configuredSecretKeys={configuredSecretKeys}
+          currentLocale={currentLocale}
+          onLanguageSwitch={onLanguageSwitch}
+          onSettingsChange={onSettingsChange}
+          onSecretKeysChange={onSecretKeysChange}
+          onThemePreviewChange={setThemePreview}
+          onRefreshAll={handleRefreshAll}
+          onRefreshStorage={() => void refreshStorage()}
+        />
+      ) : (
+        <div className="mx-auto max-w-6xl space-y-7 px-5 py-6 sm:px-8 sm:py-7">
+          {actionError && (
             <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl"
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm"
               style={{
-                backgroundColor: "var(--kiln-accent-soft)",
-                color: "var(--kiln-accent)",
+                backgroundColor: "var(--kiln-danger-soft)",
+                borderColor: "var(--kiln-danger)",
+                color: "var(--kiln-danger)",
               }}
             >
-              <PlusIcon className="h-6 w-6" />
-            </div>
-            <h3 className="mt-4 text-base font-semibold">{t("apps.emptyTitle")}</h3>
-            <p className="mt-1.5 max-w-md text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
-              {t("apps.emptyBody")}
-            </p>
-            <button
-              type="button"
-              onClick={() => setImportOpen(true)}
-              className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition"
-              style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
-              }}
-            >
-              <PlusIcon className="h-4 w-4" />
-              <span>{t("apps.emptyCta")}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {apps.map((app) => {
-              const isRunning = runningAppSet.has(app.id);
-              const isBusy = busyAppId === app.id;
-              const isUninstalling = app.state === "uninstalling";
-              const activeJobId = activeJobsByApp[app.id];
-              const lastJob = lastJobsByApp[app.id];
-              const viewJobId = activeJobId ?? lastJob?.jobId;
-              const origin = appOrigins[app.id];
-              const appStorage = storageByApp.get(app.id);
-              const importingBadgeKey =
-                app.state === "importing"
-                  ? activeJobId
-                    ? "importing"
-                    : lastJob &&
-                        (lastJob.phase === "unsupported" ||
-                          lastJob.phase === "failed" ||
-                          lastJob.phase === "cancelled")
-                      ? lastJob.phase
-                      : "incomplete"
-                  : app.state;
-              const stateBadgeLabel =
-                app.state === "installed" && app.installedTag
-                  ? `${t("apps.state.installed")} · ${app.installedTag}`
-                  : app.state === "importing"
-                    ? importingBadgeKey === "importing"
-                      ? t("apps.state.importing")
-                      : t(`apps.status.${importingBadgeKey}`)
-                    : t(`apps.state.${app.state}`);
-              const importingBadgeStyle =
-                app.state === "installed"
-                  ? {
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
-                    }
-                  : importingBadgeKey === "importing" || app.state === "uninstalling"
-                    ? {
-                        backgroundColor: "var(--kiln-amber-soft)",
-                        color: "var(--kiln-amber)",
-                      }
-                    : importingBadgeKey === "unsupported" || importingBadgeKey === "failed"
-                      ? {
-                          backgroundColor: "var(--kiln-danger-soft)",
-                          color: "var(--kiln-danger)",
-                        }
-                      : importingBadgeKey === "cancelled" || importingBadgeKey === "incomplete"
-                        ? {
-                            backgroundColor: "var(--kiln-surface-muted)",
-                            color: "var(--kiln-ink-muted)",
-                          }
-                        : {
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            color: "var(--kiln-accent)",
-                          };
-
-              return (
-                <article
-                  key={app.id}
-                  className="kiln-card flex flex-col justify-between gap-4 rounded-2xl p-5"
-                >
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="truncate text-base font-bold tracking-tight">
-                          {app.name}
-                        </h3>
-                        <p
-                          className="font-mono-tech mt-0.5 text-[11px]"
-                          style={{ color: "var(--kiln-ink-muted)" }}
-                        >
-                          {t("apps.appIdLabel")}: {app.id}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {app.state !== "importing" && (
-                          <span
-                            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                            style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
-                            }}
-                          >
-                            {t(`apps.kind.${app.kind}`)}
-                          </span>
-                        )}
-
-                        <span
-                          className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          style={importingBadgeStyle}
-                        >
-                          {stateBadgeLabel}
-                        </span>
-
-                        {app.shortcutPaths.length > 0 && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                            style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
-                            }}
-                          >
-                            <ShortcutIcon className="h-3 w-3 shrink-0" />
-                            <span>
-                              {t("apps.shortcutCount", {
-                                count: app.shortcutPaths.length,
-                              })}
-                            </span>
-                          </span>
-                        )}
-
-                        {appStorage && (
-                          <span
-                            className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                            style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
-                            }}
-                          >
-                            <span>
-                              {t("apps.storageLabel", {
-                                size: formatBytes(appStorage.total_bytes),
-                              })}
-                            </span>
-                          </span>
-                        )}
-
-                        {isRunning && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                            style={{
-                              backgroundColor: "var(--kiln-sage-soft)",
-                              color: "var(--kiln-sage)",
-                            }}
-                          >
-                            <CheckIcon className="h-3 w-3" />
-                            <span>{t("apps.status.running")}</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {origin && (
-                      <p
-                        className="font-mono-tech truncate rounded-lg px-2.5 py-1.5 text-[11px]"
-                        style={{
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
-                        }}
-                        title={origin}
-                      >
-                        {t("apps.originLabel")}: {origin}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Card Actions */}
-                  <div className="border-t pt-3.5" style={{ borderColor: "var(--kiln-border)" }}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {app.state === "importing" && !activeJobId && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleRetryOnboarding(app.id)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            backgroundColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent-ink)",
-                          }}
-                        >
-                          <RefreshIcon className={`h-3.5 w-3.5 ${isBusy ? "motion-safe:animate-spin" : ""}`} />
-                          <span>
-                            {isBusy
-                              ? t("apps.actions.retryingOnboarding")
-                              : t("apps.actions.retryOnboarding")}
-                          </span>
-                        </button>
-                      )}
-
-                      {viewJobId && app.state === "importing" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDrawerJobId(viewJobId);
-                            setDrawerAppId(app.id);
-                            setDrawerOpen(true);
-                          }}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
-                          style={
-                            activeJobId
-                              ? {
-                                  backgroundColor: "var(--kiln-accent)",
-                                  borderColor: "var(--kiln-accent)",
-                                  color: "var(--kiln-accent-ink)",
-                                }
-                              : {
-                                  backgroundColor: "var(--kiln-surface-muted)",
-                                  borderColor: "var(--kiln-border)",
-                                  color: "var(--kiln-ink)",
-                                }
-                          }
-                        >
-                          <RefreshIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.progress")}</span>
-                        </button>
-                      )}
-
-                      {app.state !== "importing" && !isUninstalling && !isRunning && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleLaunchApp(app)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            backgroundColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent-ink)",
-                          }}
-                        >
-                          <PlayIcon className="h-3.5 w-3.5" />
-                          <span>
-                            {isBusy ? t("apps.actions.launching") : t("apps.actions.launch")}
-                          </span>
-                        </button>
-                      )}
-
-                      {app.state === "draft" && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setInstallTarget({ app, mode: "install" })}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            borderColor: "var(--kiln-accent)",
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            color: "var(--kiln-accent)",
-                          }}
-                        >
-                          <PackageIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.install")}</span>
-                        </button>
-                      )}
-
-                      {app.state === "installed" && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setInstallTarget({ app, mode: "shortcuts" })}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
-                          style={{
-                            borderColor: "var(--kiln-border-strong)",
-                            backgroundColor: "var(--kiln-surface)",
-                          }}
-                        >
-                          <ShortcutIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.shortcuts")}</span>
-                        </button>
-                      )}
-
-                      {isRunning && !isUninstalling && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleLaunchApp(app)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            backgroundColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent-ink)",
-                          }}
-                        >
-                          <LaunchIcon className="h-3.5 w-3.5" />
-                          <span>
-                            {app.kind === "web"
-                              ? t("apps.actions.openWindow")
-                              : t("apps.actions.focusWindow")}
-                          </span>
-                        </button>
-                      )}
-
-                      {isRunning && !isUninstalling && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleOpenCompanion(app)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            borderColor: "var(--kiln-accent)",
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            color: "var(--kiln-accent)",
-                          }}
-                        >
-                          <SparkIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.customize")}</span>
-                        </button>
-                      )}
-
-                      {isRunning && !isUninstalling && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleStopApp(app)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            borderColor: "var(--kiln-danger)",
-                            backgroundColor: "var(--kiln-surface)",
-                            color: "var(--kiln-danger)",
-                          }}
-                        >
-                          <StopIcon className="h-3.5 w-3.5" />
-                          <span>
-                            {isBusy ? t("apps.actions.stopping") : t("apps.actions.stop")}
-                          </span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={isUninstalling}
-                        onClick={() => handleOpenLogs(app)}
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
-                        style={{
-                          borderColor: "var(--kiln-border)",
-                          backgroundColor: "var(--kiln-surface-muted)",
-                        }}
-                      >
-                        <TerminalIcon className="h-3.5 w-3.5" />
-                        <span>{t("apps.actions.logs")}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isUninstalling}
-                        onClick={() =>
-                          setSecretsTarget({
-                            appId: app.id,
-                            appName: app.name,
-                          })
-                        }
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
-                        style={{
-                          borderColor: "var(--kiln-border)",
-                          backgroundColor: "var(--kiln-surface-muted)",
-                        }}
-                      >
-                        <ShieldKeyIcon className="h-3.5 w-3.5" />
-                        <span>{t("apps.actions.secrets")}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setUninstallTarget(app)}
-                        className="ms-auto inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
-                        style={{
-                          borderColor: "var(--kiln-border)",
-                          color: "var(--kiln-danger)",
-                        }}
-                      >
-                        <TrashIcon className="h-3.5 w-3.5" />
-                        <span>
-                          {isUninstalling
-                            ? t("apps.actions.retryUninstall")
-                            : t("apps.actions.uninstall")}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Secondary Collapsible Section: M0 Diagnostics, Runtimes & Preferences */}
-      <details ref={diagnosticsDetailsRef} className="kiln-card rounded-2xl">
-        <summary className="kiln-summary flex items-center justify-between gap-4 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <ChevronDownIcon className="kiln-chevron h-4 w-4 shrink-0" />
-            <div>
-              <span className="block text-sm font-semibold">
-                {t("dashboard.diagnosticsToggle")}
+              <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">
+                {t("common.errorPrefix")}: {actionError}
               </span>
-              <span className="block text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("dashboard.diagnosticsSubtitle")}
-              </span>
-            </div>
-          </div>
-          <div className="hidden items-center gap-2 sm:flex">
-            {storageUsage && (
-              <span
-                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink)",
-                }}
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={() => setActionError(null)}
+                className="shrink-0 rounded-lg p-0.5"
               >
-                <HardDriveIcon className="h-3 w-3 shrink-0" />
-                <span>{formatBytes(storageUsage.total_bytes)}</span>
-              </span>
-            )}
-            <span
-              className="font-mono-tech rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-              style={{
-                backgroundColor: "var(--kiln-sage-soft)",
-                color: "var(--kiln-sage)",
-              }}
-            >
-              PID {status.pid} · :{status.gateway_port}
-            </span>
-          </div>
-        </summary>
-
-        <div className="space-y-6 border-t px-5 py-5" style={{ borderColor: "var(--kiln-border)" }}>
-          {/* Infrastructure KPI Grid */}
-          <div className="grid gap-4 md:grid-cols-3">
-            <section className="rounded-2xl border p-4" style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}>
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">{t("dashboard.daemonCardTitle")}</h3>
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                  style={{
-                    backgroundColor: "var(--kiln-sage-soft)",
-                    color: "var(--kiln-sage)",
-                  }}
-                >
-                  <CheckIcon className="h-3 w-3" />
-                  {t("dashboard.statusRunning")}
-                </span>
-              </div>
-              <dl className="mt-3 grid grid-cols-3 gap-3 text-xs">
-                <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.pidLabel")}</dt>
-                  <dd className="font-mono-tech mt-1 text-base font-semibold">{status.pid}</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.clientsLabel")}</dt>
-                  <dd className="font-mono-tech mt-1 text-base font-semibold">
-                    {status.active_clients}
-                  </dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.runningAppsLabel")}
-                  </dt>
-                  <dd className="font-mono-tech mt-1 text-base font-semibold">
-                    {status.running_apps.length}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section className="rounded-2xl border p-4" style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}>
-              <div className="flex items-center gap-2">
-                <GlobeIcon className="h-4 w-4" style={{ color: "var(--kiln-accent)" }} />
-                <h3 className="text-sm font-semibold">{t("dashboard.gatewayCardTitle")}</h3>
-              </div>
-              <dl className="mt-3 space-y-2 text-xs">
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.portLabel")}</dt>
-                  <dd className="font-mono-tech text-sm font-semibold">
-                    127.0.0.1:{status.gateway_port}
-                  </dd>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.pacLabel")}</dt>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy(status.pac_url, "pac")}
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                      style={{ color: "var(--kiln-accent)" }}
-                    >
-                      <CopyIcon />
-                      {copiedField === "pac" ? t("common.copied") : t("common.copy")}
-                    </button>
-                  </div>
-                  <dd
-                    className="font-mono-tech mt-1 truncate rounded-lg px-2.5 py-1.5 text-[11px]"
-                    style={{ backgroundColor: "var(--kiln-surface-muted)" }}
-                    title={status.pac_url}
-                  >
-                    {status.pac_url}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section className="rounded-2xl border p-4" style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <FolderIcon className="h-4 w-4" style={{ color: "var(--kiln-accent)" }} />
-                  <h3 className="text-sm font-semibold">{t("dashboard.rootCardTitle")}</h3>
-                </div>
-                {status.kiln_root && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(status.kiln_root ?? "", "root")}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                    style={{ color: "var(--kiln-accent)" }}
-                  >
-                    <CopyIcon />
-                    {copiedField === "root" ? t("common.copied") : t("common.copy")}
-                  </button>
-                )}
-              </div>
-              <p
-                className="font-mono-tech mt-3 break-all rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                style={{ backgroundColor: "var(--kiln-surface-muted)" }}
-              >
-                {status.kiln_root ?? "—"}
-              </p>
-              <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("dashboard.rootHint")}
-              </p>
-            </section>
-          </div>
-
-          {/* Portable Runtimes with One-Click Install */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-sm font-semibold">{t("dashboard.runtimes.title")}</h3>
-              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("dashboard.runtimes.subtitle")}
-              </p>
+                <CloseIcon className="h-4 w-4" />
+              </button>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {runtimes.map((rt) => {
-                const isInstalling = installingRuntime === rt.kind;
-                return (
-                  <article
-                    key={rt.kind}
-                    className="flex flex-col justify-between gap-3 rounded-2xl border p-4"
-                    style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="text-sm font-semibold">
-                          {t(`dashboard.runtimes.labels.${rt.kind}`)}
-                        </h4>
-                        <span
-                          className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                          style={
-                            rt.installed
-                              ? {
-                                  backgroundColor: "var(--kiln-sage-soft)",
-                                  color: "var(--kiln-sage)",
-                                }
-                              : {
-                                  backgroundColor: "var(--kiln-amber-soft)",
-                                  color: "var(--kiln-amber)",
-                                }
-                          }
-                        >
-                          {rt.installed ? (
-                            <CheckIcon className="h-3 w-3" />
-                          ) : (
-                            <ClockIcon className="h-3 w-3" />
-                          )}
-                          {rt.installed
-                            ? t("dashboard.runtimes.installed")
-                            : t("dashboard.runtimes.notInstalled")}
-                        </span>
-                      </div>
-                      <dl className="mt-2.5 space-y-1 text-xs">
-                        <div className="flex justify-between gap-2">
-                          <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                            {t("dashboard.runtimes.targetVersion")}
-                          </dt>
-                          <dd className="font-mono-tech font-medium">{rt.version}</dd>
-                        </div>
-                        {rt.installed_version && (
-                          <div className="flex justify-between gap-2">
-                            <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                              {t("dashboard.runtimes.installedVersion")}
-                            </dt>
-                            <dd className="font-mono-tech font-medium">{rt.installed_version}</dd>
-                          </div>
-                        )}
-                      </dl>
-                    </div>
+          )}
 
-                    <div className="space-y-2">
-                      <p
-                        className="font-mono-tech truncate rounded-lg px-2 py-1 text-[10px]"
-                        style={{
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
-                        }}
-                        title={rt.binary_path}
-                      >
-                        {rt.binary_path}
-                      </p>
-                      {!rt.installed && (
-                        <button
-                          type="button"
-                          disabled={installingRuntime !== null}
-                          onClick={() => void handleInstallRuntime(rt.kind)}
-                          className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                          style={{
-                            backgroundColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent-ink)",
-                          }}
-                        >
-                          {isInstalling ? (
-                            <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <DownloadIcon className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {isInstalling
-                              ? t("dashboard.runtimes.installing")
-                              : t("dashboard.runtimes.install")}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Disk Saver Storage Breakdown & Cleanup */}
-          <DiskSaverPanel
-            usage={storageUsage}
-            loading={storageLoading}
-            error={storageError}
-            onRefresh={() => void refreshStorage()}
-            onCleaned={() => {
-              void refreshStorage();
+          {/* 1. Omni Command Bar */}
+          <OmniCommandBar
+            value={omniQuery}
+            onChange={handleOmniQueryChange}
+            submitting={omniSubmitting}
+            elapsedSec={omniElapsedSec}
+            error={omniError}
+            onSubmitImport={(action) => void handleOmniSubmitImport(action)}
+            onOpenImportModal={() => {
+              setImportInitialTab(undefined);
+              setImportOpen(true);
             }}
           />
 
-          {/* M0 Verification Window */}
-          <section
-            className="rounded-2xl border border-l-4 p-4 sm:p-5"
-            style={{
-              borderColor: "var(--kiln-border)",
-              borderLeftColor: "var(--kiln-accent)",
-              backgroundColor: "var(--kiln-bg)",
-            }}
-          >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="max-w-2xl">
+          {/* 2. Conditional Pending Attention Strip */}
+          {pendingItems.length > 0 && (
+            <section
+              aria-label={t("home.pendingBanner.title")}
+              className="kiln-surface-elevated space-y-2.5 rounded-2xl px-4 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <SparkIcon
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--kiln-amber)" }}
+                  />
+                  <span>{t("home.pendingBanner.title")}</span>
+                </div>
+                {pendingItems.length > 3 && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-surface-muted)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {t("home.pendingBanner.moreCount", {
+                      count: pendingItems.length - 3,
+                    })}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingItems.slice(0, 3).map((item) => {
+                  const isApproval =
+                    item.kind === "onboarding_approval" ||
+                    item.kind === "companion_approval";
+                  const badgeText =
+                    item.kind === "companion_approval"
+                      ? t("home.pendingBanner.companionApprovalBadge")
+                      : item.kind === "onboarding_approval"
+                        ? t("home.pendingBanner.approvalBadge")
+                        : t("home.pendingBanner.assemblingBadge");
+                  const activeJob =
+                    item.kind === "onboarding_job" && item.jobId
+                      ? pillActiveJobs.find((job) => job.job_id === item.jobId)
+                      : undefined;
+                  const detailText =
+                    item.kind === "onboarding_job"
+                      ? activeJob?.phase.phase === "self_healing"
+                        ? t("onboarding.phases.self_healing", {
+                            round: activeJob.phase.round,
+                            maxRounds: activeJob.phase.max_rounds,
+                          })
+                        : t(`onboarding.phases.${item.label}`, {
+                            defaultValue: item.label,
+                          })
+                      : item.label;
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={
+                        item.kind === "companion_approval"
+                          ? busyAppId === item.appId
+                          : !item.jobId
+                      }
+                      onClick={() => {
+                        if (item.kind === "companion_approval") {
+                          void handleOpenCompanionById(item.appId);
+                        } else if (item.jobId) {
+                          handleOpenProgress(item.jobId, item.appId);
+                        }
+                      }}
+                      className="kiln-glass-btn inline-flex min-h-9 max-w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-xs disabled:opacity-60"
+                    >
+                      <span
+                        className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                        style={
+                          isApproval
+                            ? {
+                                backgroundColor: "var(--kiln-amber-soft)",
+                                color: "var(--kiln-amber)",
+                              }
+                            : {
+                                backgroundColor: "var(--kiln-accent-soft)",
+                                color: "var(--kiln-accent)",
+                              }
+                        }
+                      >
+                        {badgeText}
+                      </span>
+                      <span className="shrink-0 font-semibold">{item.appName}</span>
+                      <span
+                        className="min-w-0 max-w-[200px] truncate"
+                        style={{ color: "var(--kiln-ink-muted)" }}
+                      >
+                        {detailText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 3. My Apps Section */}
+          <section className="space-y-4" aria-labelledby="app-library-heading">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1
+                  id="app-library-heading"
+                  className="text-xl font-bold tracking-tight"
+                >
+                  {t("home.library.title")}
+                </h1>
                 <span
-                  className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  className="font-mono-tech rounded-full px-2 py-0.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--kiln-surface-muted)",
+                    color: "var(--kiln-ink-muted)",
+                  }}
+                >
+                  {apps.length}
+                </span>
+
+                <div
+                  role="group"
+                  aria-label={t("home.filters.label")}
+                  className="flex flex-wrap items-center gap-1.5 sm:ms-1"
+                >
+                  {APP_FILTER_ORDER.map((tab) => {
+                    const active = appFilter === tab;
+                    const count = filterCounts[tab];
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setAppFilter(tab)}
+                        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: "var(--kiln-accent)",
+                                color: "var(--kiln-accent-ink)",
+                              }
+                            : {
+                                backgroundColor: "var(--kiln-surface-muted)",
+                                color: "var(--kiln-ink-muted)",
+                              }
+                        }
+                      >
+                        {tab === "running" && count > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: active
+                                ? "var(--kiln-accent-ink)"
+                                : "var(--kiln-sage)",
+                            }}
+                          />
+                        )}
+                        <span>{t(`home.filters.${tab}`)}</span>
+                        <span className="font-mono-tech opacity-80">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {storageUsage && (
+                  <button
+                    type="button"
+                    aria-label={t("home.library.storageCtaAria", {
+                      size: formatBytes(storageUsage.total_bytes),
+                    })}
+                    onClick={() => {
+                      onSettingsSectionChange("runtimes");
+                      onViewModeChange("settings");
+                    }}
+                    className="kiln-glass-btn font-mono-tech inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium"
+                  >
+                    <HardDriveIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{formatBytes(storageUsage.total_bytes)}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  aria-label={t("common.refresh")}
+                  title={t("common.refresh")}
+                  onClick={handleRefreshAll}
+                  className="kiln-win-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl disabled:opacity-60"
+                >
+                  <RefreshIcon
+                    className={`h-4 w-4 ${refreshing ? "motion-safe:animate-spin" : ""}`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {appsLoading ? (
+              <div
+                className="kiln-surface-elevated flex items-center justify-center gap-2.5 rounded-2xl p-10 text-sm"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                <RefreshIcon
+                  className="h-4 w-4 motion-safe:animate-spin"
+                  style={{ color: "var(--kiln-accent)" }}
+                />
+                <span>{t("common.loading")}</span>
+              </div>
+            ) : apps.length === 0 ? (
+              <div className="kiln-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center">
+                <div
+                  className="flex h-12 w-12 items-center justify-center rounded-2xl"
                   style={{
                     backgroundColor: "var(--kiln-accent-soft)",
                     color: "var(--kiln-accent)",
                   }}
                 >
-                  {t("dashboard.verifyCard.badge")}
-                </span>
-                <h3 className="mt-1.5 text-sm font-semibold">
-                  {t("dashboard.verifyCard.title")}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
-                  {t("dashboard.verifyCard.description")}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleLaunchDemo()}
-                disabled={launchingDemo}
-                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
-                style={{
-                  borderColor: "var(--kiln-accent)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-accent)",
-                }}
-              >
-                <LaunchIcon className="h-4 w-4" />
-                <span>
-                  {launchingDemo
-                    ? t("dashboard.verifyCard.launching")
-                    : t("dashboard.verifyCard.action")}
-                </span>
-              </button>
-            </div>
-
-            {launchDemoResult && (
-              <div
-                role="status"
-                className="mt-4 rounded-xl border p-3.5 text-xs"
-                style={{
-                  backgroundColor: "var(--kiln-sage-soft)",
-                  borderColor: "var(--kiln-sage)",
-                }}
-              >
-                <div
-                  className="flex items-center gap-1.5 font-semibold"
-                  style={{ color: "var(--kiln-sage)" }}
-                >
-                  <CheckIcon className="h-4 w-4" />
-                  <span>{t("dashboard.verifyCard.launchedTitle")}</span>
+                  <SparkIcon className="h-6 w-6" />
                 </div>
-                <dl className="mt-2 grid gap-2 sm:grid-cols-3">
-                  <div>
-                    <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                      {t("dashboard.verifyCard.originLabel")}
-                    </dt>
-                    <dd className="font-mono-tech mt-0.5 font-semibold">
-                      {launchDemoResult.origin}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                      {t("dashboard.verifyCard.runnerPidLabel")}
-                    </dt>
-                    <dd className="font-mono-tech mt-0.5 font-semibold">
-                      {launchDemoResult.runner_pid}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt style={{ color: "var(--kiln-ink-muted)" }}>
-                      {t("dashboard.verifyCard.indexLabel")}
-                    </dt>
-                    <dd className="font-mono-tech mt-0.5 truncate" title={launchDemoResult.index_path}>
-                      {launchDemoResult.index_path}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-          </section>
-
-          {/* Preferences Strip */}
-          <section className="flex flex-wrap items-center justify-between gap-4 border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
-            <div>
-              <h3 className="text-sm font-semibold">{t("dashboard.prefs.title")}</h3>
-              <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("dashboard.prefs.idlePolicy")}:{" "}
-                <span className="font-mono-tech font-medium">
-                  {settings.idleExitSecs}
-                  {t("dashboard.secondsUnit")}
-                </span>
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4">
-              <fieldset className="flex items-center gap-1.5 border-0 p-0">
-                <legend className="visually-hidden">{t("dashboard.prefs.mirrorLabel")}</legend>
-                {(["global", "china"] as const).map((preset) => {
-                  const active = settings.mirrorPreset === preset;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={savingPrefs}
-                      aria-pressed={active}
-                      onClick={() => void handleMirrorChange(preset)}
-                      className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: "var(--kiln-accent)",
-                              borderColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
-                            }
-                          : {
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              borderColor: "var(--kiln-border)",
-                              color: "var(--kiln-ink)",
-                            }
-                      }
-                    >
-                      {t(`dashboard.prefs.${preset}`)}
-                    </button>
-                  );
-                })}
-                {settings.mirrorPreset === "custom" && (
-                  <span
-                    className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
-                    style={{
-                      backgroundColor: "var(--kiln-accent-soft)",
-                      borderColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent)",
-                    }}
-                  >
-                    {t("dashboard.prefs.custom")}
-                  </span>
-                )}
-              </fieldset>
-
-              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
-                <input
-                  type="checkbox"
-                  checked={settings.inheritSystemProxy}
-                  disabled={savingPrefs}
-                  onChange={(e) => void handleProxyToggle(e.target.checked)}
-                  className="kiln-accent-check h-4 w-4"
-                />
-                <span>{t("dashboard.prefs.proxyToggle")}</span>
-              </label>
-            </div>
-          </section>
-
-          {/* Live Sandbox Micro-Border Settings */}
-          <section
-            className="flex flex-wrap items-center justify-between gap-4 border-t pt-4"
-            style={{ borderColor: "var(--kiln-border)" }}
-          >
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold">{t("dashboard.border.title")}</h3>
-              <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                {t("dashboard.border.description")}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4">
-              <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium">
-                <input
-                  type="checkbox"
-                  checked={settings.borderVisible}
-                  disabled={savingPrefs}
-                  onChange={(e) => void handleBorderVisibleToggle(e.target.checked)}
-                  className="kiln-switch"
-                  {...({ switch: "" } as Record<string, string>)}
-                />
-                <span>{t("dashboard.border.visibleLabel")}</span>
-              </label>
-
-              <fieldset className="flex items-center gap-1.5 border-0 p-0">
-                <legend className="visually-hidden">{t("dashboard.border.widthLabel")}</legend>
-                {([1, 2] as const).map((widthPx) => {
-                  const active = settings.borderWidthPx === widthPx;
-                  return (
-                    <button
-                      key={widthPx}
-                      type="button"
-                      disabled={savingPrefs}
-                      aria-pressed={active}
-                      onClick={() => void handleBorderWidthChange(widthPx)}
-                      className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: "var(--kiln-accent)",
-                              borderColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
-                            }
-                          : {
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              borderColor: "var(--kiln-border)",
-                              color: "var(--kiln-ink)",
-                            }
-                      }
-                    >
-                      {t(`dashboard.border.width${widthPx}px`)}
-                    </button>
-                  );
-                })}
-              </fieldset>
-            </div>
-          </section>
-
-          {/* App Downloads Directory Settings */}
-          <section
-            className="space-y-2.5 border-t pt-4"
-            style={{ borderColor: "var(--kiln-border)" }}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold">{t("dashboard.downloads.title")}</h3>
-                <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                  {t("dashboard.downloads.description")}
+                <h2 className="mt-4 text-base font-semibold">
+                  {t("home.library.emptyTitle")}
+                </h2>
+                <p
+                  className="mt-1.5 max-w-md text-sm leading-relaxed"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("home.library.emptyBody")}
                 </p>
-              </div>
-              {settings.downloadDir && (
                 <button
                   type="button"
-                  disabled={savingPrefs}
-                  onClick={() => void handleSaveDownloadDir(null)}
-                  className="rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60"
+                  onClick={() => {
+                    setImportInitialTab(undefined);
+                    setImportOpen(true);
+                  }}
+                  className="mt-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-accent)",
+                    color: "var(--kiln-accent-ink)",
+                  }}
+                >
+                  <PlusIcon className="h-4 w-4" />
+                  <span>{t("home.omni.moreImportCta")}</span>
+                </button>
+              </div>
+            ) : filteredApps.length === 0 ? (
+              <div className="kiln-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-10 text-center">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                  style={{
                     backgroundColor: "var(--kiln-surface-muted)",
                     color: "var(--kiln-ink-muted)",
                   }}
                 >
-                  {t("dashboard.downloads.resetDefault")}
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={downloadDirDraft}
-                disabled={savingPrefs}
-                spellCheck={false}
-                placeholder={t("dashboard.downloads.placeholder")}
-                aria-label={t("dashboard.downloads.title")}
-                onChange={(e) => setDownloadDirDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleSaveDownloadDir(downloadDirDraft);
-                  }
-                }}
-                className="kiln-input font-mono-tech min-w-[240px] flex-1 rounded-xl px-3 py-2 text-xs"
-              />
-              <button
-                type="button"
-                disabled={savingPrefs}
-                onClick={() => void handlePickDownloadDir()}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
-                style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
-                }}
-              >
-                <FolderIcon className="h-3.5 w-3.5" />
-                <span>{t("dashboard.downloads.browse")}</span>
-              </button>
-              <button
-                type="button"
-                disabled={savingPrefs || downloadDirDraft.trim() === (settings.downloadDir ?? "")}
-                onClick={() => void handleSaveDownloadDir(downloadDirDraft)}
-                className="min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50"
-                style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
-                }}
-              >
-                {t("dashboard.downloads.save")}
-              </button>
-            </div>
-          </section>
-
-          {/* M5 Malleable Desktop & Appearance Settings */}
-          <section
-            ref={desktopAppearanceRef}
-            className="space-y-4 border-t pt-5"
-            style={{ borderColor: "var(--kiln-border)" }}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold">{t("dashboard.desktop.title")}</h3>
-                <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                  {t("dashboard.desktop.description")}
-                </p>
-              </div>
-              {pillState && (
-                <span
-                  className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  <SearchIcon className="h-5 w-5" />
+                </div>
+                <h2 className="mt-3 text-sm font-semibold">
+                  {t("home.library.noMatchTitle")}
+                </h2>
+                <p
+                  className="mt-1 max-w-sm text-xs leading-relaxed"
+                  style={{ color: "var(--kiln-ink-muted)" }}
                 >
-                  {pillState.backdrop_support === "win11_backdrop"
-                    ? t("dashboard.desktop.backdropWin11")
-                    : t("dashboard.desktop.backdropWin10")}
-                </span>
-              )}
-            </div>
-
-            {/* Theme Mode & Wallpaper Sampling Preview */}
-            <div
-              className="flex flex-col gap-3 rounded-2xl border p-4"
-              style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-bg)",
-              }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
-                  <legend className="visually-hidden">
-                    {t("dashboard.desktop.themeModeLabel")}
-                  </legend>
-                  {(["wallpaper_dynamic", "warm_clay"] as const).map((mode) => {
-                    const active = settings.themeMode === mode;
-                    const label =
-                      mode === "wallpaper_dynamic"
-                        ? t("dashboard.desktop.themeDynamic")
-                        : t("dashboard.desktop.themeWarmClay");
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        disabled={savingPrefs}
-                        aria-pressed={active}
-                        onClick={() => void handleThemeModeChange(mode)}
-                        className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                        style={
-                          active
-                            ? {
-                                backgroundColor: "var(--kiln-accent)",
-                                borderColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent-ink)",
-                              }
-                            : {
-                                backgroundColor: "var(--kiln-surface-muted)",
-                                borderColor: "var(--kiln-border)",
-                                color: "var(--kiln-ink)",
-                              }
-                        }
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </fieldset>
-
+                  {t("home.library.noMatchBody")}
+                </p>
                 <button
                   type="button"
-                  disabled={refreshingWallpaper}
-                  onClick={() => void handleRefreshWallpaperTheme()}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                  style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink)",
-                  }}
+                  onClick={handleClearFilters}
+                  className="kiln-glass-btn mt-4 inline-flex h-9 items-center justify-center rounded-xl px-4 text-xs font-semibold"
                 >
-                  <RefreshIcon
-                    className={`h-3.5 w-3.5 ${refreshingWallpaper ? "animate-spin" : ""}`}
-                  />
-                  <span>
-                    {refreshingWallpaper
-                      ? t("dashboard.desktop.refreshingWallpaper")
-                      : t("dashboard.desktop.refreshWallpaper")}
-                  </span>
+                  {t("home.filters.clearFilters")}
                 </button>
               </div>
-
-              {themePreview && (
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <div className="flex items-center gap-1.5" aria-label={t("dashboard.desktop.previewLabel")}>
-                    <span
-                      aria-hidden="true"
-                      className="h-5 w-5 rounded-full border"
-                      style={{
-                        backgroundColor: themePreview.tokens.accentLight,
-                        borderColor: "var(--kiln-border-strong)",
-                      }}
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredApps.map((app) => {
+                  const activeJobId = activeJobsByApp[app.id];
+                  const lastJob = lastJobsByApp[app.id];
+                  return (
+                    <AppCard
+                      key={app.id}
+                      app={app}
+                      iconDataUrl={iconsByApp[app.id]}
+                      sizeBytes={storageByApp.get(app.id)?.total_bytes ?? null}
+                      isRunning={runningAppSet.has(app.id)}
+                      isBusy={busyAppId === app.id}
+                      highlighted={highlightedAppId === app.id}
+                      activeJobId={activeJobId}
+                      viewJobId={activeJobId ?? lastJob?.jobId}
+                      lastPhase={lastJob?.phase}
+                      onLaunch={(target) => void handleLaunchApp(target)}
+                      onStop={(target) => void handleStopApp(target)}
+                      onCustomize={(target) =>
+                        void handleOpenCompanionById(target.id)
+                      }
+                      onLaunchAndCustomize={(target) =>
+                        void handleLaunchAndCustomize(target)
+                      }
+                      onInstall={(target) =>
+                        setInstallTarget({ app: target, mode: "install" })
+                      }
+                      onManageShortcuts={(target) =>
+                        setInstallTarget({ app: target, mode: "shortcuts" })
+                      }
+                      onOpenProgress={handleOpenProgress}
+                      onRetryOnboarding={(appId) =>
+                        void handleRetryOnboarding(appId)
+                      }
+                      onOpenLogs={handleOpenLogs}
+                      onOpenSecrets={(target) =>
+                        setSecretsTarget({
+                          appId: target.id,
+                          appName: target.name,
+                        })
+                      }
+                      onUninstall={(target) => setUninstallTarget(target)}
                     />
-                    <span
-                      aria-hidden="true"
-                      className="h-5 w-5 rounded-full border"
-                      style={{
-                        backgroundColor: themePreview.tokens.accentDark,
-                        borderColor: "var(--kiln-border-strong)",
-                      }}
-                    />
-                    {themePreview.tokens.sampledRgb && (
-                      <span
-                        aria-hidden="true"
-                        className="h-5 w-5 rounded-full border"
-                        style={{
-                          backgroundColor: `rgb(${themePreview.tokens.sampledRgb.join(", ")})`,
-                          borderColor: "var(--kiln-border-strong)",
-                        }}
-                      />
-                    )}
-                  </div>
-                  <span className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
-                    {t(`dashboard.desktop.sources.${themePreview.tokens.source}`)}
-                  </span>
-                  {settings.themeMode === "warm_clay" && (
-                    <span className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                      {t("dashboard.desktop.previewWarmClayNote")}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Desktop Behavior Switches */}
-            <div className="grid gap-3 md:grid-cols-2">
-              <label
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
-              >
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold">
-                    {t("dashboard.desktop.pillEnabledLabel")}
-                  </span>
-                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.desktop.pillEnabledHint")}
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.pillEnabled}
-                  disabled={savingPrefs}
-                  onChange={(e) => void handlePillEnabledToggle(e.target.checked)}
-                  className="kiln-switch mt-0.5"
-                  {...({ switch: "" } as Record<string, string>)}
-                />
-              </label>
-
-              <label
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
-              >
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold">
-                    {t("dashboard.desktop.pillAutoHideLabel")}
-                  </span>
-                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.desktop.pillAutoHideHint")}
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.pillAutoHide}
-                  disabled={savingPrefs || !settings.pillEnabled}
-                  onChange={(e) => void handlePillAutoHideToggle(e.target.checked)}
-                  className="kiln-switch mt-0.5"
-                  {...({ switch: "" } as Record<string, string>)}
-                />
-              </label>
-
-              <label
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
-              >
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold">
-                    {t("dashboard.desktop.autostartLabel")}
-                  </span>
-                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.desktop.autostartHint")}
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.autostartEnabled}
-                  disabled={savingPrefs}
-                  onChange={(e) => void handleAutostartToggle(e.target.checked)}
-                  className="kiln-switch mt-0.5"
-                  {...({ switch: "" } as Record<string, string>)}
-                />
-              </label>
-
-              <label
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
-              >
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold">
-                    {t("dashboard.desktop.autoTileLabel")}
-                  </span>
-                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.desktop.autoTileHint")}
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.autoTileCompanion}
-                  disabled={savingPrefs}
-                  onChange={(e) => void handleAutoTileToggle(e.target.checked)}
-                  className="kiln-switch mt-0.5"
-                  {...({ switch: "" } as Record<string, string>)}
-                />
-              </label>
-            </div>
-
-            {/* Global Hotkey Presets & Conflict Warning */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h4 className="text-xs font-semibold">{t("dashboard.desktop.hotkeyLabel")}</h4>
-                  <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-                    {t("dashboard.desktop.hotkeyHint")}
-                  </p>
-                </div>
-                <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
-                  <legend className="visually-hidden">
-                    {t("dashboard.desktop.hotkeyLabel")}
-                  </legend>
-                  {PILL_HOTKEY_PRESETS.map((preset) => {
-                    const active = settings.pillHotkey === preset;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        disabled={savingPrefs}
-                        aria-pressed={active}
-                        onClick={() => void handlePillHotkeyPreset(preset)}
-                        className="font-mono-tech rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                        style={
-                          active
-                            ? {
-                                backgroundColor: "var(--kiln-accent)",
-                                borderColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent-ink)",
-                              }
-                            : {
-                                backgroundColor: "var(--kiln-surface-muted)",
-                                borderColor: "var(--kiln-border)",
-                                color: "var(--kiln-ink)",
-                              }
-                        }
-                      >
-                        {preset}
-                      </button>
-                    );
-                  })}
-                </fieldset>
+                  );
+                })}
               </div>
-
-              {settings.pillEnabled && pillState && !pillState.hotkey_registered && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
-                  style={{
-                    backgroundColor: "var(--kiln-amber-soft)",
-                    borderColor: "var(--kiln-amber)",
-                    color: "var(--kiln-amber)",
-                  }}
-                >
-                  <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>
-                    {t("dashboard.desktop.hotkeyConflict", {
-                      hotkey: pillState.hotkey || settings.pillHotkey,
-                    })}
-                  </span>
-                </div>
-              )}
-            </div>
+            )}
           </section>
-        </div>
-      </details>
 
-      {/* Modals & Drawers */}
+          {/* 4. Curated Gallery */}
+          <CuratedGallery
+            recipes={recipes}
+            loading={recipesLoading}
+            error={recipesError}
+            category={recipeCategory}
+            query={searchQuery}
+            installingRecipeId={installingRecipeId}
+            apps={apps}
+            activeJobsByApp={activeJobsByApp}
+            onCategoryChange={setRecipeCategory}
+            onRetryLoad={() => void refreshRecipes()}
+            onInstallRecipe={(recipe) => void handleInstallRecipe(recipe)}
+            onFocusLibraryApp={handleFocusLibraryApp}
+            onOpenProgress={handleOpenProgress}
+            onRetryOnboarding={(appId) => void handleRetryOnboarding(appId)}
+          />
+        </div>
+      )}
+
+      {/* Preserved StageOverlay Modals & Drawers */}
       <ImportModal
         open={importOpen}
         initialTab={importInitialTab}
@@ -2209,7 +1418,10 @@ export function StudioDashboard({
                   const jid = secretsTarget.jobId;
                   if (jid) {
                     void cancelOnboarding(jid)
-                      .then(() => refreshApps())
+                      .then(() => {
+                        void refreshApps();
+                        void refreshSummary();
+                      })
                       .catch((err) => setActionError(extractErrorMessage(err)));
                     setDrawerJobId(jid);
                     setDrawerAppId(secretsTarget.appId);
@@ -2226,6 +1438,7 @@ export function StudioDashboard({
         settings={settings}
         onClose={() => setAiSettingsOpen(false)}
         onSettingsChange={onSettingsChange}
+        onSecretKeysChange={onSecretKeysChange}
       />
 
       <InstallAppModal
@@ -2264,11 +1477,19 @@ export function StudioDashboard({
           style={{ borderColor: "var(--kiln-border)" }}
         >
           <div className="min-w-0">
-            <h1 ref={logsTitleRef} id={logsTitleId} tabIndex={-1} className="truncate text-base font-bold">
+            <h1
+              ref={logsTitleRef}
+              id={logsTitleId}
+              tabIndex={-1}
+              className="truncate text-base font-bold"
+            >
               {t("apps.logsModal.title")}
             </h1>
             {logsTarget && (
-              <p className="font-mono-tech mt-0.5 truncate text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p
+                className="font-mono-tech mt-0.5 truncate text-xs"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
                 {logsTarget.name} ({logsTarget.id})
               </p>
             )}
@@ -2285,7 +1506,9 @@ export function StudioDashboard({
                   backgroundColor: "var(--kiln-surface)",
                 }}
               >
-                <RefreshIcon className={`h-3.5 w-3.5 ${logsLoading ? "animate-spin" : ""}`} />
+                <RefreshIcon
+                  className={`h-3.5 w-3.5 ${logsLoading ? "motion-safe:animate-spin" : ""}`}
+                />
                 <span>{t("apps.logsModal.refresh")}</span>
               </button>
             )}
@@ -2341,6 +1564,6 @@ export function StudioDashboard({
           )}
         </div>
       </StageOverlay>
-    </div>
+    </>
   );
 }
