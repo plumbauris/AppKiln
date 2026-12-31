@@ -230,6 +230,8 @@
       "logs": "Logs",
       "secrets": "Secrets / BYOK",
       "progress": "View Progress",
+      "retryOnboarding": "Retry Setup",
+      "retryingOnboarding": "Retrying…",
       "deleteDraft": "Delete Draft",
       "confirmDelete": "Confirm Delete",
       "deleting": "Deleting…",
@@ -356,6 +358,8 @@
     "logsEmpty": "Waiting for output…",
     "cancelJob": "Cancel",
     "cancelling": "Cancelling…",
+    "retryJob": "Retry Setup",
+    "retrying": "Retrying…",
     "closeDrawer": "Hide drawer",
     "keepRunningHint": "Hiding this drawer keeps onboarding running. Reopen it anytime via View Progress on the app card."
   },

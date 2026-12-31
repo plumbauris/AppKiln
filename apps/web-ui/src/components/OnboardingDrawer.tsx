@@ -59,6 +59,7 @@ interface OnboardingDrawerProps {
   onOpenSecrets: (jobId: string, appId: string, pendingSecrets: NonNullable<OnboardingJobSnapshot["pending_secrets"]>) => void;
   onJobUpdated?: (snapshot: OnboardingJobSnapshot) => void;
   onCompleted: (snapshot: OnboardingJobSnapshot) => void;
+  onRetry?: (appId: string) => void | Promise<void>;
 }
 
 export function OnboardingDrawer({
@@ -69,6 +70,7 @@ export function OnboardingDrawer({
   onOpenSecrets,
   onJobUpdated,
   onCompleted,
+  onRetry,
 }: OnboardingDrawerProps) {
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
@@ -104,6 +106,7 @@ export function OnboardingDrawer({
   const [snapshot, setSnapshot] = useState<OnboardingJobSnapshot | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [openingApp, setOpeningApp] = useState(false);
 
   const titleId = useId();
@@ -248,6 +251,20 @@ export function OnboardingDrawer({
       setPollError(extractErrorMessage(err));
     } finally {
       setOpeningApp(false);
+    }
+  }
+
+  async function handleRetry() {
+    const targetAppId = snapshot?.app_id ?? appId;
+    if (!targetAppId || !onRetry) return;
+    setRetrying(true);
+    setPollError(null);
+    try {
+      await onRetry(targetAppId);
+    } catch (err) {
+      setPollError(extractErrorMessage(err));
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -637,6 +654,21 @@ export function OnboardingDrawer({
           >
             {isTerminal ? t("common.done") : t("onboarding.closeDrawer")}
           </button>
+          {(phaseKey === "failed" || phaseKey === "cancelled") && onRetry && (snapshot?.app_id ?? appId) && (
+            <button
+              type="button"
+              disabled={retrying}
+              onClick={() => void handleRetry()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:opacity-60"
+              style={{
+                backgroundColor: "var(--kiln-accent)",
+                color: "var(--kiln-accent-ink)",
+              }}
+            >
+              <RefreshIcon className={`h-4 w-4 ${retrying ? "motion-safe:animate-spin" : ""}`} />
+              <span>{retrying ? t("onboarding.retrying") : t("onboarding.retryJob")}</span>
+            </button>
+          )}
           {phaseKey === "ready" && (
             <button
               type="button"

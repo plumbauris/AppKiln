@@ -169,6 +169,22 @@ impl OnboardingJobManager {
     }
 
     pub fn start_job(&self, params: StartJobParams) -> String {
+        self.start_job_inner(params, false)
+            .expect("unconditional start_job never fails")
+    }
+
+    pub fn start_job_if_no_active_for_app(
+        &self,
+        params: StartJobParams,
+    ) -> Result<String, String> {
+        self.start_job_inner(params, true)
+    }
+
+    fn start_job_inner(
+        &self,
+        params: StartJobParams,
+        reject_if_active_for_app: bool,
+    ) -> Result<String, String> {
         let job_id = Uuid::new_v4().to_string();
         let app_id = params.imported.app_id.clone();
         let cancel = CancellationToken::new();
@@ -179,6 +195,15 @@ impl OnboardingJobManager {
                 .jobs
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if reject_if_active_for_app
+                && jobs
+                    .values()
+                    .any(|entry| !entry.finished && entry.app_id == app_id)
+            {
+                return Err(format!(
+                    "an onboarding job is already running for app '{app_id}'"
+                ));
+            }
             jobs.insert(
                 job_id.clone(),
                 JobEntry {
@@ -320,7 +345,7 @@ impl OnboardingJobManager {
             }
         });
 
-        job_id
+        Ok(job_id)
     }
 
     pub fn respond_approval(

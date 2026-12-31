@@ -1,6 +1,6 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use kiln_core::{AppRecord, AppState, KilnManifest, KilnRoot, RegistryDb};
+use kiln_core::{AppKind, AppRecord, AppState, KilnManifest, KilnRoot, RegistryDb};
 use kiln_host::{
     get_autostart_command_in_subkey, get_autostart_in_subkey, AUTOSTART_VALUE_NAME,
 };
@@ -810,6 +810,132 @@ async fn legacy_v01_settings_file_loads_with_v02_defaults_on_daemon_start() {
     assert_eq!(summary["theme_mode"], "wallpaper_dynamic");
     assert_eq!(summary["pill_enabled"], true);
     assert_eq!(summary["pill_auto_hide"], false);
+
+    shutdown_daemon(client, daemon, daemon_pid).await;
+}
+
+#[tokio::test]
+async fn retry_onboarding_restarts_incomplete_app_and_rejects_ready_or_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local_app_data = tmp.path().join("LocalAppData");
+    let root = tmp.path().join("Kiln");
+    let kiln_root = KilnRoot::new(root.clone()).unwrap();
+    kiln_root.ensure_layout().unwrap();
+
+    // Seed an incomplete (Importing) static-web sandbox on disk, simulating a prior failed onboarding.
+    let app_id = "retryme01";
+    let sandbox_dir = kiln_root.sandbox_dir(app_id);
+    let workspace_dir = sandbox_dir.join("workspace");
+    fs::create_dir_all(&workspace_dir).unwrap();
+    fs::write(workspace_dir.join("index.html"), "<h1>Retry OK</h1>").unwrap();
+    fs::write(
+        workspace_dir.join("serve.ps1"),
+        "param([string]$Port)\n$l=[System.Net.HttpListener]::new()\n$l.Prefixes.Add(\"http://127.0.0.1:$Port/\")\n$l.Start()\nwhile($l.IsListening){$c=$l.GetContext();$b=[System.Text.Encoding]::UTF8.GetBytes('<h1>Retry OK</h1>');$c.Response.ContentLength64=$b.Length;$c.Response.OutputStream.Write($b,0,$b.Length);$c.Response.Close()}\n",
+    )
+    .unwrap();
+    let mut manifest = make_web_manifest(app_id, "Retry Static App");
+    manifest.start = kiln_core::ManifestCommand {
+        cmd: "powershell".into(),
+        args: vec![
+            "-NoProfile".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-File".into(),
+            "serve.ps1".into(),
+            "{{PORT}}".into(),
+        ],
+        cwd: Some(".".into()),
+        env: Default::default(),
+    };
+    fs::write(
+        workspace_dir.join("kiln.manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    {
+        let db = RegistryDb::open(&kiln_root.registry_path()).unwrap();
+        db.upsert_app(&AppRecord {
+            id: app_id.into(),
+            name: "Retry Static App".into(),
+            state: AppState::Importing,
+            kind: AppKind::Web,
+            sandbox_path: sandbox_dir.clone(),
+            shortcut_paths: vec![],
+            installed_tag: None,
+            created_at: "2026-12-31T00:00:00Z".into(),
+            updated_at: "2026-12-31T00:00:00Z".into(),
+        })
+        .unwrap();
+    }
+
+    let pipe = unique_pipe("retry-onboarding");
+    let daemon = spawn_daemon(&pipe, Some(&root), &local_app_data, None, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+
+    // Missing app returns an error.
+    let missing_err = client
+        .call("retry_onboarding", json!({ "app_id": "nonexistent" }))
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("not found"));
+
+    // Incomplete app restarts onboarding in-place and reaches ready -> draft.
+    let retried = client
+        .call("retry_onboarding", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(retried["app_id"], app_id);
+    let job_id = retried["job_id"].as_str().unwrap().to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let final_snap = loop {
+        let snap = client
+            .call("get_onboarding_job", json!({ "job_id": job_id }))
+            .await
+            .unwrap();
+        if let Some(approval_id) = snap["pending_approval"]["id"].as_str() {
+            client
+                .call(
+                    "respond_approval",
+                    json!({
+                        "job_id": job_id,
+                        "approval_id": approval_id,
+                        "decision": "allow_once",
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        let phase = snap["phase"]["phase"].as_str().unwrap_or("");
+        if matches!(phase, "ready" | "failed" | "cancelled" | "unsupported") {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for retry_onboarding job, last snapshot: {snap}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        final_snap["phase"]["phase"], "ready",
+        "unexpected retry_onboarding snapshot: {final_snap}"
+    );
+
+    // Once transitioned to draft, retry_onboarding must reject the already-ready app.
+    let already_ready_err = client
+        .call("retry_onboarding", json!({ "app_id": app_id }))
+        .await
+        .unwrap_err();
+    assert!(
+        already_ready_err
+            .to_string()
+            .contains("does not need onboarding retry"),
+        "unexpected error: {already_ready_err}"
+    );
 
     shutdown_daemon(client, daemon, daemon_pid).await;
 }

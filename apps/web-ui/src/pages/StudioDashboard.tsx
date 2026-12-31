@@ -49,6 +49,7 @@ import {
   listApps,
   openCompanionWindow,
   refreshWallpaperTheme,
+  retryOnboarding,
   saveSettings,
   setAutostart,
   stopApp,
@@ -422,6 +423,19 @@ export function StudioDashboard({
     setDrawerAppId(appId);
     setDrawerOpen(true);
     void refreshApps();
+  }
+
+  async function handleRetryOnboarding(appId: string) {
+    setActionError(null);
+    setBusyAppId(appId);
+    try {
+      const res = await retryOnboarding(appId);
+      handleImported(res.job_id, res.app_id);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setBusyAppId(null);
+    }
   }
 
   const handleOnboardingUpdated = useCallback((snapshot: OnboardingJobSnapshot) => {
@@ -1079,6 +1093,26 @@ export function StudioDashboard({
                   {/* Card Actions */}
                   <div className="border-t pt-3.5" style={{ borderColor: "var(--kiln-border)" }}>
                     <div className="flex flex-wrap items-center gap-2">
+                      {app.state === "importing" && !activeJobId && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRetryOnboarding(app.id)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={{
+                            backgroundColor: "var(--kiln-accent)",
+                            color: "var(--kiln-accent-ink)",
+                          }}
+                        >
+                          <RefreshIcon className={`h-3.5 w-3.5 ${isBusy ? "motion-safe:animate-spin" : ""}`} />
+                          <span>
+                            {isBusy
+                              ? t("apps.actions.retryingOnboarding")
+                              : t("apps.actions.retryOnboarding")}
+                          </span>
+                        </button>
+                      )}
+
                       {viewJobId && app.state === "importing" && (
                         <button
                           type="button"
@@ -1087,11 +1121,20 @@ export function StudioDashboard({
                             setDrawerAppId(app.id);
                             setDrawerOpen(true);
                           }}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                          style={{
-                            backgroundColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent-ink)",
-                          }}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
+                          style={
+                            activeJobId
+                              ? {
+                                  backgroundColor: "var(--kiln-accent)",
+                                  borderColor: "var(--kiln-accent)",
+                                  color: "var(--kiln-accent-ink)",
+                                }
+                              : {
+                                  backgroundColor: "var(--kiln-surface-muted)",
+                                  borderColor: "var(--kiln-border)",
+                                  color: "var(--kiln-ink)",
+                                }
+                          }
                         >
                           <RefreshIcon className="h-3.5 w-3.5" />
                           <span>{t("apps.actions.progress")}</span>
@@ -2067,6 +2110,7 @@ export function StudioDashboard({
         }}
         onJobUpdated={handleOnboardingUpdated}
         onCompleted={handleOnboardingCompleted}
+        onRetry={handleRetryOnboarding}
       />
 
       {secretsTarget && (

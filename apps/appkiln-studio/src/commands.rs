@@ -988,6 +988,15 @@ pub async fn cancel_onboarding(
 }
 
 #[tauri::command]
+pub async fn retry_onboarding(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "retry_onboarding", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
 pub async fn list_apps(state: State<'_, StudioState>) -> Result<Value, String> {
     let val = rpc_call(&state, "list_apps", json!({})).await?;
     val.get("apps")

@@ -708,6 +708,12 @@ export async function cancelOnboarding(
   return invoke<{ ok: boolean }>("cancel_onboarding", { jobId });
 }
 
+export async function retryOnboarding(
+  appId: string,
+): Promise<ImportSourceResult> {
+  return invoke<ImportSourceResult>("retry_onboarding", { appId });
+}
+
 export async function listApps(): Promise<AppRecord[]> {
   return invoke<AppRecord[]>("list_apps");
 }

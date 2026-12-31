@@ -10,12 +10,12 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use kiln_agent::{
     build_provider, import_source, list_builtin_templates, list_curated_recipes, scan_workspace,
-    touches_dependency_manifest, ApprovalDecision, ApprovalRequest, ImportSource, LlmProvider,
-    SecretSubmission,
+    touches_dependency_manifest, ApprovalDecision, ApprovalRequest, ImportResult, ImportSource,
+    LlmProvider, SecretSubmission,
 };
 use kiln_core::{
     AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
-    RegistryDb, SecretRequirement, SecretStore, Settings, ThemeMode, UiLanguage,
+    RegistryDb, SecretRequirement, SecretStore, Settings, SourceMeta, ThemeMode, UiLanguage,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
@@ -476,34 +476,7 @@ impl DaemonHandler {
         }
 
         let app_id = imported.app_id.clone();
-        let on_ready_registry = Arc::clone(&registry);
-        let on_ready: OnReadyCallback = Arc::new(move |job_root: &KilnRoot, manifest: &KilnManifest| {
-            let now = current_utc_rfc3339();
-            let guard = on_ready_registry
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let created_at = guard
-                .get_app(&manifest.id)
-                .ok()
-                .flatten()
-                .map(|r| r.created_at)
-                .unwrap_or_else(|| now.clone());
-            let sandbox_path = job_root
-                .try_sandbox_dir(&manifest.id)
-                .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
-            let record = AppRecord {
-                id: manifest.id.clone(),
-                name: manifest.name.clone(),
-                state: AppState::Draft,
-                kind: manifest.kind,
-                sandbox_path,
-                shortcut_paths: vec![],
-                installed_tag: None,
-                created_at,
-                updated_at: now,
-            };
-            let _ = guard.upsert_app(&record);
-        });
+        let on_ready = make_on_ready_callback(Arc::clone(&registry));
 
         let job_id = self.jobs.start_job(StartJobParams {
             root,
@@ -516,6 +489,120 @@ impl DaemonHandler {
             supervisor: Arc::clone(&self.supervisor),
             on_ready,
         });
+
+        self.touch_activity().await;
+        Ok(json!({
+            "job_id": job_id,
+            "app_id": app_id,
+        }))
+    }
+
+    async fn handle_retry_onboarding(&self, params: Value) -> Result<Value, RpcError> {
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+
+        let (root, settings, runtime_manager, registry, _import_guard) = {
+            let mut state = self.state.lock().await;
+            if self.supervisor.is_shutting_down() {
+                return Err(RpcError::invalid_request("daemon is shutting down"));
+            }
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            self.in_flight_imports.fetch_add(1, Ordering::SeqCst);
+            let guard = InFlightGuard {
+                counter: Arc::clone(&self.in_flight_imports),
+            };
+            (
+                ctx.root.clone(),
+                ctx.settings.clone(),
+                ctx.runtime_manager.clone(),
+                Arc::clone(&ctx.registry),
+                guard,
+            )
+        };
+
+        let record = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read registry: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?
+        };
+        if record.state != AppState::Importing {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is already in '{:?}' state and does not need onboarding retry",
+                record.state
+            )));
+        }
+
+        let sandbox_dir = root
+            .try_sandbox_dir(&app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        let workspace_dir = sandbox_dir.join("workspace");
+        let sandbox_ok = fs::symlink_metadata(&sandbox_dir)
+            .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+            .unwrap_or(false);
+        let workspace_ok = fs::symlink_metadata(&workspace_dir)
+            .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+            .unwrap_or(false);
+        if !sandbox_ok || !workspace_ok {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox workspace for app '{app_id}' is missing or invalid; uninstall and re-import"
+            )));
+        }
+
+        let workspace_manifest = workspace_dir.join("kiln.manifest.json");
+        let source_meta = if is_safe_file_within(&sandbox_dir, &workspace_manifest) {
+            fs::read_to_string(&workspace_manifest)
+                .ok()
+                .and_then(|raw| {
+                    serde_json::from_str::<KilnManifest>(raw.trim_start_matches('\u{feff}')).ok()
+                })
+                .map(|m| m.source)
+        } else {
+            None
+        }
+        .unwrap_or(SourceMeta {
+            source_type: "local".into(),
+            url: None,
+            imported_at: record.created_at.clone(),
+        });
+
+        let driver = self
+            .supervisor
+            .driver()
+            .ok_or_else(|| RpcError::invalid_request("kiln_root is not configured"))?;
+        let git_exe = runtime_manager
+            .resolve_installed(RuntimeKind::MinGit)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let provider = build_optional_provider(&root, &settings);
+
+        let imported = ImportResult {
+            app_id: app_id.clone(),
+            name: record.name,
+            sandbox_dir,
+            workspace_dir,
+            source_meta,
+        };
+        let on_ready = make_on_ready_callback(Arc::clone(&registry));
+        let job_id = self
+            .jobs
+            .start_job_if_no_active_for_app(StartJobParams {
+                root,
+                settings,
+                settings_provider: self.settings_provider(),
+                driver,
+                git_exe,
+                provider,
+                imported,
+                supervisor: Arc::clone(&self.supervisor),
+                on_ready,
+            })
+            .map_err(RpcError::invalid_request)?;
 
         self.touch_activity().await;
         Ok(json!({
@@ -2536,6 +2623,7 @@ impl RpcHandler for DaemonHandler {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
             "import_source" => self.handle_import_source(params).await,
+            "retry_onboarding" => self.handle_retry_onboarding(params).await,
             "submit_app_secrets" => self.handle_submit_app_secrets(params).await,
             "launch_app" => self.handle_launch_app(params).await,
             "stop_app" => self.handle_stop_app(params).await,
@@ -2937,6 +3025,36 @@ async fn commit_shortcut_registry_update(
     }
 
     Ok(removed_shortcuts)
+}
+
+fn make_on_ready_callback(registry: Arc<StdMutex<RegistryDb>>) -> OnReadyCallback {
+    Arc::new(move |job_root: &KilnRoot, manifest: &KilnManifest| {
+        let now = current_utc_rfc3339();
+        let guard = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let created_at = guard
+            .get_app(&manifest.id)
+            .ok()
+            .flatten()
+            .map(|r| r.created_at)
+            .unwrap_or_else(|| now.clone());
+        let sandbox_path = job_root
+            .try_sandbox_dir(&manifest.id)
+            .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
+        let record = AppRecord {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            state: AppState::Draft,
+            kind: manifest.kind,
+            sandbox_path,
+            shortcut_paths: vec![],
+            installed_tag: None,
+            created_at,
+            updated_at: now,
+        };
+        let _ = guard.upsert_app(&record);
+    })
 }
 
 async fn wait_for_counter_to_drain(counter: &AtomicUsize, timeout: Duration) {

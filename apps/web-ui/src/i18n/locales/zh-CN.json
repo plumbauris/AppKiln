@@ -230,6 +230,8 @@
       "logs": "日志",
       "secrets": "密钥 / BYOK",
       "progress": "查看进度",
+      "retryOnboarding": "重试装配",
+      "retryingOnboarding": "正在重试…",
       "deleteDraft": "删除草稿",
       "confirmDelete": "确认删除",
       "deleting": "删除中…",
@@ -356,6 +358,8 @@
     "logsEmpty": "等待输出…",
     "cancelJob": "取消装配",
     "cancelling": "正在取消…",
+    "retryJob": "重试装配",
+    "retrying": "正在重试…",
     "closeDrawer": "收起抽屉",
     "keepRunningHint": "收起抽屉不会中断后台装配，可随时在应用卡片点击“查看进度”重新打开。"
   },
