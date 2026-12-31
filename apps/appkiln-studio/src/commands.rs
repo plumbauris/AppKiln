@@ -1,5 +1,11 @@
 use crate::companion::{CompanionWindowController, CompanionWindowState};
-use kiln_core::{KilnRoot, Settings};
+use crate::pill::{
+    refresh_all_window_backdrops, PillStateSnapshot, PillWindowController, EVENT_THEME_UPDATED,
+};
+use crate::tray::{
+    refresh_tray_menu, show_or_create_studio_window, ClosePolicyInputs, EVENT_SETTINGS_UPDATED,
+};
+use kiln_core::{KilnRoot, Settings, UiLanguage};
 use kiln_ipc::{DaemonStatus, IpcClient, IpcError};
 use kiln_sandbox::RuntimeStatus;
 use serde::Serialize;
@@ -10,9 +16,9 @@ use std::io::ErrorKind;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
@@ -32,15 +38,70 @@ pub struct StudioState {
     pub pipe_name: String,
     pub client_id: String,
     pub unregistered: AtomicBool,
+    explicit_quit: AtomicBool,
+    kiln_root_configured: AtomicBool,
+    pill_enabled: AtomicBool,
+    tray_keep_alive: AtomicBool,
+    language: StdMutex<UiLanguage>,
+    pending_studio_action: StdMutex<Option<String>>,
 }
 
 impl StudioState {
     pub fn new(pipe_name: String, client_id: String) -> Self {
+        let defaults = Settings::default();
         Self {
             pipe_name,
             client_id,
             unregistered: AtomicBool::new(false),
+            explicit_quit: AtomicBool::new(false),
+            kiln_root_configured: AtomicBool::new(false),
+            pill_enabled: AtomicBool::new(defaults.pill_enabled),
+            tray_keep_alive: AtomicBool::new(defaults.tray_keep_alive),
+            language: StdMutex::new(defaults.language),
+            pending_studio_action: StdMutex::new(None),
         }
+    }
+
+    pub fn lifecycle_inputs(&self) -> ClosePolicyInputs {
+        ClosePolicyInputs {
+            explicit_quit: self.explicit_quit.load(Ordering::SeqCst),
+            kiln_root_configured: self.kiln_root_configured.load(Ordering::SeqCst),
+            pill_enabled: self.pill_enabled.load(Ordering::SeqCst),
+            tray_keep_alive: self.tray_keep_alive.load(Ordering::SeqCst),
+        }
+    }
+
+    pub fn set_explicit_quit(&self, quit: bool) {
+        self.explicit_quit.store(quit, Ordering::SeqCst);
+    }
+
+    pub fn set_kiln_root_configured(&self, configured: bool) {
+        self.kiln_root_configured.store(configured, Ordering::SeqCst);
+    }
+
+    pub fn sync_from_settings(&self, settings: &Settings) {
+        self.pill_enabled.store(settings.pill_enabled, Ordering::SeqCst);
+        self.tray_keep_alive
+            .store(settings.tray_keep_alive, Ordering::SeqCst);
+        *self.language.lock().unwrap_or_else(|p| p.into_inner()) = settings.language;
+    }
+
+    pub fn language(&self) -> UiLanguage {
+        *self.language.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set_pending_studio_action(&self, action: Option<String>) {
+        *self
+            .pending_studio_action
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = action;
+    }
+
+    pub fn take_pending_studio_action(&self) -> Option<String> {
+        self.pending_studio_action
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 }
 
@@ -434,7 +495,10 @@ fn render_m0_demo_html() -> String {
 #[tauri::command]
 pub async fn get_daemon_status(state: State<'_, StudioState>) -> Result<DaemonStatus, String> {
     let val = rpc_call(&state, "get_status", json!({})).await?;
-    serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))
+    let status: DaemonStatus =
+        serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))?;
+    state.set_kiln_root_configured(status.kiln_root.is_some());
+    Ok(status)
 }
 
 #[tauri::command]
@@ -458,27 +522,64 @@ pub fn validate_kiln_root(path: String) -> KilnRootValidationResult {
 
 #[tauri::command]
 pub async fn configure_kiln_root(
+    app_handle: AppHandle,
     state: State<'_, StudioState>,
+    pill: State<'_, Arc<PillWindowController>>,
     path: String,
 ) -> Result<DaemonStatus, String> {
     KilnRoot::validate_path(Path::new(&path)).map_err(|e| e.to_string())?;
     let val = rpc_call(&state, "set_kiln_root", json!({ "root": path })).await?;
-    serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))
+    let status: DaemonStatus =
+        serde_json::from_value(val).map_err(|e| format!("invalid daemon status payload: {e}"))?;
+    let configured = status.kiln_root.is_some();
+    state.set_kiln_root_configured(configured);
+
+    if let Ok(settings_val) = rpc_call_no_spawn(&state, "get_settings", json!({})).await {
+        if let Ok(settings) = serde_json::from_value::<Settings>(settings_val) {
+            state.sync_from_settings(&settings);
+            pill.inner().apply_settings(&app_handle, configured, &settings);
+            refresh_tray_menu(&app_handle);
+            let _ = app_handle.emit(EVENT_SETTINGS_UPDATED, settings);
+        }
+    }
+
+    Ok(status)
 }
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, StudioState>) -> Result<Settings, String> {
     let val = rpc_call(&state, "get_settings", json!({})).await?;
-    serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))
+    let settings: Settings =
+        serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))?;
+    state.sync_from_settings(&settings);
+    Ok(settings)
 }
 
 #[tauri::command]
 pub async fn save_settings(
+    app_handle: AppHandle,
     state: State<'_, StudioState>,
+    pill: State<'_, Arc<PillWindowController>>,
     settings: Value,
 ) -> Result<Settings, String> {
     let val = rpc_call(&state, "update_settings", settings).await?;
-    serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))
+    let next: Settings =
+        serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))?;
+    state.sync_from_settings(&next);
+    let configured = state.lifecycle_inputs().kiln_root_configured;
+    pill.inner().apply_settings(&app_handle, configured, &next);
+    refresh_tray_menu(&app_handle);
+    let _ = app_handle.emit(EVENT_SETTINGS_UPDATED, next.clone());
+
+    if let Ok(theme_payload) = rpc_call_no_spawn(&state, "get_theme_tokens", json!({})).await {
+        let _ = app_handle.emit(EVENT_THEME_UPDATED, theme_payload);
+    }
+    let handle_for_backdrop = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        refresh_all_window_backdrops(&handle_for_backdrop);
+    });
+
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1173,6 +1274,140 @@ pub async fn get_storage_usage(state: State<'_, StudioState>) -> Result<Value, S
 #[tauri::command]
 pub async fn run_disk_saver(state: State<'_, StudioState>) -> Result<Value, String> {
     rpc_call(&state, "run_disk_saver", json!({})).await
+}
+
+// --- M5 Theme, Kiln Pill, Autostart & Lifecycle Commands ---
+
+/// Calls daemon `refresh_wallpaper_theme` to update cached wallpaper tokens and, when
+/// `theme_mode == "warm_clay"`, fetches `get_theme_tokens` so broadcast tokens always
+/// stay consistent with the active `ThemeMode`.
+pub(crate) async fn refresh_effective_theme_tokens(
+    state: &StudioState,
+    no_spawn: bool,
+) -> Result<Value, String> {
+    let refreshed = if no_spawn {
+        rpc_call_no_spawn(state, "refresh_wallpaper_theme", json!({}))
+            .await
+            .map_err(|e| format!("RPC 'refresh_wallpaper_theme' failed: {e}"))?
+    } else {
+        rpc_call(state, "refresh_wallpaper_theme", json!({})).await?
+    };
+
+    if refreshed.get("mode").and_then(Value::as_str) == Some("warm_clay") {
+        let effective = if no_spawn {
+            rpc_call_no_spawn(state, "get_theme_tokens", json!({}))
+                .await
+                .map_err(|e| format!("RPC 'get_theme_tokens' failed: {e}"))?
+        } else {
+            rpc_call(state, "get_theme_tokens", json!({})).await?
+        };
+        return Ok(effective);
+    }
+
+    Ok(refreshed)
+}
+
+#[tauri::command]
+pub async fn get_theme_tokens(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "get_theme_tokens", json!({})).await
+}
+
+#[tauri::command]
+pub async fn refresh_wallpaper_theme(
+    app_handle: AppHandle,
+    state: State<'_, StudioState>,
+) -> Result<Value, String> {
+    let payload = refresh_effective_theme_tokens(&state, false).await?;
+    let _ = app_handle.emit(EVENT_THEME_UPDATED, payload.clone());
+    let handle_for_backdrop = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        refresh_all_window_backdrops(&handle_for_backdrop);
+    });
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn get_pill_summary(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "get_pill_summary", json!({})).await
+}
+
+#[tauri::command]
+pub fn get_pill_state(pill: State<'_, Arc<PillWindowController>>) -> PillStateSnapshot {
+    pill.inner().snapshot()
+}
+
+#[tauri::command]
+pub async fn set_pill_expanded(
+    app_handle: AppHandle,
+    pill: State<'_, Arc<PillWindowController>>,
+    expanded: bool,
+) -> Result<PillStateSnapshot, String> {
+    Ok(pill.inner().set_expanded(&app_handle, expanded))
+}
+
+#[tauri::command]
+pub async fn set_pill_hover_reveal(
+    app_handle: AppHandle,
+    pill: State<'_, Arc<PillWindowController>>,
+    revealed: bool,
+) -> Result<PillStateSnapshot, String> {
+    Ok(pill.inner().set_hover_reveal(&app_handle, revealed))
+}
+
+#[tauri::command]
+pub async fn show_studio_window(
+    app_handle: AppHandle,
+    action: Option<String>,
+) -> Result<(), String> {
+    show_or_create_studio_window(&app_handle, action);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_pill_window(
+    app_handle: AppHandle,
+    state: State<'_, StudioState>,
+    pill: State<'_, Arc<PillWindowController>>,
+) -> Result<PillStateSnapshot, String> {
+    let val = rpc_call(&state, "update_settings", json!({ "pillEnabled": false })).await?;
+    let settings: Settings =
+        serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))?;
+    state.sync_from_settings(&settings);
+    let configured = state.lifecycle_inputs().kiln_root_configured;
+    let snapshot = pill.inner().apply_settings(&app_handle, configured, &settings);
+    refresh_tray_menu(&app_handle);
+    let _ = app_handle.emit(EVENT_SETTINGS_UPDATED, settings);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_autostart(
+    app_handle: AppHandle,
+    state: State<'_, StudioState>,
+    enabled: bool,
+) -> Result<Settings, String> {
+    let studio_exe = std::env::current_exe()
+        .map_err(|e| format!("failed to locate studio executable: {e}"))?;
+    let val = rpc_call(
+        &state,
+        "set_autostart",
+        json!({
+            "enabled": enabled,
+            "studio_exe": studio_exe.to_string_lossy().into_owned(),
+        }),
+    )
+    .await?;
+    let settings: Settings =
+        serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))?;
+    state.sync_from_settings(&settings);
+    let _ = app_handle.emit(EVENT_SETTINGS_UPDATED, settings.clone());
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
+    state.set_explicit_quit(true);
+    app_handle.exit(0);
 }
 
 #[cfg(test)]

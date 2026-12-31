@@ -2,28 +2,39 @@
 
 mod commands;
 mod companion;
+mod pill;
+mod tray;
 
 use commands::{
     cancel_companion_turn, cancel_onboarding, capture_app_screenshot, close_companion_window,
     configure_kiln_root, delete_app, ensure_daemon_running, ensure_runtime,
     get_app_browser_errors, get_app_logs, get_app_secret_status, get_companion_session,
-    get_companion_window_state, get_daemon_status, get_onboarding_job, get_settings,
-    get_storage_usage, import_source, install_app, launch_app, launch_m0_demo_window,
-    list_app_snapshots, list_apps, list_recipes, list_runtime_status, list_secret_keys,
-    list_templates,
-    open_companion_window, respond_approval, respond_companion_approval, revoke_byok_proxy,
-    rollback_app_snapshot, run_disk_saver, save_byok_secret, save_settings,
-    send_companion_message, set_companion_pinned, set_element_pick_mode, stop_app,
+    get_companion_window_state, get_daemon_status, get_onboarding_job, get_pill_state,
+    get_pill_summary, get_settings, get_storage_usage, get_theme_tokens, hide_pill_window,
+    import_source, install_app, launch_app, launch_m0_demo_window, list_app_snapshots, list_apps,
+    list_recipes, list_runtime_status, list_secret_keys, list_templates, open_companion_window,
+    quit_app, refresh_wallpaper_theme, respond_approval, respond_companion_approval,
+    revoke_byok_proxy, rollback_app_snapshot, rpc_call_no_spawn, run_disk_saver, save_byok_secret,
+    save_settings, send_companion_message, set_autostart, set_companion_pinned,
+    set_element_pick_mode, set_pill_expanded, set_pill_hover_reveal, show_studio_window, stop_app,
     submit_app_secrets, suggest_kiln_root, trigger_app_rebuild, uninstall_app,
     unregister_client_best_effort, update_app_shortcuts, validate_kiln_root, StudioState,
 };
 use companion::{CompanionWindowController, COMPANION_WINDOW_LABEL};
-use kiln_ipc::default_pipe_name;
+use kiln_core::Settings;
+use kiln_ipc::{default_pipe_name, DaemonStatus};
+use pill::{notify_existing_instance, PillWindowController, PILL_WINDOW_LABEL};
+use serde_json::json;
 use std::sync::Arc;
 use tauri::{Manager, RunEvent, WindowEvent};
+use tray::{
+    apply_main_backdrop, evaluate_close_policy, parse_minimized_to_pill_arg, should_keep_resident,
+    should_show_main_on_startup, CloseDecision, TrayController, MAIN_WINDOW_LABEL,
+};
 use uuid::Uuid;
 
 fn main() {
+    let minimized_to_pill = parse_minimized_to_pill_arg(std::env::args().skip(1));
     let pipe_name = match default_pipe_name() {
         Ok(name) => name,
         Err(err) => {
@@ -31,26 +42,130 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    // Single-instance check before creating any WebView or tray icon.
+    if notify_existing_instance(&pipe_name, minimized_to_pill) {
+        return;
+    }
+
     let client_id = format!("studio-{}", Uuid::new_v4());
     let state = StudioState::new(pipe_name.clone(), client_id.clone());
     let companion_controller = Arc::new(CompanionWindowController::new());
+    let pill_controller = Arc::new(PillWindowController::new());
+    let tray_controller = Arc::new(TrayController::new());
 
     let app = tauri::Builder::default()
         .manage(state)
         .manage(Arc::clone(&companion_controller))
-        .on_window_event(|window, event| {
-            if window.label() == COMPANION_WINDOW_LABEL && matches!(event, WindowEvent::Destroyed) {
-                if let Some(companion) = window.app_handle().try_state::<Arc<CompanionWindowController>>() {
-                    companion.inner().handle_window_destroyed(window.app_handle());
+        .manage(Arc::clone(&pill_controller))
+        .manage(Arc::clone(&tray_controller))
+        .on_window_event(|window, event| match window.label() {
+            COMPANION_WINDOW_LABEL => {
+                if matches!(event, WindowEvent::Destroyed) {
+                    if let Some(companion) =
+                        window.app_handle().try_state::<Arc<CompanionWindowController>>()
+                    {
+                        companion.inner().handle_window_destroyed(window.app_handle());
+                    }
                 }
             }
+            PILL_WINDOW_LABEL => match event {
+                WindowEvent::Focused(focused) => {
+                    if let Some(pill) =
+                        window.app_handle().try_state::<Arc<PillWindowController>>()
+                    {
+                        pill.inner()
+                            .clone()
+                            .handle_focus_changed(window.app_handle(), *focused);
+                    }
+                }
+                WindowEvent::Destroyed => {
+                    if let Some(pill) =
+                        window.app_handle().try_state::<Arc<PillWindowController>>()
+                    {
+                        pill.inner().handle_window_destroyed(window.app_handle());
+                    }
+                }
+                _ => {}
+            },
+            MAIN_WINDOW_LABEL => {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let decision = window
+                        .app_handle()
+                        .try_state::<StudioState>()
+                        .map(|s| evaluate_close_policy(s.lifecycle_inputs()))
+                        .unwrap_or(CloseDecision::ExitProcess);
+                    if decision == CloseDecision::DestroyMainAndKeepResident {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let win = window.clone();
+                        let _ = window.app_handle().run_on_main_thread(move || {
+                            let _ = win.destroy();
+                        });
+                    }
+                }
+            }
+            _ => {}
         })
         .setup(move |app| {
-            tauri::async_runtime::block_on(async {
-                if let Err(err) = ensure_daemon_running(&pipe_name, &client_id).await {
-                    eprintln!("appkiln-studio warning: could not start appkilnd on launch: {err}");
+            let app_handle = app.handle().clone();
+            let (kiln_root_configured, initial_settings) =
+                tauri::async_runtime::block_on(async {
+                    if let Err(err) = ensure_daemon_running(&pipe_name, &client_id).await {
+                        eprintln!(
+                            "appkiln-studio warning: could not start appkilnd on launch: {err}"
+                        );
+                        return (false, Settings::default());
+                    }
+                    let studio_state = app_handle.state::<StudioState>();
+                    let configured =
+                        match rpc_call_no_spawn(&studio_state, "get_status", json!({})).await {
+                            Ok(val) => serde_json::from_value::<DaemonStatus>(val)
+                                .map(|st| st.kiln_root.is_some())
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                    let settings =
+                        match rpc_call_no_spawn(&studio_state, "get_settings", json!({})).await {
+                            Ok(val) => serde_json::from_value::<Settings>(val).unwrap_or_default(),
+                            Err(_) => Settings::default(),
+                        };
+                    (configured, settings)
+                });
+
+            {
+                let studio_state = app.state::<StudioState>();
+                studio_state.set_kiln_root_configured(kiln_root_configured);
+                studio_state.sync_from_settings(&initial_settings);
+            }
+
+            let tray = app.state::<Arc<TrayController>>().inner().clone();
+            tray.install(
+                app.handle(),
+                initial_settings.language,
+                initial_settings.pill_enabled,
+            );
+
+            let pill = app.state::<Arc<PillWindowController>>().inner().clone();
+            pill.start_message_thread(app.handle().clone(), pipe_name.clone());
+            pill.apply_settings(app.handle(), kiln_root_configured, &initial_settings);
+
+            if should_show_main_on_startup(
+                minimized_to_pill,
+                kiln_root_configured,
+                initial_settings.pill_enabled,
+                initial_settings.tray_keep_alive,
+            ) {
+                apply_main_backdrop(app.handle());
+                if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
                 }
-            });
+            } else if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                // Release main WebView2 memory immediately on silent boot-to-pill/tray.
+                let _ = main_win.destroy();
+            }
+
             let coordinator = app
                 .state::<Arc<CompanionWindowController>>()
                 .inner()
@@ -103,12 +218,33 @@ fn main() {
             uninstall_app,
             get_storage_usage,
             run_disk_saver,
+            get_theme_tokens,
+            refresh_wallpaper_theme,
+            get_pill_summary,
+            get_pill_state,
+            set_pill_expanded,
+            set_pill_hover_reveal,
+            show_studio_window,
+            hide_pill_window,
+            set_autostart,
+            quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AppKiln Studio");
 
-    app.run(|app_handle, event| {
-        if matches!(event, RunEvent::Exit) {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
+            let keep_resident = app_handle
+                .try_state::<StudioState>()
+                .is_some_and(|s| should_keep_resident(s.lifecycle_inputs()));
+            if keep_resident {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            if let Some(pill) = app_handle.try_state::<Arc<PillWindowController>>() {
+                pill.inner().shutdown();
+            }
             if let Some(companion) = app_handle.try_state::<Arc<CompanionWindowController>>() {
                 if let Some(state) = app_handle.try_state::<StudioState>() {
                     tauri::async_runtime::block_on(companion.inner().close_on_exit(&state));
@@ -120,5 +256,6 @@ fn main() {
                 tauri::async_runtime::block_on(unregister_client_best_effort(&state));
             }
         }
+        _ => {}
     });
 }

@@ -1,6 +1,9 @@
 use crate::commands::{require_valid_app_id, rpc_call, rpc_call_no_spawn, StudioState};
 use kiln_ipc::IpcError;
-use kiln_window::{compute_companion_dock_rect, DockPlacement, DockSide, RectPx, WindowBoundsSnapshot};
+use kiln_window::{
+    apply_window_backdrop, compute_companion_dock_rect, BackdropKind, DockPlacement, DockSide,
+    RectPx, WindowBoundsSnapshot, WindowCornerStyle,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -406,6 +409,14 @@ impl CompanionWindowController {
                 .focused(true)
                 .build()
                 .map_err(|e| format!("failed to create Companion window: {e}"))?;
+                if let Ok(raw_hwnd) = built.hwnd() {
+                    let _ = apply_window_backdrop(
+                        raw_hwnd.0 as isize,
+                        BackdropKind::Acrylic,
+                        WindowCornerStyle::Round,
+                        crate::pill::is_system_dark(),
+                    );
+                }
                 apply_dock_rect_no_activate(&built, placement.rect, false);
                 let _ = built.show();
                 let _ = built.set_focus();
