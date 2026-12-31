@@ -63,6 +63,63 @@ pub fn format_autostart_command(studio_exe: &Path) -> Result<String, HostError> 
     Ok(format!("\"{raw}\" --minimized-to-pill"))
 }
 
+fn write_reg_sz_value(subkey: &str, value_name: &str, value: &str) -> Result<(), HostError> {
+    let subkey_w = HSTRING::from(subkey);
+    let value_name_w = HSTRING::from(value_name);
+    let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .ok_or_else(|| HostError::InvalidInput("autostart command is too long".into()))?;
+    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), byte_len) };
+
+    let mut hkey = HKEY::default();
+    let open_status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if open_status != ERROR_SUCCESS {
+        return Err(registry_error("RegCreateKeyExW(HKCU)", open_status));
+    }
+    let _key_guard = RegKeyGuard(hkey);
+
+    let set_status = unsafe { RegSetValueExW(hkey, &value_name_w, 0, REG_SZ, Some(bytes)) };
+    if set_status != ERROR_SUCCESS {
+        return Err(registry_error("RegSetValueExW(HKCU)", set_status));
+    }
+    Ok(())
+}
+
+fn delete_reg_value(subkey: &str, value_name: &str) -> Result<(), HostError> {
+    let subkey_w = HSTRING::from(subkey);
+    let value_name_w = HSTRING::from(value_name);
+    let mut hkey = HKEY::default();
+    let open_status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey_w, 0, KEY_SET_VALUE, &mut hkey) };
+    if open_status == ERROR_FILE_NOT_FOUND || open_status == ERROR_PATH_NOT_FOUND {
+        return Ok(());
+    }
+    if open_status != ERROR_SUCCESS {
+        return Err(registry_error("RegOpenKeyExW(HKCU)", open_status));
+    }
+    let _key_guard = RegKeyGuard(hkey);
+
+    let delete_status = unsafe { RegDeleteValueW(hkey, &value_name_w) };
+    if delete_status == ERROR_FILE_NOT_FOUND || delete_status == ERROR_SUCCESS {
+        return Ok(());
+    }
+    Err(registry_error("RegDeleteValueW(HKCU)", delete_status))
+}
+
 /// Writes or removes an autostart command value strictly under `HKEY_CURRENT_USER\<subkey>`.
 /// Returns the resulting enabled state (`true` when enabled, `false` when disabled/absent).
 pub fn set_autostart_in_subkey(
@@ -79,68 +136,52 @@ pub fn set_autostart_in_subkey(
         ));
     }
 
-    let subkey_w = HSTRING::from(subkey);
-    let value_name_w = HSTRING::from(value_name);
-
     if enabled {
         let exe = studio_exe.ok_or_else(|| {
             HostError::InvalidInput("studio_exe is required when enabling autostart".into())
         })?;
         let command = format_autostart_command(exe)?;
-        let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
-        let byte_len = wide
-            .len()
-            .checked_mul(std::mem::size_of::<u16>())
-            .ok_or_else(|| HostError::InvalidInput("autostart command is too long".into()))?;
-        let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), byte_len) };
-
-        let mut hkey = HKEY::default();
-        let open_status = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                &subkey_w,
-                0,
-                None,
-                REG_OPTION_NON_VOLATILE,
-                KEY_SET_VALUE,
-                None,
-                &mut hkey,
-                None,
-            )
-        };
-        if open_status != ERROR_SUCCESS {
-            return Err(registry_error("RegCreateKeyExW(HKCU)", open_status));
-        }
-        let _key_guard = RegKeyGuard(hkey);
-
-        let set_status =
-            unsafe { RegSetValueExW(hkey, &value_name_w, 0, REG_SZ, Some(bytes)) };
-        if set_status != ERROR_SUCCESS {
-            return Err(registry_error("RegSetValueExW(HKCU)", set_status));
-        }
+        write_reg_sz_value(subkey, value_name, &command)?;
         Ok(true)
     } else {
-        let mut hkey = HKEY::default();
-        let open_status =
-            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey_w, 0, KEY_SET_VALUE, &mut hkey) };
-        if open_status == ERROR_FILE_NOT_FOUND || open_status == ERROR_PATH_NOT_FOUND {
-            return Ok(false);
-        }
-        if open_status != ERROR_SUCCESS {
-            return Err(registry_error("RegOpenKeyExW(HKCU)", open_status));
-        }
-        let _key_guard = RegKeyGuard(hkey);
-
-        let delete_status = unsafe { RegDeleteValueW(hkey, &value_name_w) };
-        if delete_status == ERROR_FILE_NOT_FOUND || delete_status == ERROR_SUCCESS {
-            return Ok(false);
-        }
-        Err(registry_error("RegDeleteValueW(HKCU)", delete_status))
+        delete_reg_value(subkey, value_name)?;
+        Ok(false)
     }
 }
 
-/// Checks whether a non-empty string autostart entry exists under `HKEY_CURRENT_USER\<subkey>`.
-pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, HostError> {
+/// Restores a previously captured autostart command string (or removes the value when `None`)
+/// strictly under `HKEY_CURRENT_USER\<subkey>`.
+pub fn restore_autostart_command_in_subkey(
+    subkey: &str,
+    value_name: &str,
+    command: Option<&str>,
+) -> Result<(), HostError> {
+    validate_registry_arg("registry subkey", subkey)?;
+    validate_registry_arg("registry value name", value_name)?;
+    if subkey.starts_with('\\') || subkey.ends_with('\\') {
+        return Err(HostError::InvalidInput(
+            "registry subkey must not start or end with a backslash".into(),
+        ));
+    }
+
+    match command {
+        Some(cmd) if !cmd.trim().is_empty() => {
+            if cmd.contains('\0') {
+                return Err(HostError::InvalidInput(
+                    "autostart command must not contain NUL characters".into(),
+                ));
+            }
+            write_reg_sz_value(subkey, value_name, cmd)
+        }
+        _ => delete_reg_value(subkey, value_name),
+    }
+}
+
+/// Reads the current non-empty string autostart command under `HKEY_CURRENT_USER\<subkey>`.
+pub fn get_autostart_command_in_subkey(
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, HostError> {
     validate_registry_arg("registry subkey", subkey)?;
     validate_registry_arg("registry value name", value_name)?;
     if subkey.starts_with('\\') || subkey.ends_with('\\') {
@@ -156,7 +197,7 @@ pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, H
     let open_status =
         unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey_w, 0, KEY_QUERY_VALUE, &mut hkey) };
     if open_status == ERROR_FILE_NOT_FOUND || open_status == ERROR_PATH_NOT_FOUND {
-        return Ok(false);
+        return Ok(None);
     }
     if open_status != ERROR_SUCCESS {
         return Err(registry_error("RegOpenKeyExW(HKCU)", open_status));
@@ -177,16 +218,16 @@ pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, H
             )
         };
         if probe_status == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         if probe_status != ERROR_SUCCESS {
             return Err(registry_error("RegQueryValueExW(HKCU probe)", probe_status));
         }
         if val_type != REG_SZ && val_type != REG_EXPAND_SZ {
-            return Ok(false);
+            return Ok(None);
         }
         if data_len == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         if data_len > MAX_REGISTRY_VALUE_BYTES {
             return Err(HostError::Registry(format!(
@@ -210,13 +251,13 @@ pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, H
             continue;
         }
         if read_status == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         if read_status != ERROR_SUCCESS {
             return Err(registry_error("RegQueryValueExW(HKCU read)", read_status));
         }
         if val_type != REG_SZ && val_type != REG_EXPAND_SZ {
-            return Ok(false);
+            return Ok(None);
         }
 
         let valid_bytes = actual_len.min(buf.len() as u32) as usize;
@@ -229,12 +270,17 @@ pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, H
             wide.push(unit);
         }
         let decoded = String::from_utf16_lossy(&wide);
-        return Ok(!decoded.trim().is_empty());
+        return Ok((!decoded.trim().is_empty()).then_some(decoded));
     }
 
     Err(HostError::Registry(
         "RegQueryValueExW(HKCU) exceeded retry limit due to concurrent modification".into(),
     ))
+}
+
+/// Checks whether a non-empty string autostart entry exists under `HKEY_CURRENT_USER\<subkey>`.
+pub fn get_autostart_in_subkey(subkey: &str, value_name: &str) -> Result<bool, HostError> {
+    Ok(get_autostart_command_in_subkey(subkey, value_name)?.is_some())
 }
 
 /// Enables or disables AppKiln launch-at-sign-in under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AppKiln`.

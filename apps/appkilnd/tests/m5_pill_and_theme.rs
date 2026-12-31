@@ -1,7 +1,9 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use kiln_core::{AppRecord, AppState, KilnManifest, KilnRoot, RegistryDb};
-use kiln_host::{get_autostart_in_subkey, AUTOSTART_VALUE_NAME};
+use kiln_host::{
+    get_autostart_command_in_subkey, get_autostart_in_subkey, AUTOSTART_VALUE_NAME,
+};
 use kiln_ipc::IpcClient;
 use kiln_window::warm_clay_fallback_tokens;
 use serde_json::{json, Value};
@@ -666,6 +668,95 @@ async fn set_autostart_persists_settings_and_writes_isolated_hkcu_subkey() {
     assert_eq!(preserved["autostartEnabled"], false);
     assert!(!get_autostart_in_subkey(&subkey, AUTOSTART_VALUE_NAME).unwrap());
 
+    shutdown_daemon(client, daemon, daemon_pid).await;
+}
+
+#[tokio::test]
+async fn set_autostart_rolls_back_registry_when_settings_save_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local_app_data = tmp.path().join("LocalAppData");
+    let root = tmp.path().join("Kiln");
+    let subkey = format!(r"Software\AppKilnTest\DaemonRollback_{}", Uuid::new_v4());
+    let _reg_guard = TestSubkeyGuard {
+        subkey: subkey.clone(),
+    };
+    let pipe = unique_pipe("autostart-rb");
+    let daemon = spawn_daemon(&pipe, None, &local_app_data, Some(&subkey), 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+
+    client
+        .call("set_kiln_root", json!({ "root": root.to_string_lossy() }))
+        .await
+        .unwrap();
+
+    let settings_path = root.join("config").join("settings.json");
+
+    // Case 1: false -> true with unwritable settings.json (replaced by a directory)
+    // must return an error AND roll back the newly created HKCU value.
+    fs::create_dir_all(&settings_path).unwrap();
+    let err_enable = client
+        .call(
+            "set_autostart",
+            json!({
+                "enabled": true,
+                "studio_exe": r"C:\Program Files\AppKiln\appkiln-studio.exe"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_enable.to_string().contains("settings.json"),
+        "expected settings.json save error, got: {err_enable}"
+    );
+    assert!(
+        !get_autostart_in_subkey(&subkey, AUTOSTART_VALUE_NAME).unwrap(),
+        "enable failure must roll back HKCU value to absent"
+    );
+
+    // Remove the blocking directory so enabling succeeds cleanly.
+    fs::remove_dir(&settings_path).unwrap();
+    let exe = r"C:\Program Files\AppKiln\appkiln-studio.exe";
+    let enabled = client
+        .call(
+            "set_autostart",
+            json!({ "enabled": true, "studio_exe": exe }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enabled["autostartEnabled"], true);
+    let expected_cmd = format!("\"{exe}\" --minimized-to-pill");
+    assert_eq!(
+        get_autostart_command_in_subkey(&subkey, AUTOSTART_VALUE_NAME)
+            .unwrap()
+            .as_deref(),
+        Some(expected_cmd.as_str())
+    );
+
+    // Case 2: true -> false (no studio_exe supplied) with unwritable settings.json
+    // must return an error AND restore the exact previous HKCU command verbatim.
+    fs::remove_file(&settings_path).unwrap();
+    fs::create_dir_all(&settings_path).unwrap();
+    let err_disable = client
+        .call("set_autostart", json!({ "enabled": false }))
+        .await
+        .unwrap_err();
+    assert!(
+        err_disable.to_string().contains("settings.json"),
+        "expected settings.json save error, got: {err_disable}"
+    );
+    assert_eq!(
+        get_autostart_command_in_subkey(&subkey, AUTOSTART_VALUE_NAME)
+            .unwrap()
+            .as_deref(),
+        Some(expected_cmd.as_str()),
+        "disable failure must restore previous HKCU command verbatim"
+    );
+
+    fs::remove_dir(&settings_path).unwrap();
     shutdown_daemon(client, daemon, daemon_pid).await;
 }
 

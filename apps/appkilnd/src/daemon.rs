@@ -19,9 +19,10 @@ use kiln_core::{
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
-    create_app_shortcuts, ensure_app_icon, inspect_storage_usage, prune_disk_saver,
-    remove_shortcuts, set_autostart_in_subkey, HostError, IconSource, ShortcutOptions,
-    ShortcutRequest, ShortcutRoots, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
+    create_app_shortcuts, ensure_app_icon, get_autostart_command_in_subkey,
+    inspect_storage_usage, prune_disk_saver, remove_shortcuts,
+    restore_autostart_command_in_subkey, set_autostart_in_subkey, HostError, IconSource,
+    ShortcutOptions, ShortcutRequest, ShortcutRoots, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
 };
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandbox};
@@ -858,11 +859,18 @@ impl DaemonHandler {
         let studio_exe_override = optional_trimmed_str(&params, "studio_exe")?;
 
         let _autostart_guard = self.autostart_lock.lock().await;
-        {
+        let _in_flight_guard = {
             let mut state = self.state.lock().await;
+            if self.supervisor.is_shutting_down() {
+                return Err(RpcError::invalid_request("daemon is shutting down"));
+            }
             state.touch_activity();
             let _ = require_context(&state)?;
-        }
+            self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+            InFlightGuard {
+                counter: Arc::clone(&self.in_flight_host_ops),
+            }
+        };
 
         let studio_exe = if enabled {
             match studio_exe_override {
@@ -877,8 +885,16 @@ impl DaemonHandler {
             .clone()
             .unwrap_or_else(|| AUTOSTART_RUN_SUBKEY.to_string());
 
-        let actual_enabled = tokio::task::spawn_blocking(move || {
-            set_autostart_in_subkey(&subkey, AUTOSTART_VALUE_NAME, enabled, studio_exe.as_deref())
+        let subkey_for_write = subkey.clone();
+        let (prev_command, actual_enabled) = tokio::task::spawn_blocking(move || {
+            let prev = get_autostart_command_in_subkey(&subkey_for_write, AUTOSTART_VALUE_NAME)?;
+            let next_state = set_autostart_in_subkey(
+                &subkey_for_write,
+                AUTOSTART_VALUE_NAME,
+                enabled,
+                studio_exe.as_deref(),
+            )?;
+            Ok::<_, HostError>((prev, next_state))
         })
         .await
         .map_err(|e| RpcError::internal(format!("autostart task failed: {e}")))?
@@ -887,22 +903,53 @@ impl DaemonHandler {
             other => RpcError::internal(format!("failed to update autostart registry: {other}")),
         })?;
 
-        let next = {
+        let save_result = {
             let mut state = self.state.lock().await;
             let ctx = require_context_mut(&mut state)?;
             let mut next = ctx.settings.clone();
             next.autostart_enabled = actual_enabled;
             let settings_path = settings_file_path(&ctx.root);
-            next.save(&settings_path)
-                .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
-            ctx.settings = next.clone();
-            *self
-                .settings_cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
-            self.supervisor.update_settings(next.clone());
-            state.touch_activity();
-            next
+            match next.save(&settings_path) {
+                Ok(()) => {
+                    ctx.settings = next.clone();
+                    *self
+                        .settings_cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+                    self.supervisor.update_settings(next.clone());
+                    state.touch_activity();
+                    Ok(next)
+                }
+                Err(err) => Err(format!("failed to save settings.json: {err}")),
+            }
+        };
+
+        let next = match save_result {
+            Ok(next) => next,
+            Err(save_err) => {
+                // Best-effort rollback so HKCU\...\Run\AppKiln never drifts from settings.json.
+                let rb_subkey = subkey;
+                let rb_res = tokio::task::spawn_blocking(move || {
+                    restore_autostart_command_in_subkey(
+                        &rb_subkey,
+                        AUTOSTART_VALUE_NAME,
+                        prev_command.as_deref(),
+                    )
+                })
+                .await;
+                match rb_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "appkilnd: failed to roll back autostart registry after settings save error: {err}"
+                        );
+                    }
+                    Err(join_err) => {
+                        eprintln!("appkilnd: autostart rollback task failed: {join_err}");
+                    }
+                }
+                return Err(RpcError::internal(save_err));
+            }
         };
 
         serde_json::to_value(next)
@@ -3506,6 +3553,19 @@ mod tests {
         // 7. Once everything is idle, Disk Saver runs cleanly.
         let ok = handler.handle_run_disk_saver().await.unwrap();
         assert_eq!(ok["reclaimed_bytes"], 0);
+
+        // 8. set_autostart rejects cleanly once shutdown has begun without touching registry.
+        supervisor.begin_shutdown();
+        let err = handler
+            .handle_set_autostart(json!({
+                "enabled": true,
+                "studio_exe": r"C:\Program Files\AppKiln\appkiln-studio.exe"
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("shutting down"), "unexpected error: {err}");
+        assert_eq!(handler.in_flight_host_ops.load(Ordering::SeqCst), 0);
 
         if let Some(server) = gateway.take() {
             server.shutdown().await;

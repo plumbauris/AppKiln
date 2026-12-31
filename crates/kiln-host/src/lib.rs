@@ -4,8 +4,9 @@ pub mod icon;
 pub mod shortcut;
 
 pub use autostart::{
-    format_autostart_command, get_autostart_in_subkey, is_user_autostart_enabled,
-    set_autostart_in_subkey, set_user_autostart, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
+    format_autostart_command, get_autostart_command_in_subkey, get_autostart_in_subkey,
+    is_user_autostart_enabled, restore_autostart_command_in_subkey, set_autostart_in_subkey,
+    set_user_autostart, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
 };
 pub use disk_saver::{
     inspect_storage_usage, prune_disk_saver, AppStorageEntry, DiskSaverReport, StorageBreakdown,
