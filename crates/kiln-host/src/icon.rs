@@ -1,6 +1,7 @@
 use crate::{is_reparse_or_symlink, write_atomic, HostError};
 use kiln_core::validate_app_id;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +11,38 @@ const MAX_PNG_DIMENSION: u32 = 4096;
 const MAX_PNG_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const FALLBACK_CANVAS_SIZE: u32 = 256;
 const ICON_SIZES: &[u32] = &[16, 32, 48, 256];
+const MAX_DISCOVERY_DEPTH: usize = 4;
+const MAX_DISCOVERY_ENTRIES: usize = 1024;
+
+const SKIP_DISCOVERY_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    "target",
+    "dist",
+    "out",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    "__pycache__",
+    ".pytest_cache",
+    "test",
+    "tests",
+    "__tests__",
+    "docs",
+    "doc",
+    "documentation",
+    "documentation_images",
+    "screenshots",
+    "examples",
+    "example",
+    "fixtures",
+    "testdata",
+    "vendor",
+    "third_party",
+];
 
 const ICO_CANDIDATES: &[&str] = &[
     "public/favicon.ico",
@@ -108,6 +141,11 @@ pub fn ensure_app_icon(
                     }
                 }
             }
+
+            if let Some((ico_bytes, source)) = discover_nested_workspace_icon(&workspace_dir) {
+                write_atomic(&icon_path, &ico_bytes)?;
+                return Ok(AppIconResult { icon_path, source });
+            }
         }
     }
 
@@ -117,6 +155,210 @@ pub fn ensure_app_icon(
         icon_path,
         source: IconSource::GeneratedFallback,
     })
+}
+
+/// Returns `true` when `<sandbox_dir>/.kiln/icon.ico` exists and its bytes match
+/// the procedurally generated kiln-arch fallback icon for `app_id`.
+pub fn is_generated_fallback_icon(sandbox_dir: &Path, app_id: &str) -> bool {
+    if validate_app_id(app_id).is_err() {
+        return false;
+    }
+    let icon_path = sandbox_dir.join(".kiln").join("icon.ico");
+    let Ok(meta) = fs::symlink_metadata(&icon_path) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(existing) = fs::read(&icon_path) else {
+        return false;
+    };
+    let Ok(expected) = generate_fallback_ico(app_id) else {
+        return false;
+    };
+    existing == expected
+}
+
+fn discover_nested_workspace_icon(workspace_dir: &Path) -> Option<(Vec<u8>, IconSource)> {
+    let canon_ws = fs::canonicalize(workspace_dir).ok()?;
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((workspace_dir.to_path_buf(), 0));
+
+    let mut ico_candidates: Vec<((u8, u8, usize, usize, String), PathBuf)> = Vec::new();
+    let mut png_candidates: Vec<((u8, usize, usize, String), PathBuf)> = Vec::new();
+    let mut scanned = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        children.sort();
+
+        for path in children {
+            scanned += 1;
+            if scanned > MAX_DISCOVERY_ENTRIES {
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) {
+                continue;
+            }
+            let name_lc = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if name_lc.is_empty() {
+                continue;
+            }
+
+            if meta.is_dir() {
+                if depth < MAX_DISCOVERY_DEPTH
+                    && !name_lc.starts_with('.')
+                    && !SKIP_DISCOVERY_DIRS.contains(&name_lc.as_str())
+                {
+                    queue.push_back((path, depth + 1));
+                }
+                continue;
+            }
+
+            if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_FILE_BYTES {
+                continue;
+            }
+
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            let rel_key = path
+                .strip_prefix(workspace_dir)
+                .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+                .unwrap_or_else(|_| name_lc.clone());
+
+            match ext.as_deref() {
+                Some("ico") => {
+                    let name_rank = if name_lc.contains("favicon")
+                        || name_lc.contains("icon")
+                        || name_lc.contains("logo")
+                        || name_lc.contains("app")
+                    {
+                        0u8
+                    } else {
+                        1u8
+                    };
+                    let platform_rank = if name_lc.contains("windows") || name_lc.contains("win") {
+                        0u8
+                    } else if name_lc.contains("mac")
+                        || name_lc.contains("osx")
+                        || name_lc.contains("linux")
+                    {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    ico_candidates.push((
+                        (name_rank, platform_rank, depth, rel_key.len(), rel_key),
+                        path,
+                    ));
+                }
+                Some("png") => {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if is_excluded_png_stem(&stem) {
+                        continue;
+                    }
+                    let rank = if stem.contains("favicon")
+                        || stem.contains("apple-touch-icon")
+                        || stem.contains("appicon")
+                        || stem.contains("app-icon")
+                        || stem.contains("app_icon")
+                        || stem == "icon"
+                        || stem.ends_with("_icon")
+                        || stem.ends_with("-icon")
+                    {
+                        0u8
+                    } else if stem.contains("logo") {
+                        1u8
+                    } else {
+                        continue;
+                    };
+                    png_candidates.push(((rank, depth, rel_key.len(), rel_key), path));
+                }
+                _ => {}
+            }
+        }
+        if scanned > MAX_DISCOVERY_ENTRIES {
+            break;
+        }
+    }
+
+    ico_candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, path) in ico_candidates {
+        let Ok(canon_file) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_ws) {
+            continue;
+        }
+        if let Ok(bytes) = read_bounded_regular_file(&path) {
+            if is_valid_ico(&bytes) {
+                return Some((bytes, IconSource::ExtractedIco));
+            }
+        }
+    }
+
+    png_candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, path) in png_candidates {
+        let Ok(canon_file) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_ws) {
+            continue;
+        }
+        if let Ok(bytes) = read_bounded_regular_file(&path) {
+            if is_square_icon_png(&bytes) {
+                if let Ok(ico_bytes) = convert_png_bytes_to_ico(&bytes) {
+                    return Some((ico_bytes, IconSource::ConvertedPng));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn is_excluded_png_stem(stem: &str) -> bool {
+    const EXCLUDED: &[&str] = &[
+        "screenshot",
+        "banner",
+        "preview",
+        "demo",
+        "diagram",
+        "placeholder",
+        "mock",
+        "splash",
+        "hero",
+    ];
+    EXCLUDED.iter().any(|word| stem.contains(word))
+}
+
+fn is_square_icon_png(bytes: &[u8]) -> bool {
+    let decoder = png::Decoder::new(BufReader::new(Cursor::new(bytes)));
+    let Ok(reader) = decoder.read_info() else {
+        return false;
+    };
+    let info = reader.info();
+    let w = info.width;
+    let h = info.height;
+    let min_dim = w.min(h);
+    let max_dim = w.max(h);
+    min_dim >= 32 && max_dim <= 2048 && max_dim.saturating_mul(2) <= min_dim.saturating_mul(3)
 }
 
 fn ensure_safe_output_path(sandbox_dir: &Path) -> Result<PathBuf, HostError> {

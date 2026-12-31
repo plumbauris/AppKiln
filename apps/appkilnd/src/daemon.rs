@@ -21,7 +21,7 @@ use kiln_core::{
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
     create_app_shortcuts, ensure_app_icon, get_autostart_command_in_subkey,
-    inspect_storage_usage, prune_disk_saver, remove_shortcuts,
+    inspect_storage_usage, is_generated_fallback_icon, prune_disk_saver, remove_shortcuts,
     restore_autostart_command_in_subkey, set_autostart_in_subkey, HostError, IconSource,
     ShortcutOptions, ShortcutRequest, ShortcutRoots, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
 };
@@ -293,6 +293,7 @@ struct DaemonHandler {
     disk_saver_gate: tokio::sync::RwLock<()>,
     theme_tokens_cache: Mutex<Option<WallpaperThemeTokens>>,
     settings_cache: Arc<StdMutex<Settings>>,
+    icon_upgrade_checked: Arc<StdMutex<HashSet<String>>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
 }
@@ -908,23 +909,32 @@ impl DaemonHandler {
                         .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?
                 };
                 let running_for_build = running_set.clone();
+                let upgrade_checked = Arc::clone(&self.icon_upgrade_checked);
                 let entries = tokio::task::spawn_blocking(move || {
                     records
                         .into_iter()
                         .map(|rec| {
                             let icon_data_url = root.try_sandbox_dir(&rec.id).ok().and_then(|sb| {
-                                if let Some(url) = read_safe_icon_data_url(&sb) {
-                                    return Some(url);
+                                let can_extract =
+                                    matches!(rec.state, AppState::Draft | AppState::Installed);
+                                if can_extract {
+                                    if !has_any_kiln_icon_file(&sb) {
+                                        let _ = ensure_app_icon(&sb, &rec.id, &rec.name, None);
+                                    } else if fs::symlink_metadata(sb.join(".kiln").join("icon.png"))
+                                        .is_err()
+                                    {
+                                        let should_check = {
+                                            let mut guard = upgrade_checked
+                                                .lock()
+                                                .unwrap_or_else(|p| p.into_inner());
+                                            guard.insert(rec.id.clone())
+                                        };
+                                        if should_check && is_generated_fallback_icon(&sb, &rec.id) {
+                                            let _ = ensure_app_icon(&sb, &rec.id, &rec.name, None);
+                                        }
+                                    }
                                 }
-                                // Lazily extract .kiln/icon.ico for existing Draft/Installed apps
-                                // only when neither icon.png nor icon.ico exists yet on disk.
-                                if matches!(rec.state, AppState::Draft | AppState::Installed)
-                                    && !has_any_kiln_icon_file(&sb)
-                                {
-                                    let _ = ensure_app_icon(&sb, &rec.id, &rec.name, None);
-                                    return read_safe_icon_data_url(&sb);
-                                }
-                                None
+                                read_safe_icon_data_url(&sb)
                             });
                             let running = running_for_build.contains(&rec.id);
                             PillAppEntry {
@@ -2744,6 +2754,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         disk_saver_gate: tokio::sync::RwLock::new(()),
         theme_tokens_cache: Mutex::new(None),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
+        icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
             context: initial_context,
@@ -3606,6 +3617,7 @@ mod tests {
             disk_saver_gate: tokio::sync::RwLock::new(()),
             theme_tokens_cache: Mutex::new(None),
             settings_cache: Arc::new(StdMutex::new(initial_settings)),
+            icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
             shutdown,
             state: Mutex::new(DaemonState {
                 context: Some(ctx),

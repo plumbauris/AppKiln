@@ -1,9 +1,9 @@
 use kiln_core::{KilnRoot, Settings};
 use kiln_host::{
-    create_app_shortcuts, ensure_app_icon, inspect_storage_usage, prune_disk_saver,
-    read_shortcut_info, remove_shortcuts, sanitize_shortcut_stem, AppStorageEntry,
-    DiskSaverReport, HostError, IconSource, ShortcutOptions, ShortcutRequest, ShortcutRoots,
-    StorageBreakdown,
+    create_app_shortcuts, ensure_app_icon, inspect_storage_usage, is_generated_fallback_icon,
+    prune_disk_saver, read_shortcut_info, remove_shortcuts, sanitize_shortcut_stem,
+    AppStorageEntry, DiskSaverReport, HostError, IconSource, ShortcutOptions, ShortcutRequest,
+    ShortcutRoots, StorageBreakdown,
 };
 use kiln_sandbox::{ArchiveType, RuntimeAsset, RuntimeCatalog, RuntimeKind, RuntimeManager};
 use std::collections::HashMap;
@@ -358,6 +358,22 @@ fn icon_pipeline_extracts_ico_converts_png_generates_fallback_and_blocks_symlink
         ensure_app_icon(&sb_empty, "fbapp01", "FallbackApp", Some("../external_icons/favicon.ico"))
             .unwrap_err();
     assert!(matches!(err_traversal, HostError::PathEscape(_)));
+
+    // (e) Nested package icon (e.g. CustomTkinter_icon_Windows.ico) is discovered automatically
+    let sb_nested = tmp.path().join("sb_nested");
+    let nested_ico = sb_nested.join("workspace/customtkinter/assets/icons/CustomTkinter_icon_Windows.ico");
+    write_test_ico(&nested_ico, 32, [20, 110, 220, 255]);
+    // Wide banner logo must not beat a real nested .ico
+    write_test_png(
+        &sb_nested.join("workspace/documentation_images/CustomTkinter_logo_dark.png"),
+        400,
+        100,
+        [30, 30, 30, 255],
+    );
+    let res_nested = ensure_app_icon(&sb_nested, "ctkapp1", "CustomTkinter", None).unwrap();
+    assert_eq!(res_nested.source, IconSource::ExtractedIco);
+    assert!(!is_generated_fallback_icon(&sb_nested, "ctkapp1"));
+    assert!(is_generated_fallback_icon(&sb_empty, "fbapp01"));
 
     // Exact serde snake_case contract
     assert_eq!(

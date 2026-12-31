@@ -11,7 +11,7 @@ pub use autostart::{
 pub use disk_saver::{
     inspect_storage_usage, prune_disk_saver, AppStorageEntry, DiskSaverReport, StorageBreakdown,
 };
-pub use icon::{ensure_app_icon, AppIconResult, IconSource};
+pub use icon::{ensure_app_icon, is_generated_fallback_icon, AppIconResult, IconSource};
 pub use shortcut::{
     create_app_shortcuts, read_shortcut_info, remove_shortcuts, sanitize_shortcut_stem,
     ShortcutMetadata, ShortcutOptions, ShortcutRequest, ShortcutRoots,
