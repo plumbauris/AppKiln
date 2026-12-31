@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
@@ -167,12 +166,7 @@ impl TrayController {
             .show_menu_on_left_click(false)
             .on_menu_event(|app, event| match event.id().as_ref() {
                 MENU_TOGGLE_PILL_ID => handle_toggle_pill_action(app),
-                MENU_OPEN_STUDIO_ID => {
-                    let handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        show_or_create_studio_window(&handle, None);
-                    });
-                }
+                MENU_OPEN_STUDIO_ID => show_or_create_studio_window(app, None),
                 MENU_QUIT_APP_ID => {
                     if let Some(state) = app.try_state::<StudioState>() {
                         state.set_explicit_quit(true);
@@ -261,10 +255,7 @@ fn handle_tray_left_click(app_handle: &AppHandle) {
             return;
         }
     }
-    let handle = app_handle.clone();
-    tauri::async_runtime::spawn(async move {
-        show_or_create_studio_window(&handle, None);
-    });
+    show_or_create_studio_window(app_handle, None);
 }
 
 fn handle_toggle_pill_action(app_handle: &AppHandle) {
@@ -272,17 +263,11 @@ fn handle_toggle_pill_action(app_handle: &AppHandle) {
         .try_state::<StudioState>()
         .map(|s| s.lifecycle_inputs());
     let Some(inputs) = lifecycle else {
-        let handle = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            show_or_create_studio_window(&handle, None);
-        });
+        show_or_create_studio_window(app_handle, None);
         return;
     };
     if !inputs.kiln_root_configured {
-        let handle = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            show_or_create_studio_window(&handle, None);
-        });
+        show_or_create_studio_window(app_handle, None);
         return;
     }
     if inputs.pill_enabled {
@@ -333,32 +318,52 @@ pub fn apply_main_backdrop(app_handle: &AppHandle) {
 }
 
 pub fn show_or_create_studio_window(app_handle: &AppHandle, action: Option<String>) {
+    if let Some(state) = app_handle.try_state::<StudioState>() {
+        if state.lifecycle_inputs().explicit_quit {
+            return;
+        }
+        // Cancel any pending CloseRequested destroy queued before this reopen request.
+        state.bump_main_close_gen();
+    }
+    let normalized_action = action
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let handle = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        show_or_create_studio_window_on_main_thread(&handle, normalized_action);
+    });
+}
+
+fn show_or_create_studio_window_on_main_thread(app_handle: &AppHandle, action: Option<String>) {
     if app_handle
         .try_state::<StudioState>()
         .is_some_and(|s| s.lifecycle_inputs().explicit_quit)
     {
         return;
     }
-    let normalized_action = action
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
 
     if let Some(existing) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
         apply_main_backdrop(app_handle);
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
-        if let Some(act) = normalized_action {
-            let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, EVENT_STUDIO_ACTION, json!({ "action": act }));
+        if let Some(act) = action {
+            let _ = app_handle.emit_to(
+                MAIN_WINDOW_LABEL,
+                EVENT_STUDIO_ACTION,
+                json!({ "action": act }),
+            );
         }
         return;
     }
 
-    if let (Some(state), Some(act)) = (app_handle.try_state::<StudioState>(), normalized_action) {
+    // Store action for deterministic consumption by `take_pending_studio_action` on cold mount.
+    let stored_action = action.is_some();
+    if let (Some(state), Some(act)) = (app_handle.try_state::<StudioState>(), action) {
         state.set_pending_studio_action(Some(act));
     }
 
-    let handle_for_load = app_handle.clone();
     let built = WebviewWindowBuilder::new(
         app_handle,
         MAIN_WINDOW_LABEL,
@@ -369,19 +374,6 @@ pub fn show_or_create_studio_window(app_handle: &AppHandle, action: Option<Strin
     .min_inner_size(820.0, 600.0)
     .resizable(true)
     .visible(false)
-    .on_page_load(move |_window, payload| {
-        if payload.event() == PageLoadEvent::Finished {
-            if let Some(state) = handle_for_load.try_state::<StudioState>() {
-                if let Some(act) = state.take_pending_studio_action() {
-                    let _ = handle_for_load.emit_to(
-                        MAIN_WINDOW_LABEL,
-                        EVENT_STUDIO_ACTION,
-                        json!({ "action": act }),
-                    );
-                }
-            }
-        }
-    })
     .build();
 
     match built {
@@ -398,6 +390,11 @@ pub fn show_or_create_studio_window(app_handle: &AppHandle, action: Option<Strin
             let _ = win.set_focus();
         }
         Err(err) => {
+            if stored_action && app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+                if let Some(state) = app_handle.try_state::<StudioState>() {
+                    state.set_pending_studio_action(None);
+                }
+            }
             eprintln!("appkiln-studio warning: failed to recreate main window: {err}");
         }
     }

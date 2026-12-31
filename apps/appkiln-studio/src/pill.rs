@@ -15,9 +15,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -360,6 +363,46 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Computes the deterministic per-pipe named mutex name used for cold-start single-instance locking.
+pub fn single_instance_mutex_name(pipe_name: &str) -> String {
+    format!("Local\\AppKilnStudio_{:016x}", fnv1a_64(pipe_name.as_bytes()))
+}
+
+/// Process-lifetime guard holding the per-pipe single-instance named mutex.
+pub struct SingleInstanceGuard {
+    handle: HANDLE,
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() && !self.handle.0.is_null() {
+            // SAFETY: `self.handle` was returned by `CreateMutexW` and is closed once on drop.
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+/// Attempts to acquire the per-pipe single-instance named mutex without blocking.
+///
+/// Returns `Ok(Some(guard))` for the primary instance, or `Ok(None)` when another instance
+/// already holds the mutex.
+pub fn try_acquire_single_instance(pipe_name: &str) -> Result<Option<SingleInstanceGuard>, String> {
+    let mutex_name = to_wide_null(&single_instance_mutex_name(pipe_name));
+    // SAFETY: `mutex_name` is null-terminated UTF-16 living across `CreateMutexW`.
+    let handle = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }
+        .map_err(|e| format!("CreateMutexW failed: {e}"))?;
+    let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if already_exists {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Ok(None);
+    }
+    Ok(Some(SingleInstanceGuard { handle }))
+}
+
 /// Checks whether another Studio instance owns the message-only window for `pipe_name`.
 ///
 /// Returns `true` when an existing instance was found (posting `WM_APP_SHOW_STUDIO`
@@ -387,6 +430,26 @@ pub fn notify_existing_instance(pipe_name: &str, minimized_to_pill: bool) -> boo
         let _ = unsafe { PostMessageW(hwnd, WM_APP_SHOW_STUDIO, WPARAM(0), LPARAM(0)) };
     }
     true
+}
+
+/// Polls for the primary instance's message-only window up to `timeout` after losing the
+/// cold-start single-instance mutex race (e.g., while instance #1 is starting `appkilnd`).
+pub fn notify_existing_instance_with_retry(
+    pipe_name: &str,
+    minimized_to_pill: bool,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if notify_existing_instance(pipe_name, minimized_to_pill) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll_interval);
+    }
 }
 
 /// Reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`.
@@ -454,6 +517,14 @@ struct PillInner {
     last_expand_at: Option<Instant>,
     blur_seq: u64,
     theme_refresh_seq: u64,
+    window_gen: u64,
+}
+
+impl PillInner {
+    fn bump_window_gen(&mut self) -> u64 {
+        self.window_gen = self.window_gen.wrapping_add(1);
+        self.window_gen
+    }
 }
 
 pub struct PillWindowController {
@@ -472,6 +543,7 @@ impl PillWindowController {
                 last_expand_at: None,
                 blur_seq: 0,
                 theme_refresh_seq: 0,
+                window_gen: 0,
             }),
         }
     }
@@ -542,7 +614,7 @@ impl PillWindowController {
         settings: &Settings,
     ) -> PillStateSnapshot {
         let should_enable = kiln_root_configured && settings.pill_enabled;
-        let (hotkey_changed, msg_hwnd, snapshot, visual_state, enabled_now) = {
+        let (hotkey_changed, msg_hwnd, snapshot, gen, enabled_now) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let prev_enabled = inner.sm.enabled;
             let hotkey_changed = inner.sm.set_hotkey(settings.pill_hotkey.clone())
@@ -552,20 +624,17 @@ impl PillWindowController {
             if should_enable && inner.sm.expanded {
                 inner.last_expand_at = Some(Instant::now());
             }
+            let gen = inner.bump_window_gen();
             (
                 hotkey_changed,
                 inner.msg_hwnd,
                 inner.sm.snapshot(),
-                inner.sm.visual_state(),
+                gen,
                 inner.sm.enabled,
             )
         };
 
-        if enabled_now {
-            self.ensure_pill_window(app_handle, visual_state, snapshot.visible, snapshot.expanded);
-        } else {
-            destroy_pill_window(app_handle);
-        }
+        self.schedule_reconcile(app_handle, gen, snapshot.expanded);
 
         if msg_hwnd != 0 {
             post_msg_hwnd(msg_hwnd, WM_APP_UPDATE_WATCHERS);
@@ -577,7 +646,6 @@ impl PillWindowController {
             }
         }
 
-        emit_pill_state(app_handle, &snapshot);
         snapshot
     }
 
@@ -594,7 +662,7 @@ impl PillWindowController {
         app_handle: &AppHandle,
         explicit: Option<bool>,
     ) -> PillStateSnapshot {
-        let (changed, snapshot, visual_state, should_position) = {
+        let (changed, gen, snapshot, should_focus) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let changed = match explicit {
                 Some(expanded) => inner.sm.set_expanded(expanded),
@@ -606,19 +674,16 @@ impl PillWindowController {
             } else if !inner.sm.expanded {
                 inner.blur_seq = inner.blur_seq.wrapping_add(1);
             }
-            (
-                changed,
-                inner.sm.snapshot(),
-                inner.sm.visual_state(),
-                inner.sm.enabled && !inner.sm.fullscreen_hidden,
-            )
+            let gen = if changed {
+                inner.bump_window_gen()
+            } else {
+                inner.window_gen
+            };
+            (changed, gen, inner.sm.snapshot(), inner.sm.expanded)
         };
 
-        if changed && should_position {
-            self.ensure_pill_window(app_handle, visual_state, snapshot.visible, snapshot.expanded);
-            emit_pill_state(app_handle, &snapshot);
-        } else if changed {
-            emit_pill_state(app_handle, &snapshot);
+        if changed {
+            self.schedule_reconcile(app_handle, gen, should_focus);
         }
         snapshot
     }
@@ -628,20 +693,19 @@ impl PillWindowController {
         app_handle: &AppHandle,
         revealed: bool,
     ) -> PillStateSnapshot {
-        let (changed, snapshot, visual_state, should_position) = {
+        let (changed, gen, snapshot) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let changed = inner.sm.set_hover_revealed(revealed);
-            (
-                changed,
-                inner.sm.snapshot(),
-                inner.sm.visual_state(),
-                inner.sm.enabled && !inner.sm.fullscreen_hidden && !inner.sm.expanded,
-            )
+            let gen = if changed {
+                inner.bump_window_gen()
+            } else {
+                inner.window_gen
+            };
+            (changed, gen, inner.sm.snapshot())
         };
 
-        if changed && should_position {
-            self.ensure_pill_window(app_handle, visual_state, snapshot.visible, false);
-            emit_pill_state(app_handle, &snapshot);
+        if changed {
+            self.schedule_reconcile(app_handle, gen, false);
         }
         snapshot
     }
@@ -666,27 +730,33 @@ impl PillWindowController {
         let handle = app_handle.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(BLUR_COLLAPSE_DEBOUNCE_MS)).await;
-            let should_collapse = {
-                let inner = controller.inner.lock().unwrap_or_else(|p| p.into_inner());
-                if inner.shutting_down || inner.blur_seq != seq || !inner.sm.expanded {
-                    false
-                } else {
+            let main_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if main_handle
+                    .get_webview_window(PILL_WINDOW_LABEL)
+                    .is_some_and(|w| w.is_focused().unwrap_or(false))
+                {
+                    return;
+                }
+                let next_gen = {
+                    let mut inner = controller.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    if inner.shutting_down || inner.blur_seq != seq || !inner.sm.expanded {
+                        return;
+                    }
                     let elapsed_ms = inner
                         .last_expand_at
                         .map_or(u128::MAX, |t| t.elapsed().as_millis());
-                    inner.sm.should_collapse_on_blur(elapsed_ms)
-                }
-            };
-            if !should_collapse {
-                return;
-            }
-            if handle
-                .get_webview_window(PILL_WINDOW_LABEL)
-                .is_some_and(|w| w.is_focused().unwrap_or(false))
-            {
-                return;
-            }
-            controller.set_expanded(&handle, false);
+                    if !inner.sm.should_collapse_on_blur(elapsed_ms) {
+                        return;
+                    }
+                    if !inner.sm.set_expanded(false) {
+                        return;
+                    }
+                    inner.blur_seq = inner.blur_seq.wrapping_add(1);
+                    inner.bump_window_gen()
+                };
+                controller.reconcile_pill_window_on_main_thread(&main_handle, next_gen, false);
+            });
         });
     }
 
@@ -697,6 +767,9 @@ impl PillWindowController {
             inner.sm.visible = false;
             inner.sm.expanded = false;
             inner.sm.hover_revealed = false;
+            if changed {
+                inner.bump_window_gen();
+            }
             (changed, inner.sm.snapshot())
         };
         if changed {
@@ -705,33 +778,84 @@ impl PillWindowController {
     }
 
     fn apply_fullscreen_state(self: &Arc<Self>, app_handle: &AppHandle, occluded: bool) {
-        let (changed, snapshot, visual_state, enabled) = {
+        let (changed, gen) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if !inner.sm.enabled || inner.shutting_down {
                 return;
             }
             let changed = inner.sm.set_fullscreen_hidden(occluded);
-            (
-                changed,
-                inner.sm.snapshot(),
-                inner.sm.visual_state(),
-                inner.sm.enabled,
-            )
+            let gen = if changed {
+                inner.bump_window_gen()
+            } else {
+                inner.window_gen
+            };
+            (changed, gen)
         };
-        if !changed || !enabled {
+        if !changed {
             return;
         }
+        self.schedule_reconcile(app_handle, gen, false);
+    }
 
-        let handle = app_handle.clone();
+    /// Schedules pill window creation/reposition/hide/destroy strictly on the Tauri main thread.
+    ///
+    /// Because `run_on_main_thread` executes FIFO and every reconciliation verifies
+    /// `inner.window_gen == expected_gen` before mutating or emitting, stale transitions
+    /// (e.g., an expand racing fullscreen occlusion, or disable->enable destroy races)
+    /// are safely dropped.
+    fn schedule_reconcile(self: &Arc<Self>, app_handle: &AppHandle, expected_gen: u64, focus_if_expanded: bool) {
         let controller = Arc::clone(self);
+        let handle = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
-            if occluded {
-                hide_pill_window_only(&handle);
-            } else {
-                controller.ensure_pill_window(&handle, visual_state, snapshot.visible, false);
-            }
-            emit_pill_state(&handle, &snapshot);
+            controller.reconcile_pill_window_on_main_thread(&handle, expected_gen, focus_if_expanded);
         });
+    }
+
+    fn reconcile_pill_window_on_main_thread(
+        &self,
+        app_handle: &AppHandle,
+        expected_gen: u64,
+        focus_if_expanded: bool,
+    ) {
+        let (enabled, visible, visual_state, focus, snapshot) = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.shutting_down || inner.window_gen != expected_gen {
+                return;
+            }
+            let should_focus = focus_if_expanded
+                && inner.sm.enabled
+                && inner.sm.visible
+                && inner.sm.expanded
+                && !inner.sm.fullscreen_hidden;
+            (
+                inner.sm.enabled,
+                inner.sm.visible,
+                inner.sm.visual_state(),
+                should_focus,
+                inner.sm.snapshot(),
+            )
+        };
+
+        if !enabled {
+            destroy_pill_window_on_main_thread(app_handle);
+        } else if !visible {
+            hide_pill_window_on_main_thread(app_handle);
+        } else {
+            self.ensure_and_position_pill_on_main_thread(
+                app_handle,
+                expected_gen,
+                visual_state,
+                focus,
+            );
+        }
+
+        let should_emit = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            !inner.shutting_down && inner.window_gen == expected_gen
+        };
+        if should_emit {
+            emit_pill_state(app_handle, &snapshot);
+        }
     }
 
     fn set_hotkey_registered(&self, app_handle: &AppHandle, registered: bool) {
@@ -790,18 +914,13 @@ impl PillWindowController {
         });
     }
 
-    fn ensure_pill_window(
+    fn ensure_and_position_pill_on_main_thread(
         &self,
         app_handle: &AppHandle,
+        expected_gen: u64,
         visual_state: PillVisualState,
-        visible: bool,
         focus: bool,
     ) {
-        if !visible {
-            hide_pill_window_only(app_handle);
-            return;
-        }
-
         let window = match app_handle.get_webview_window(PILL_WINDOW_LABEL) {
             Some(existing) => existing,
             None => {
@@ -854,6 +973,19 @@ impl PillWindowController {
             }
         };
 
+        // Re-check generation after `.build()` because WebView2 init pumps messages and a newer
+        // state transition (e.g., fullscreen occlusion or disable) may have superseded this op.
+        let still_current = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            !inner.shutting_down
+                && inner.window_gen == expected_gen
+                && inner.sm.enabled
+                && inner.sm.visible
+        };
+        if !still_current {
+            return;
+        }
+
         apply_pill_geometry(&window, app_handle, visual_state, focus);
     }
 
@@ -865,6 +997,7 @@ impl PillWindowController {
             inner.shutting_down = true;
             inner.blur_seq = inner.blur_seq.wrapping_add(1);
             inner.theme_refresh_seq = inner.theme_refresh_seq.wrapping_add(1);
+            inner.bump_window_gen();
             let hwnd = inner.msg_hwnd;
             inner.msg_hwnd = 0;
             (hwnd, inner.msg_thread.take())
@@ -888,7 +1021,7 @@ fn post_msg_hwnd(raw_hwnd: isize, msg: u32) {
     let _ = unsafe { PostMessageW(hwnd, msg, WPARAM(0), LPARAM(0)) };
 }
 
-fn hide_pill_window_only(app_handle: &AppHandle) {
+fn hide_pill_window_on_main_thread(app_handle: &AppHandle) {
     if let Some(window) = app_handle.get_webview_window(PILL_WINDOW_LABEL) {
         if let Ok(raw_hwnd) = window.hwnd() {
             let hwnd = HWND(raw_hwnd.0 as *mut c_void);
@@ -902,12 +1035,10 @@ fn hide_pill_window_only(app_handle: &AppHandle) {
     }
 }
 
-fn destroy_pill_window(app_handle: &AppHandle) {
+fn destroy_pill_window_on_main_thread(app_handle: &AppHandle) {
     if let Some(window) = app_handle.get_webview_window(PILL_WINDOW_LABEL) {
-        hide_pill_window_only(app_handle);
-        let _ = app_handle.run_on_main_thread(move || {
-            let _ = window.destroy();
-        });
+        hide_pill_window_on_main_thread(app_handle);
+        let _ = window.destroy();
     }
 }
 
@@ -1093,6 +1224,29 @@ fn teardown_msg_resources(ctx: &mut MsgThreadContext) {
     }
 }
 
+fn try_register_hotkey_with<F>(enabled: bool, spec: &str, mut register_fn: F) -> bool
+where
+    F: FnMut(ParsedHotkey) -> Result<(), String>,
+{
+    if !enabled {
+        return false;
+    }
+    let parsed = match parse_hotkey(spec) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("appkiln-studio warning: invalid pill hotkey: {err}");
+            return false;
+        }
+    };
+    match register_fn(parsed) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("appkiln-studio warning: RegisterHotKey('{spec}') failed: {err}");
+            false
+        }
+    }
+}
+
 fn update_hotkey_on_msg_thread() {
     let info = MSG_CTX.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -1102,28 +1256,12 @@ fn update_hotkey_on_msg_thread() {
             ctx.hotkey_registered = false;
         }
         let (enabled, spec) = ctx.controller.desired_hotkey();
-        let registered = if enabled {
-            match parse_hotkey(&spec) {
-                Ok(parsed) => {
-                    let mods = HOT_KEY_MODIFIERS(parsed.modifiers | MOD_NOREPEAT.0);
-                    match unsafe { RegisterHotKey(ctx.hwnd, PILL_HOTKEY_ID, mods, parsed.vk) } {
-                        Ok(()) => true,
-                        Err(err) => {
-                            eprintln!(
-                                "appkiln-studio warning: RegisterHotKey('{spec}') failed: {err}"
-                            );
-                            false
-                        }
-                    }
-                }
-                Err(err) => {
-                    eprintln!("appkiln-studio warning: invalid pill hotkey: {err}");
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        let hwnd = ctx.hwnd;
+        let registered = try_register_hotkey_with(enabled, &spec, |parsed| {
+            let mods = HOT_KEY_MODIFIERS(parsed.modifiers | MOD_NOREPEAT.0);
+            unsafe { RegisterHotKey(hwnd, PILL_HOTKEY_ID, mods, parsed.vk) }
+                .map_err(|err| err.to_string())
+        });
         ctx.hotkey_registered = registered;
         Some((ctx.app_handle.clone(), Arc::clone(&ctx.controller), registered))
     });
@@ -1237,9 +1375,7 @@ unsafe extern "system" fn msg_wnd_proc(
         WM_APP_SHOW_STUDIO => {
             let app_opt = MSG_CTX.with(|cell| cell.borrow().as_ref().map(|c| c.app_handle.clone()));
             if let Some(app_handle) = app_opt {
-                tauri::async_runtime::spawn(async move {
-                    crate::tray::show_or_create_studio_window(&app_handle, None);
-                });
+                crate::tray::show_or_create_studio_window(&app_handle, None);
             }
             LRESULT(0)
         }
@@ -1449,5 +1585,176 @@ mod tests {
         assert_eq!(a1, a2);
         assert_ne!(a1, b);
         assert!(a1.starts_with("AppKilnStudioMsg_"));
+    }
+
+    #[test]
+    fn hotkey_registration_degrades_gracefully_on_invalid_or_conflict() {
+        let mut calls = 0usize;
+        assert!(!try_register_hotkey_with(false, "Alt+Shift+K", |_| {
+            calls += 1;
+            Ok(())
+        }));
+        assert_eq!(calls, 0);
+
+        assert!(!try_register_hotkey_with(true, "K", |_| {
+            calls += 1;
+            Ok(())
+        }));
+        assert_eq!(calls, 0);
+
+        let mut sm = PillStateMachine::new(
+            "Alt+Shift+K".to_string(),
+            false,
+            WindowsBackdropSupport::Win11Backdrop,
+        );
+        sm.set_enabled(true);
+        let conflict_registered = try_register_hotkey_with(true, "Alt+Shift+K", |_| {
+            calls += 1;
+            Err("hotkey already registered".to_string())
+        });
+        assert_eq!(calls, 1);
+        assert!(!conflict_registered);
+        sm.set_hotkey_registered(conflict_registered);
+        assert!(sm.snapshot().visible);
+        assert!(!sm.snapshot().hotkey_registered);
+
+        let ok_registered = try_register_hotkey_with(true, "Alt+Shift+K", |parsed| {
+            calls += 1;
+            assert_eq!(parsed.modifiers, MOD_ALT.0 | MOD_SHIFT.0);
+            assert_eq!(parsed.vk, u32::from(b'K'));
+            Ok(())
+        });
+        assert_eq!(calls, 2);
+        assert!(ok_registered);
+        sm.set_hotkey_registered(ok_registered);
+        assert!(sm.snapshot().hotkey_registered);
+    }
+
+    struct TempMsgWindow {
+        hwnd: HWND,
+        class_w: Vec<u16>,
+        hinstance: windows::Win32::Foundation::HMODULE,
+    }
+
+    unsafe extern "system" fn test_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    impl TempMsgWindow {
+        fn new(pipe_name: &str) -> Self {
+            let class_w = to_wide_null(&message_window_class_name(pipe_name));
+            let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()).unwrap_or_default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(test_wnd_proc),
+                hInstance: hinstance.into(),
+                lpszClassName: PCWSTR(class_w.as_ptr()),
+                ..Default::default()
+            };
+            let atom = unsafe { RegisterClassW(&wc) };
+            assert_ne!(atom, 0, "RegisterClassW failed for test message window");
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    PCWSTR(class_w.as_ptr()),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    None,
+                    hinstance,
+                    None,
+                )
+            }
+            .expect("CreateWindowExW failed for test message window");
+            Self {
+                hwnd,
+                class_w,
+                hinstance,
+            }
+        }
+    }
+
+    impl Drop for TempMsgWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+                let _ = UnregisterClassW(PCWSTR(self.class_w.as_ptr()), self.hinstance);
+            }
+        }
+    }
+
+    #[test]
+    fn notify_existing_instance_delivers_wakeup_only_when_not_silent() {
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE};
+
+        let pipe = format!(
+            r"\\.\pipe\appkiln-test-notify-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        );
+        let win = TempMsgWindow::new(&pipe);
+
+        assert!(notify_existing_instance(&pipe, true));
+        let mut msg = MSG::default();
+        let has_silent_msg = unsafe {
+            PeekMessageW(&mut msg, win.hwnd, WM_APP_SHOW_STUDIO, WM_APP_SHOW_STUDIO, PM_REMOVE)
+                .as_bool()
+        };
+        assert!(
+            !has_silent_msg,
+            "silent --minimized-to-pill wakeup must not post WM_APP_SHOW_STUDIO"
+        );
+
+        assert!(notify_existing_instance(&pipe, false));
+        let mut wake_msg = MSG::default();
+        let has_wake_msg = unsafe {
+            PeekMessageW(
+                &mut wake_msg,
+                win.hwnd,
+                WM_APP_SHOW_STUDIO,
+                WM_APP_SHOW_STUDIO,
+                PM_REMOVE,
+            )
+            .as_bool()
+        };
+        assert!(
+            has_wake_msg,
+            "non-silent duplicate launch must post WM_APP_SHOW_STUDIO"
+        );
+        assert_eq!(wake_msg.message, WM_APP_SHOW_STUDIO);
+    }
+
+    #[test]
+    fn single_instance_mutex_blocks_second_holder_on_same_pipe() {
+        let pipe = format!(
+            r"\\.\pipe\appkiln-test-mutex-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        );
+        let other_pipe = format!("{pipe}-other");
+
+        let guard1 = try_acquire_single_instance(&pipe)
+            .expect("first mutex acquire should succeed")
+            .expect("first holder should own single-instance mutex");
+        let guard2 = try_acquire_single_instance(&pipe)
+            .expect("second mutex check should not error");
+        assert!(guard2.is_none(), "second holder on same pipe must be rejected");
+
+        let other_guard = try_acquire_single_instance(&other_pipe)
+            .expect("other pipe acquire should succeed");
+        assert!(other_guard.is_some(), "distinct pipe must acquire independently");
+
+        drop(guard1);
+        let guard3 = try_acquire_single_instance(&pipe)
+            .expect("re-acquire after drop should succeed");
+        assert!(guard3.is_some(), "mutex must be acquirable after guard drops");
     }
 }

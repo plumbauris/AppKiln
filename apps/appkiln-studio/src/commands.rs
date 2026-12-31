@@ -15,7 +15,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -44,6 +44,7 @@ pub struct StudioState {
     tray_keep_alive: AtomicBool,
     language: StdMutex<UiLanguage>,
     pending_studio_action: StdMutex<Option<String>>,
+    main_close_gen: AtomicU64,
 }
 
 impl StudioState {
@@ -59,7 +60,18 @@ impl StudioState {
             tray_keep_alive: AtomicBool::new(defaults.tray_keep_alive),
             language: StdMutex::new(defaults.language),
             pending_studio_action: StdMutex::new(None),
+            main_close_gen: AtomicU64::new(0),
         }
+    }
+
+    pub fn bump_main_close_gen(&self) -> u64 {
+        self.main_close_gen
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    pub fn main_close_gen(&self) -> u64 {
+        self.main_close_gen.load(Ordering::SeqCst)
     }
 
     pub fn lifecycle_inputs(&self) -> ClosePolicyInputs {
@@ -1361,6 +1373,11 @@ pub async fn show_studio_window(
 ) -> Result<(), String> {
     show_or_create_studio_window(&app_handle, action);
     Ok(())
+}
+
+#[tauri::command]
+pub fn take_pending_studio_action(state: State<'_, StudioState>) -> Option<String> {
+    state.take_pending_studio_action()
 }
 
 #[tauri::command]

@@ -17,15 +17,20 @@ use commands::{
     revoke_byok_proxy, rollback_app_snapshot, rpc_call_no_spawn, run_disk_saver, save_byok_secret,
     save_settings, send_companion_message, set_autostart, set_companion_pinned,
     set_element_pick_mode, set_pill_expanded, set_pill_hover_reveal, show_studio_window, stop_app,
-    submit_app_secrets, suggest_kiln_root, trigger_app_rebuild, uninstall_app,
-    unregister_client_best_effort, update_app_shortcuts, validate_kiln_root, StudioState,
+    submit_app_secrets, suggest_kiln_root, take_pending_studio_action, trigger_app_rebuild,
+    uninstall_app, unregister_client_best_effort, update_app_shortcuts, validate_kiln_root,
+    StudioState,
 };
 use companion::{CompanionWindowController, COMPANION_WINDOW_LABEL};
 use kiln_core::Settings;
 use kiln_ipc::{default_pipe_name, DaemonStatus};
-use pill::{notify_existing_instance, PillWindowController, PILL_WINDOW_LABEL};
+use pill::{
+    notify_existing_instance, notify_existing_instance_with_retry, try_acquire_single_instance,
+    PillWindowController, PILL_WINDOW_LABEL,
+};
 use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{Manager, RunEvent, WindowEvent};
 use tray::{
     apply_main_backdrop, evaluate_close_policy, parse_minimized_to_pill_arg, should_keep_resident,
@@ -43,10 +48,26 @@ fn main() {
         }
     };
 
-    // Single-instance check before creating any WebView or tray icon.
-    if notify_existing_instance(&pipe_name, minimized_to_pill) {
-        return;
-    }
+    // Acquire per-pipe single-instance mutex before starting appkilnd or creating any UI/tray.
+    let _single_instance = match try_acquire_single_instance(&pipe_name) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            let _ = notify_existing_instance_with_retry(
+                &pipe_name,
+                minimized_to_pill,
+                Duration::from_millis(2500),
+                Duration::from_millis(50),
+            );
+            return;
+        }
+        Err(err) => {
+            eprintln!("appkiln-studio warning: single-instance mutex failed: {err}");
+            if notify_existing_instance(&pipe_name, minimized_to_pill) {
+                return;
+            }
+            None
+        }
+    };
 
     let client_id = format!("studio-{}", Uuid::new_v4());
     let state = StudioState::new(pipe_name.clone(), client_id.clone());
@@ -97,10 +118,21 @@ fn main() {
                         .unwrap_or(CloseDecision::ExitProcess);
                     if decision == CloseDecision::DestroyMainAndKeepResident {
                         api.prevent_close();
+                        let expected_gen = window
+                            .app_handle()
+                            .try_state::<StudioState>()
+                            .map(|s| s.bump_main_close_gen())
+                            .unwrap_or(0);
                         let _ = window.hide();
                         let win = window.clone();
+                        let handle = window.app_handle().clone();
                         let _ = window.app_handle().run_on_main_thread(move || {
-                            let _ = win.destroy();
+                            let still_matches = handle
+                                .try_state::<StudioState>()
+                                .map_or(true, |s| s.main_close_gen() == expected_gen);
+                            if still_matches {
+                                let _ = win.destroy();
+                            }
                         });
                     }
                 }
@@ -225,6 +257,7 @@ fn main() {
             set_pill_expanded,
             set_pill_hover_reveal,
             show_studio_window,
+            take_pending_studio_action,
             hide_pill_window,
             set_autostart,
             quit_app,
