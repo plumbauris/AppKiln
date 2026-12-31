@@ -42,6 +42,15 @@ const M0_DEMO_APP_ID: &str = "m0demo";
 const M0_DEMO_TITLE: &str = "AppKiln M0 Demo";
 const STUDIO_ICON_ICO: &[u8] = include_bytes!("../icons/icon.ico");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
 pub struct StudioState {
     pub pipe_name: String,
     pub client_id: String,
@@ -52,6 +61,7 @@ pub struct StudioState {
     tray_keep_alive: AtomicBool,
     language: StdMutex<UiLanguage>,
     pending_studio_action: StdMutex<Option<String>>,
+    last_main_bounds: StdMutex<Option<MainWindowBounds>>,
     main_close_gen: AtomicU64,
 }
 
@@ -68,6 +78,7 @@ impl StudioState {
             tray_keep_alive: AtomicBool::new(defaults.tray_keep_alive),
             language: StdMutex::new(defaults.language),
             pending_studio_action: StdMutex::new(None),
+            last_main_bounds: StdMutex::new(None),
             main_close_gen: AtomicU64::new(0),
         }
     }
@@ -122,6 +133,30 @@ impl StudioState {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
+    }
+
+    pub fn record_main_bounds(&self, bounds: MainWindowBounds) {
+        *self
+            .last_main_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(bounds);
+    }
+
+    pub fn record_main_maximized(&self, maximized: bool) {
+        let mut guard = self
+            .last_main_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.as_mut() {
+            existing.maximized = maximized;
+        }
+    }
+
+    pub fn last_main_bounds(&self) -> Option<MainWindowBounds> {
+        *self
+            .last_main_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 }
 

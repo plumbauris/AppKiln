@@ -1,4 +1,4 @@
-use crate::commands::{rpc_call, StudioState};
+use crate::commands::{rpc_call, MainWindowBounds, StudioState};
 use crate::pill::{is_system_dark, PillWindowController};
 use kiln_core::{Settings, UiLanguage};
 use kiln_window::{apply_window_backdrop, BackdropKind, WindowCornerStyle};
@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Wry,
+};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -288,6 +291,87 @@ fn handle_toggle_pill_action(app_handle: &AppHandle) {
     });
 }
 
+pub fn capture_main_window_bounds(window: &tauri::Window) {
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Some(state) = window.app_handle().try_state::<StudioState>() else {
+        return;
+    };
+    if window.is_maximized().unwrap_or(false) {
+        state.record_main_maximized(true);
+        return;
+    }
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    // Guard against Win32 off-screen sentinel coordinates (-32000) or collapsed sizes.
+    if pos.x <= -30_000 || pos.y <= -30_000 || size.width < 320 || size.height < 240 {
+        return;
+    }
+    state.record_main_bounds(MainWindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: false,
+    });
+}
+
+fn bounds_visible_on_monitors(
+    bounds: MainWindowBounds,
+    monitors: &[(i32, i32, u32, u32)],
+) -> bool {
+    if monitors.is_empty() {
+        return false;
+    }
+    let win_right = bounds.x.saturating_add(bounds.width as i32);
+    let win_bottom = bounds.y.saturating_add(bounds.height as i32);
+    let min_visible_px = 80;
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let m_right = mx.saturating_add(mw as i32);
+        let m_bottom = my.saturating_add(mh as i32);
+        let overlap_w = win_right.min(m_right) - bounds.x.max(mx);
+        let overlap_h = win_bottom.min(m_bottom) - bounds.y.max(my);
+        overlap_w >= min_visible_px && overlap_h >= min_visible_px
+    })
+}
+
+fn restore_or_center_main_window(win: &WebviewWindow, saved: Option<MainWindowBounds>) {
+    if let Some(bounds) = saved {
+        let monitors: Vec<(i32, i32, u32, u32)> = win
+            .available_monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let pos = m.position();
+                let size = m.size();
+                (pos.x, pos.y, size.width, size.height)
+            })
+            .collect();
+        if bounds_visible_on_monitors(bounds, &monitors) {
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(
+                bounds.width,
+                bounds.height,
+            )));
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(
+                bounds.x, bounds.y,
+            )));
+            if bounds.maximized {
+                let _ = win.maximize();
+            }
+            return;
+        }
+    }
+    let _ = win.center();
+}
+
 pub fn apply_main_backdrop(app_handle: &AppHandle) {
     if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
         if let Ok(raw_hwnd) = window.hwnd() {
@@ -348,6 +432,10 @@ fn show_or_create_studio_window_on_main_thread(app_handle: &AppHandle, action: O
         state.set_pending_studio_action(Some(act));
     }
 
+    let saved_bounds = app_handle
+        .try_state::<StudioState>()
+        .and_then(|s| s.last_main_bounds());
+
     let built = WebviewWindowBuilder::new(
         app_handle,
         MAIN_WINDOW_LABEL,
@@ -356,6 +444,7 @@ fn show_or_create_studio_window_on_main_thread(app_handle: &AppHandle, action: O
     .title("AppKiln · 软陶")
     .inner_size(1120.0, 760.0)
     .min_inner_size(820.0, 600.0)
+    .center()
     .decorations(false)
     .resizable(true)
     .visible(false)
@@ -363,6 +452,7 @@ fn show_or_create_studio_window_on_main_thread(app_handle: &AppHandle, action: O
 
     match built {
         Ok(win) => {
+            restore_or_center_main_window(&win, saved_bounds);
             if let Ok(raw_hwnd) = win.hwnd() {
                 let _ = apply_window_backdrop(
                     raw_hwnd.0 as isize,
@@ -487,5 +577,38 @@ mod tests {
             "appkiln-studio.exe".into(),
             "--minimized-to-pill".into(),
         ]));
+    }
+
+    #[test]
+    fn saved_main_bounds_visibility_rejects_disconnected_monitors_and_preserves_normal_rect() {
+        let monitors = [(0, 0, 1920, 1080)];
+        let on_screen = MainWindowBounds {
+            x: 240,
+            y: 120,
+            width: 1120,
+            height: 760,
+            maximized: false,
+        };
+        assert!(bounds_visible_on_monitors(on_screen, &monitors));
+
+        let off_disconnected_monitor = MainWindowBounds {
+            x: 2400,
+            y: 120,
+            width: 1120,
+            height: 760,
+            maximized: false,
+        };
+        assert!(!bounds_visible_on_monitors(
+            off_disconnected_monitor,
+            &monitors
+        ));
+
+        let state = StudioState::new("pipe".into(), "client".into());
+        state.record_main_bounds(on_screen);
+        state.record_main_maximized(true);
+        let saved = state.last_main_bounds().unwrap();
+        assert_eq!(saved.x, 240);
+        assert_eq!(saved.y, 120);
+        assert!(saved.maximized);
     }
 }

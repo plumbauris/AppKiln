@@ -33,8 +33,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Manager, RunEvent, WindowEvent};
 use tray::{
-    apply_main_backdrop, evaluate_close_policy, parse_minimized_to_pill_arg, should_keep_resident,
-    should_show_main_on_startup, CloseDecision, TrayController, MAIN_WINDOW_LABEL,
+    apply_main_backdrop, capture_main_window_bounds, evaluate_close_policy,
+    parse_minimized_to_pill_arg, should_keep_resident, should_show_main_on_startup,
+    CloseDecision, TrayController, MAIN_WINDOW_LABEL,
 };
 use uuid::Uuid;
 
@@ -111,8 +112,12 @@ fn main() {
                 }
                 _ => {}
             },
-            MAIN_WINDOW_LABEL => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            MAIN_WINDOW_LABEL => match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    capture_main_window_bounds(window);
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    capture_main_window_bounds(window);
                     let decision = window
                         .app_handle()
                         .try_state::<StudioState>()
@@ -138,7 +143,8 @@ fn main() {
                         });
                     }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         })
         .setup(move |app| {
@@ -192,6 +198,7 @@ fn main() {
             ) {
                 apply_main_backdrop(app.handle());
                 if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = main_win.center();
                     let _ = main_win.show();
                     let _ = main_win.set_focus();
                 }
