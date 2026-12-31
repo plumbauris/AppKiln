@@ -266,7 +266,7 @@ export function OnboardingDrawer({
       open={open && Boolean(jobId)}
       variant="drawer"
       canDismiss
-      lightDismiss={false}
+      lightDismiss
       labelledBy={titleId}
       initialFocusRef={titleRef}
       onClose={onClose}
@@ -329,7 +329,8 @@ export function OnboardingDrawer({
         </button>
       </div>
 
-      <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+      <div ref={bodyRef} className="kiln-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
+        <div className="shrink-0 space-y-4">
         {/* Step Progress Indicator */}
         <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
           {STEP_SEQUENCE.map((step, idx) => {
@@ -768,7 +769,7 @@ export function OnboardingDrawer({
                       })}
                     </span>
                   </summary>
-                  <ul className="kiln-pill-scroll mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pe-1 sm:grid-cols-2">
+                  <ul className="kiln-pill-scroll mt-2 grid max-h-[clamp(10rem,24dvh,20rem)] grid-cols-1 gap-1.5 overflow-y-auto pe-1 sm:grid-cols-2">
                     {sortedPackages.map((pkg) => (
                       <li
                         key={pkg.name}
@@ -824,10 +825,11 @@ export function OnboardingDrawer({
             </section>
           );
         })()}
+        </div>
 
         {/* Redacted Log Stream */}
-        <section className="space-y-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>
+        <section className="flex min-h-56 flex-1 flex-col gap-2">
+          <h2 className="shrink-0 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>
             {t("onboarding.logsTitle")}
           </h2>
           <div
@@ -837,7 +839,7 @@ export function OnboardingDrawer({
               stickToBottomRef.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
             }}
-            className="kiln-scroll font-mono-tech max-h-80 min-h-40 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
+            className="kiln-scroll font-mono-tech min-h-44 flex-1 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
             style={{
               backgroundColor: "var(--kiln-surface-muted)",
               borderColor: "var(--kiln-border)",
@@ -856,7 +858,7 @@ export function OnboardingDrawer({
         </section>
 
         {!isTerminal && (
-          <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="shrink-0 text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
             {t("onboarding.keepRunningHint")}
           </p>
         )}
