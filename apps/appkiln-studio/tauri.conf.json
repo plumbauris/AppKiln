@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.appkiln.studio",
   "build": {
-    "beforeDevCommand": "pnpm --dir ../web-ui dev",
+    "beforeDevCommand": "pnpm --dir web-ui dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm --dir ../web-ui build",
+    "beforeBuildCommand": "pnpm --dir web-ui build",
     "frontendDist": "../web-ui/dist"
   },
   "app": {
