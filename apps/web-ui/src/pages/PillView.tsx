@@ -85,9 +85,9 @@ function computeDockWave(
   }
   const influence = Math.pow(Math.cos((dist / DOCK_WAVE_RADIUS) * (Math.PI / 2)), 2);
   return {
-    scale: 1 + 0.3 * influence,
-    translateY: 4.5 * influence,
-    marginX: Math.round(influence * 6),
+    scale: 1 + 0.24 * influence,
+    translateY: 2.5 * influence,
+    marginX: Math.round(influence * 5),
   };
 }
 
@@ -564,7 +564,7 @@ export function PillView() {
         onMouseLeave={scheduleDockLeave}
       >
         <div
-          className="kiln-dock-bar kiln-dock-enter flex items-center rounded-[20px] px-2.5 py-1.5"
+          className="kiln-dock-bar kiln-dock-enter flex items-center rounded-[20px] px-3 py-1.5"
           style={{ color: "var(--kiln-ink)" }}
           onMouseMove={(e) => handleDockPointerMove(e.clientX)}
           onMouseLeave={() => {
@@ -573,7 +573,7 @@ export function PillView() {
           }}
         >
           <div ref={dockRowRef} className="flex items-center gap-1.5">
-            {/* Slot 0: AppKiln Brand / Launcher Trigger */}
+            {/* Slot 0: AppKiln Brand -> Open Studio Home */}
             <div
               className="flex flex-col items-center"
               style={{
@@ -583,16 +583,21 @@ export function PillView() {
             >
               <button
                 type="button"
-                aria-label={t("pill.expandAria")}
-                onClick={() => void handleExpand(pendingCount > 0)}
+                aria-label={t("pill.dock.openHomeAria")}
+                onClick={() => {
+                  void showStudioWindow(null);
+                  if (pillState.auto_hide) {
+                    void handleHoverReveal(false);
+                  }
+                }}
                 onMouseEnter={() =>
                   setHoveredDockMeta({
-                    label: `${t("pill.brandLabel")} · ${pillState.hotkey}`,
+                    label: t("pill.dock.openHomeTooltip", { hotkey: pillState.hotkey }),
                   })
                 }
                 onFocus={() =>
                   setHoveredDockMeta({
-                    label: `${t("pill.brandLabel")} · ${pillState.hotkey}`,
+                    label: t("pill.dock.openHomeTooltip", { hotkey: pillState.hotkey }),
                   })
                 }
                 onBlur={() => setHoveredDockMeta(null)}

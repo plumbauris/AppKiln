@@ -1600,8 +1600,9 @@ unsafe extern "system" fn msg_wnd_proc(
                 if let Some((app_handle, controller)) = info {
                     let handle = app_handle.clone();
                     let _ = app_handle.run_on_main_thread(move || {
-                        controller.toggle_expanded(&handle);
+                        let _ = controller.set_expanded(&handle, false);
                     });
+                    crate::tray::show_or_create_studio_window(&app_handle, None);
                 }
             }
             LRESULT(0)

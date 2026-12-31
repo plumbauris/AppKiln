@@ -192,8 +192,8 @@
       "autostartHint": "Start in the background with --minimized-to-pill when signing into Windows (HKCU Run only).",
       "autoTileLabel": "Auto-tile Companion when space is tight",
       "autoTileHint": "Automatically place app and Companion side-by-side on narrow screens (enabled in M7).",
-      "hotkeyLabel": "Global toggle hotkey",
-      "hotkeyHint": "Press from anywhere on Windows to expand or collapse the Kiln Pill.",
+      "hotkeyLabel": "Global open hotkey",
+      "hotkeyHint": "Press from anywhere on Windows to open or focus the AppKiln home window.",
       "hotkeyConflict": "Hotkey {{hotkey}} is already in use or failed to register. Choose another preset.",
       "backdropWin11": "Host: Win11 native Acrylic/Mica backdrop",
       "backdropWin10": "Host: Win10 frosted fallback backdrop"
@@ -695,6 +695,8 @@
     "incompleteBadge": "{{count}} incomplete",
     "pendingApprovalsAria": "{{count}} pending approval(s), click to review",
     "dock": {
+      "openHomeAria": "Open AppKiln Home",
+      "openHomeTooltip": "Open AppKiln Home · {{hotkey}}",
       "launchAppAria": "Launch {{name}}",
       "focusAppAria": "Focus {{name}}",
       "moreAppsAria": "Expand search & import launcher",

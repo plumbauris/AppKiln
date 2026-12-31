@@ -193,7 +193,7 @@
       "autoTileLabel": "伴生空间不足自动双窗并排",
       "autoTileHint": "当目标窗口与伴生助手宽度不足时自动平铺（将于 M7 启用）。",
       "hotkeyLabel": "全局呼出快捷键",
-      "hotkeyHint": "在任意桌面窗口按下即可展开或收起灵动胶囊。",
+      "hotkeyHint": "在任意桌面窗口按下即可打开或切换到软陶主页。",
       "hotkeyConflict": "快捷键 {{hotkey}} 已被其他程序占用或注册失败，请切换其他预设组合。",
       "backdropWin11": "当前系统：Win11 原生 Acrylic/Mica 背景",
       "backdropWin10": "当前系统：Win10 磨砂兼容背景"
@@ -695,6 +695,8 @@
     "incompleteBadge": "{{count}} 未完成",
     "pendingApprovalsAria": "{{count}} 项待审批，点击查看",
     "dock": {
+      "openHomeAria": "打开软陶主页",
+      "openHomeTooltip": "打开软陶主页 · {{hotkey}}",
       "launchAppAria": "启动 {{name}}",
       "focusAppAria": "切换到 {{name}}",
       "moreAppsAria": "展开搜索与导入面板",
