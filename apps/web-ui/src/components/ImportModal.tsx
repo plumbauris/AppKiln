@@ -46,11 +46,17 @@ const RECIPE_CATEGORY_ORDER: readonly (RecipeCategory | "all")[] = [
 
 interface ImportModalProps {
   open: boolean;
+  initialTab?: ImportSourceType;
   onClose: () => void;
   onImported: (jobId: string, appId: string) => void;
 }
 
-export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
+export function ImportModal({
+  open,
+  initialTab,
+  onClose,
+  onImported,
+}: ImportModalProps) {
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
 
@@ -126,6 +132,9 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     if (!dialog) return;
 
     if (open) {
+      if (initialTab) {
+        setTab(initialTab);
+      }
       if (!dialog.open) {
         dialog.showModal();
         titleRef.current?.focus({ preventScroll: true });
@@ -138,7 +147,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open]);
+  }, [open, initialTab]);
 
   useEffect(() => {
     const dialog = dialogRef.current;

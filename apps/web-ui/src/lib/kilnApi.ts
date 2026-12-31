@@ -148,6 +148,8 @@ export const AI_OPENAI_PRESETS: readonly AiPreset[] = [
   },
 ] as const;
 
+export type ThemeMode = "wallpaper_dynamic" | "warm_clay";
+
 export interface Settings {
   language: UiLanguage;
   mirrorPreset: MirrorPreset;
@@ -158,6 +160,12 @@ export interface Settings {
   trayKeepAlive: boolean;
   borderWidthPx: number;
   borderVisible: boolean;
+  themeMode: ThemeMode;
+  pillEnabled: boolean;
+  pillAutoHide: boolean;
+  pillHotkey: string;
+  autostartEnabled: boolean;
+  autoTileCompanion: boolean;
 }
 
 export interface DaemonStatus {
@@ -348,6 +356,7 @@ export type ImportValidationError =
   | "invalid_file_url"
   | "empty_path"
   | "path_nul_or_control"
+  | "invalid_path_chars"
   | "not_zip"
   | "empty_template"
   | "empty_recipe"
@@ -416,12 +425,18 @@ export function validateImportSource(
   if (sourceType === "local_dir") {
     if (trimmed.length === 0) return "empty_path";
     if (hasControlChars(trimmed)) return "path_nul_or_control";
+    const driveMatch = WINDOWS_DRIVE_ROOT_RE.exec(trimmed);
+    const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
+    if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
     return null;
   }
 
   if (sourceType === "zip") {
     if (trimmed.length === 0) return "empty_path";
     if (hasControlChars(trimmed)) return "path_nul_or_control";
+    const driveMatch = WINDOWS_DRIVE_ROOT_RE.exec(trimmed);
+    const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
+    if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
     if (!trimmed.toLowerCase().endsWith(".zip")) return "not_zip";
     return null;
   }
@@ -1309,4 +1324,127 @@ export async function getStorageUsage(): Promise<StorageBreakdown> {
 
 export async function runDiskSaver(): Promise<DiskSaverReport> {
   return invoke<DiskSaverReport>("run_disk_saver");
+}
+
+// --- M5 Theme, Kiln Pill, Autostart & Lifecycle Types and RPC Bridges ---
+
+export type ThemeTokenSource =
+  | "wallpaper"
+  | "dwm_accent"
+  | "warm_clay_fallback";
+
+// camelCase per kiln-window::wallpaper_theme #[serde(rename_all = "camelCase")]
+export interface WallpaperThemeTokens {
+  source: ThemeTokenSource;
+  accentLight: string;
+  accentDark: string;
+  accentHoverLight: string;
+  accentHoverDark: string;
+  accentSoftLight: string;
+  accentSoftDark: string;
+  accentInkLight: string;
+  accentInkDark: string;
+  glassTintLight: string;
+  glassTintDark: string;
+  borderTintLight: string;
+  borderTintDark: string;
+  sampledRgb: [number, number, number] | null;
+}
+
+export interface ThemeTokensResponse {
+  mode: ThemeMode;
+  tokens: WallpaperThemeTokens;
+}
+
+export type WindowsBackdropSupport = "win11_backdrop" | "win10_fallback";
+
+export interface PillStateSnapshot {
+  visible: boolean;
+  expanded: boolean;
+  auto_hide: boolean;
+  edge_collapsed: boolean;
+  fullscreen_hidden: boolean;
+  hotkey: string;
+  hotkey_registered: boolean;
+  backdrop_support: WindowsBackdropSupport;
+}
+
+export interface PillAppEntry {
+  id: string;
+  name: string;
+  state: AppState;
+  kind: AppKind;
+  running: boolean;
+  icon_data_url: string | null;
+}
+
+export interface PillPendingApproval {
+  source: "onboarding" | "companion";
+  app_id: string;
+  job_id: string | null;
+  approval: ApprovalRequest;
+}
+
+export interface PillSummary {
+  kiln_root: string | null;
+  apps: PillAppEntry[];
+  active_jobs: OnboardingJobSnapshot[];
+  pending_approvals: PillPendingApproval[];
+  running_count: number;
+  pending_approval_count: number;
+  theme_mode: ThemeMode;
+  pill_enabled: boolean;
+  pill_auto_hide: boolean;
+}
+
+export type StudioAction = "open-recipes" | "open-import" | "open-settings";
+
+export async function getThemeTokens(): Promise<ThemeTokensResponse> {
+  return invoke<ThemeTokensResponse>("get_theme_tokens");
+}
+
+export async function refreshWallpaperTheme(): Promise<ThemeTokensResponse> {
+  return invoke<ThemeTokensResponse>("refresh_wallpaper_theme");
+}
+
+export async function getPillSummary(): Promise<PillSummary> {
+  return invoke<PillSummary>("get_pill_summary");
+}
+
+export async function getPillState(): Promise<PillStateSnapshot> {
+  return invoke<PillStateSnapshot>("get_pill_state");
+}
+
+export async function setPillExpanded(
+  expanded: boolean,
+): Promise<PillStateSnapshot> {
+  return invoke<PillStateSnapshot>("set_pill_expanded", { expanded });
+}
+
+export async function setPillHoverReveal(
+  revealed: boolean,
+): Promise<PillStateSnapshot> {
+  return invoke<PillStateSnapshot>("set_pill_hover_reveal", { revealed });
+}
+
+export async function showStudioWindow(
+  action: StudioAction | null,
+): Promise<void> {
+  return invoke<void>("show_studio_window", { action });
+}
+
+export async function takePendingStudioAction(): Promise<string | null> {
+  return invoke<string | null>("take_pending_studio_action");
+}
+
+export async function hidePillWindow(): Promise<PillStateSnapshot> {
+  return invoke<PillStateSnapshot>("hide_pill_window");
+}
+
+export async function setAutostart(enabled: boolean): Promise<Settings> {
+  return invoke<Settings>("set_autostart", { enabled });
+}
+
+export async function quitApp(): Promise<void> {
+  return invoke<void>("quit_app");
 }

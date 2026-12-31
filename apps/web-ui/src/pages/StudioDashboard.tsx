@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AiSettingsModal } from "../components/AiSettingsModal";
@@ -39,32 +40,42 @@ import {
   formatBytes,
   getAppLogs,
   getDaemonStatus,
+  getPillState,
   getStorageUsage,
+  getThemeTokens,
   isTerminalOnboardingPhase,
   launchApp,
   launchM0DemoWindow,
   listApps,
   openCompanionWindow,
+  refreshWallpaperTheme,
   saveSettings,
+  setAutostart,
   stopApp,
+  takePendingStudioAction,
 } from "../lib/kilnApi";
 import type {
   AppRecord,
   AppStorageEntry,
   DaemonStatus,
+  ImportSourceType,
   InstallAppResult,
   LaunchDemoResult,
   MirrorPreset,
   OnboardingJobSnapshot,
   OnboardingPhase,
+  PillStateSnapshot,
   RuntimeKind,
   RuntimeStatus,
   SecretRequirement,
   Settings,
   StorageBreakdown,
+  ThemeMode,
+  ThemeTokensResponse,
   UninstallAppResult,
   UpdateShortcutsResult,
 } from "../lib/kilnApi";
+import { EVENT_THEME_UPDATED, PILL_HOTKEY_PRESETS } from "../lib/theme";
 
 interface StudioDashboardProps {
   status: DaemonStatus;
@@ -120,11 +131,21 @@ export function StudioDashboard({
 
   // Overlays state
   const [importOpen, setImportOpen] = useState(false);
+  const [importInitialTab, setImportInitialTab] = useState<ImportSourceType | undefined>(
+    undefined,
+  );
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
   const [drawerAppId, setDrawerAppId] = useState<string | null>(null);
   const [secretsTarget, setSecretsTarget] = useState<SecretsModalTarget | null>(null);
+
+  // M5 desktop appearance & Kiln Pill state
+  const [themePreview, setThemePreview] = useState<ThemeTokensResponse | null>(null);
+  const [refreshingWallpaper, setRefreshingWallpaper] = useState(false);
+  const [pillState, setPillState] = useState<PillStateSnapshot | null>(null);
+  const diagnosticsDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const desktopAppearanceRef = useRef<HTMLElement | null>(null);
 
   // Logs modal state
   const [logsTarget, setLogsTarget] = useState<AppRecord | null>(null);
@@ -198,6 +219,89 @@ export function StudioDashboard({
     void refreshApps();
     void refreshStorage();
   }, [refreshApps, refreshStorage]);
+
+  const applyStudioAction = useCallback((action: string | null | undefined) => {
+    if (!action) return;
+    if (action === "open-recipes") {
+      setImportInitialTab("recipe");
+      setImportOpen(true);
+    } else if (action === "open-import") {
+      setImportInitialTab("git");
+      setImportOpen(true);
+    } else if (action === "open-settings") {
+      if (diagnosticsDetailsRef.current) {
+        diagnosticsDetailsRef.current.open = true;
+      }
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.requestAnimationFrame(() => {
+        desktopAppearanceRef.current?.scrollIntoView({
+          behavior: reduced ? "auto" : "smooth",
+          block: "start",
+        });
+      });
+    }
+  }, []);
+
+  // Subscribe to M5 desktop events and consume cold-start pending Studio action.
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    void getThemeTokens()
+      .then((res) => {
+        if (active) setThemePreview(res);
+      })
+      .catch(() => {});
+
+    void getPillState()
+      .then((snapshot) => {
+        if (active) setPillState(snapshot);
+      })
+      .catch(() => {});
+
+    void takePendingStudioAction()
+      .then((action) => {
+        if (active && action) {
+          applyStudioAction(action);
+        }
+      })
+      .catch(() => {});
+
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (active && event.payload !== undefined) {
+          handler(event.payload);
+        }
+      })
+        .then((fn) => {
+          if (!active) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    register<ThemeTokensResponse>(EVENT_THEME_UPDATED, (payload) => {
+      setThemePreview(payload);
+    });
+    register<PillStateSnapshot>("kiln://pill-state", (payload) => {
+      setPillState(payload);
+    });
+    register<Settings>("kiln://settings-updated", (payload) => {
+      onSettingsChange(payload);
+    });
+    register<{ action?: string }>("kiln://studio-action", (payload) => {
+      applyStudioAction(payload?.action);
+    });
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [applyStudioAction, onSettingsChange]);
 
   // Poll daemon status & app list while any app is running or has an active onboarding job.
   const shouldPoll =
@@ -537,6 +641,105 @@ export function StudioDashboard({
     setSavingPrefs(true);
     try {
       const next = await saveSettings({ borderWidthPx: widthPx });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleThemeModeChange(mode: ThemeMode) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ themeMode: mode });
+      onSettingsChange(next);
+      const latestTokens = await getThemeTokens().catch(() => null);
+      if (latestTokens && mountedRef.current) {
+        setThemePreview(latestTokens);
+      }
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleRefreshWallpaperTheme() {
+    setActionError(null);
+    setRefreshingWallpaper(true);
+    try {
+      const res = await refreshWallpaperTheme();
+      if (mountedRef.current) {
+        setThemePreview(res);
+      }
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) {
+        setRefreshingWallpaper(false);
+      }
+    }
+  }
+
+  async function handlePillEnabledToggle(checked: boolean) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ pillEnabled: checked });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handlePillAutoHideToggle(checked: boolean) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ pillAutoHide: checked });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleAutostartToggle(checked: boolean) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await setAutostart(checked);
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleAutoTileToggle(checked: boolean) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ autoTileCompanion: checked });
+      onSettingsChange(next);
+    } catch (err) {
+      setActionError(extractErrorMessage(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handlePillHotkeyPreset(preset: string) {
+    setActionError(null);
+    setSavingPrefs(true);
+    try {
+      const next = await saveSettings({ pillHotkey: preset });
       onSettingsChange(next);
     } catch (err) {
       setActionError(extractErrorMessage(err));
@@ -1062,7 +1265,7 @@ export function StudioDashboard({
       </section>
 
       {/* Secondary Collapsible Section: M0 Diagnostics, Runtimes & Preferences */}
-      <details className="kiln-card rounded-2xl">
+      <details ref={diagnosticsDetailsRef} className="kiln-card rounded-2xl">
         <summary className="kiln-summary flex items-center justify-between gap-4 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <ChevronDownIcon className="kiln-chevron h-4 w-4 shrink-0" />
@@ -1543,13 +1746,308 @@ export function StudioDashboard({
               </fieldset>
             </div>
           </section>
+
+          {/* M5 Malleable Desktop & Appearance Settings */}
+          <section
+            ref={desktopAppearanceRef}
+            className="space-y-4 border-t pt-5"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">{t("dashboard.desktop.title")}</h3>
+                <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  {t("dashboard.desktop.description")}
+                </p>
+              </div>
+              {pillState && (
+                <span
+                  className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                >
+                  {pillState.backdrop_support === "win11_backdrop"
+                    ? t("dashboard.desktop.backdropWin11")
+                    : t("dashboard.desktop.backdropWin10")}
+                </span>
+              )}
+            </div>
+
+            {/* Theme Mode & Wallpaper Sampling Preview */}
+            <div
+              className="flex flex-col gap-3 rounded-2xl border p-4"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--kiln-bg)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
+                  <legend className="visually-hidden">
+                    {t("dashboard.desktop.themeModeLabel")}
+                  </legend>
+                  {(["wallpaper_dynamic", "warm_clay"] as const).map((mode) => {
+                    const active = settings.themeMode === mode;
+                    const label =
+                      mode === "wallpaper_dynamic"
+                        ? t("dashboard.desktop.themeDynamic")
+                        : t("dashboard.desktop.themeWarmClay");
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={savingPrefs}
+                        aria-pressed={active}
+                        onClick={() => void handleThemeModeChange(mode)}
+                        className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: "var(--kiln-accent)",
+                                borderColor: "var(--kiln-accent)",
+                                color: "var(--kiln-accent-ink)",
+                              }
+                            : {
+                                backgroundColor: "var(--kiln-surface-muted)",
+                                borderColor: "var(--kiln-border)",
+                                color: "var(--kiln-ink)",
+                              }
+                        }
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </fieldset>
+
+                <button
+                  type="button"
+                  disabled={refreshingWallpaper}
+                  onClick={() => void handleRefreshWallpaperTheme()}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-ink)",
+                  }}
+                >
+                  <RefreshIcon
+                    className={`h-3.5 w-3.5 ${refreshingWallpaper ? "animate-spin" : ""}`}
+                  />
+                  <span>
+                    {refreshingWallpaper
+                      ? t("dashboard.desktop.refreshingWallpaper")
+                      : t("dashboard.desktop.refreshWallpaper")}
+                  </span>
+                </button>
+              </div>
+
+              {themePreview && (
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="flex items-center gap-1.5" aria-label={t("dashboard.desktop.previewLabel")}>
+                    <span
+                      aria-hidden="true"
+                      className="h-5 w-5 rounded-full border"
+                      style={{
+                        backgroundColor: themePreview.tokens.accentLight,
+                        borderColor: "var(--kiln-border-strong)",
+                      }}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="h-5 w-5 rounded-full border"
+                      style={{
+                        backgroundColor: themePreview.tokens.accentDark,
+                        borderColor: "var(--kiln-border-strong)",
+                      }}
+                    />
+                    {themePreview.tokens.sampledRgb && (
+                      <span
+                        aria-hidden="true"
+                        className="h-5 w-5 rounded-full border"
+                        style={{
+                          backgroundColor: `rgb(${themePreview.tokens.sampledRgb.join(", ")})`,
+                          borderColor: "var(--kiln-border-strong)",
+                        }}
+                      />
+                    )}
+                  </div>
+                  <span className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
+                    {t(`dashboard.desktop.sources.${themePreview.tokens.source}`)}
+                  </span>
+                  {settings.themeMode === "warm_clay" && (
+                    <span className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                      {t("dashboard.desktop.previewWarmClayNote")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Behavior Switches */}
+            <div className="grid gap-3 md:grid-cols-2">
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+              >
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">
+                    {t("dashboard.desktop.pillEnabledLabel")}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("dashboard.desktop.pillEnabledHint")}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.pillEnabled}
+                  disabled={savingPrefs}
+                  onChange={(e) => void handlePillEnabledToggle(e.target.checked)}
+                  className="kiln-switch mt-0.5"
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+              >
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">
+                    {t("dashboard.desktop.pillAutoHideLabel")}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("dashboard.desktop.pillAutoHideHint")}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.pillAutoHide}
+                  disabled={savingPrefs || !settings.pillEnabled}
+                  onChange={(e) => void handlePillAutoHideToggle(e.target.checked)}
+                  className="kiln-switch mt-0.5"
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+              >
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">
+                    {t("dashboard.desktop.autostartLabel")}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("dashboard.desktop.autostartHint")}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.autostartEnabled}
+                  disabled={savingPrefs}
+                  onChange={(e) => void handleAutostartToggle(e.target.checked)}
+                  className="kiln-switch mt-0.5"
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+              >
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">
+                    {t("dashboard.desktop.autoTileLabel")}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("dashboard.desktop.autoTileHint")}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.autoTileCompanion}
+                  disabled={savingPrefs}
+                  onChange={(e) => void handleAutoTileToggle(e.target.checked)}
+                  className="kiln-switch mt-0.5"
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+              </label>
+            </div>
+
+            {/* Global Hotkey Presets & Conflict Warning */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-semibold">{t("dashboard.desktop.hotkeyLabel")}</h4>
+                  <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("dashboard.desktop.hotkeyHint")}
+                  </p>
+                </div>
+                <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
+                  <legend className="visually-hidden">
+                    {t("dashboard.desktop.hotkeyLabel")}
+                  </legend>
+                  {PILL_HOTKEY_PRESETS.map((preset) => {
+                    const active = settings.pillHotkey === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={savingPrefs}
+                        aria-pressed={active}
+                        onClick={() => void handlePillHotkeyPreset(preset)}
+                        className="font-mono-tech rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: "var(--kiln-accent)",
+                                borderColor: "var(--kiln-accent)",
+                                color: "var(--kiln-accent-ink)",
+                              }
+                            : {
+                                backgroundColor: "var(--kiln-surface-muted)",
+                                borderColor: "var(--kiln-border)",
+                                color: "var(--kiln-ink)",
+                              }
+                        }
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </fieldset>
+              </div>
+
+              {settings.pillEnabled && pillState && !pillState.hotkey_registered && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--kiln-amber-soft)",
+                    borderColor: "var(--kiln-amber)",
+                    color: "var(--kiln-amber)",
+                  }}
+                >
+                  <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {t("dashboard.desktop.hotkeyConflict", {
+                      hotkey: pillState.hotkey || settings.pillHotkey,
+                    })}
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
         </div>
       </details>
 
       {/* Modals & Drawers */}
       <ImportModal
         open={importOpen}
-        onClose={() => setImportOpen(false)}
+        initialTab={importInitialTab}
+        onClose={() => {
+          setImportOpen(false);
+          setImportInitialTab(undefined);
+        }}
         onImported={handleImported}
       />
 

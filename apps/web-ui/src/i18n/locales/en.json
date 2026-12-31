@@ -161,6 +161,35 @@
       "width1px": "1px subtle",
       "width2px": "2px crisp"
     },
+    "desktop": {
+      "title": "Malleable Desktop & Appearance",
+      "description": "Configure wallpaper dynamic glass colors, the floating Kiln Pill, silent startup, and global hotkeys.",
+      "themeModeLabel": "Theme mode",
+      "themeDynamic": "Wallpaper dynamic glass",
+      "themeWarmClay": "Classic warm clay",
+      "refreshWallpaper": "Resample wallpaper",
+      "refreshingWallpaper": "Sampling…",
+      "previewLabel": "Sampled palette preview",
+      "previewWarmClayNote": "Classic warm clay is active; the swatch previews the latest sampled source only.",
+      "sources": {
+        "wallpaper": "Source: Desktop wallpaper",
+        "dwm_accent": "Source: Windows accent color",
+        "warm_clay_fallback": "Source: Classic warm clay fallback"
+      },
+      "pillEnabledLabel": "Enable Kiln Pill",
+      "pillEnabledHint": "Show a lightweight glass capsule centered at the top edge for instant search and launch.",
+      "pillAutoHideLabel": "Auto-hide to top edge strip",
+      "pillAutoHideHint": "Collapse to a 120×6 px glow strip when idle; hover or focus to reveal.",
+      "autostartLabel": "Launch silently to pill at sign-in",
+      "autostartHint": "Start in the background with --minimized-to-pill when signing into Windows (HKCU Run only).",
+      "autoTileLabel": "Auto-tile Companion when space is tight",
+      "autoTileHint": "Automatically place app and Companion side-by-side on narrow screens (enabled in M7).",
+      "hotkeyLabel": "Global toggle hotkey",
+      "hotkeyHint": "Press from anywhere on Windows to expand or collapse the Kiln Pill.",
+      "hotkeyConflict": "Hotkey {{hotkey}} is already in use or failed to register. Choose another preset.",
+      "backdropWin11": "Host: Win11 native Acrylic/Mica backdrop",
+      "backdropWin10": "Host: Win10 frosted fallback backdrop"
+    },
     "secondsUnit": "s"
   },
   "apps": {
@@ -280,6 +309,7 @@
       "invalid_file_url": "file:// URLs must target the local machine (e.g. file:///D:/repo) without backslashes.",
       "empty_path": "Enter a valid absolute local path.",
       "path_nul_or_control": "Path must not contain control characters.",
+      "invalid_path_chars": "Path must not contain '<', '>', ':', '\"', '|', '?', or '*'.",
       "not_zip": "Select a file ending in .zip.",
       "empty_template": "Select a built-in template first.",
       "empty_recipe": "Select a curated recipe first."
@@ -633,6 +663,50 @@
       "uvSkipped": "uv prune skipped",
       "tempCleaned": "Temp cleaned: {{size}}",
       "warningsTitle": "Non-fatal cleanup warnings"
+    }
+  },
+  "pill": {
+    "brandLabel": "AppKiln",
+    "edgeRevealAria": "Reveal Kiln Pill",
+    "expandAria": "Expand Kiln Pill",
+    "collapseAria": "Collapse Kiln Pill",
+    "runningBadge": "{{count}} running",
+    "pendingApprovalsAria": "{{count}} pending approval(s), click to review",
+    "omni": {
+      "label": "Search installed apps, or paste a GitHub URL or local path to import",
+      "placeholder": "Search apps, or paste Git URL / local path…",
+      "clear": "Clear input",
+      "importAction": "Import",
+      "importing": "Importing…",
+      "importStarted": "Started onboarding for {{appId}}.",
+      "viewImportDetails": "View import details in Studio"
+    },
+    "sections": {
+      "approvals": "Pending approvals",
+      "activeJobs": "Active onboarding jobs",
+      "apps": "Installed apps"
+    },
+    "jobs": {
+      "openInStudio": "View progress"
+    },
+    "apps": {
+      "emptyTitle": "No matching or installed apps",
+      "emptyBody": "Try a different keyword, or pick Curated Recipes or Import Source below.",
+      "unconfiguredTitle": "First-run setup incomplete",
+      "unconfiguredBody": "Open Studio to configure your KilnRoot directory before launching apps.",
+      "openWizard": "Open setup",
+      "running": "Running",
+      "launch": "Launch",
+      "focus": "Focus",
+      "stop": "Stop",
+      "customize": "Customize"
+    },
+    "footer": {
+      "recipes": "Recipes",
+      "import": "Import",
+      "studio": "Studio",
+      "collapse": "Collapse",
+      "escHint": "Esc"
     }
   }
 }

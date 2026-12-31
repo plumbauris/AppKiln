@@ -1,0 +1,944 @@
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { ApprovalCard } from "../components/ApprovalCard";
+import {
+  AlertIcon,
+  CloseIcon,
+  KilnMark,
+  LaunchIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshIcon,
+  SparkIcon,
+  StopIcon,
+} from "../components/Icons";
+import {
+  extractErrorMessage,
+  getPillState,
+  getPillSummary,
+  importSource,
+  isDesktopRuntime,
+  launchApp,
+  openCompanionWindow,
+  respondApproval,
+  respondCompanionApproval,
+  setPillExpanded,
+  setPillHoverReveal,
+  showStudioWindow,
+  stopApp,
+} from "../lib/kilnApi";
+import type {
+  ApprovalDecision,
+  OnboardingJobSnapshot,
+  PillAppEntry,
+  PillPendingApproval,
+  PillStateSnapshot,
+  PillSummary,
+} from "../lib/kilnApi";
+import { classifyOmniInput } from "../lib/theme";
+
+const EVENT_PILL_STATE = "kiln://pill-state";
+const SAFE_ICON_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon);base64,/i;
+
+const DEFAULT_PILL_STATE: PillStateSnapshot = {
+  visible: true,
+  expanded: false,
+  auto_hide: false,
+  edge_collapsed: false,
+  fullscreen_hidden: false,
+  hotkey: "Alt+Shift+K",
+  hotkey_registered: true,
+  backdrop_support: "win11_backdrop",
+};
+
+function safeIconSrc(iconDataUrl: string | null): string | null {
+  if (!iconDataUrl) return null;
+  const trimmed = iconDataUrl.trim();
+  return SAFE_ICON_DATA_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+function appMonogram(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "K";
+  const first = Array.from(trimmed)[0] ?? "K";
+  return first.toUpperCase();
+}
+
+export function PillView() {
+  const { t } = useTranslation();
+  const inDesktop = isDesktopRuntime();
+  const omniInputId = useId();
+  const omniErrId = useId();
+
+  const [pillState, setPillState] = useState<PillStateSnapshot>(DEFAULT_PILL_STATE);
+  const [summary, setSummary] = useState<PillSummary | null>(null);
+  const [omniValue, setOmniValue] = useState("");
+  const [omniError, setOmniError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [busyAppId, setBusyAppId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const omniRef = useRef<HTMLInputElement | null>(null);
+  const approvalsRef = useRef<HTMLElement | null>(null);
+  const pendingScrollToApprovalsRef = useRef(false);
+
+  // Mark document & body as transparent `/pill` overlay window while mounted.
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.add("kiln-pill-window");
+    body.classList.add("kiln-pill-window");
+    return () => {
+      html.classList.remove("kiln-pill-window");
+      body.classList.remove("kiln-pill-window");
+    };
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshSummary = useCallback(async () => {
+    if (!inDesktop) return;
+    try {
+      const next = await getPillSummary();
+      if (mountedRef.current) {
+        setSummary(next);
+      }
+    } catch {
+      // Transient startup error; retried on next expand or poll tick.
+    }
+  }, [inDesktop]);
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void getPillState()
+      .then((next) => {
+        if (active) setPillState(next);
+      })
+      .catch(() => {});
+
+    void refreshSummary();
+
+    void listen<PillStateSnapshot>(EVENT_PILL_STATE, (event) => {
+      if (!active || !event.payload) return;
+      setPillState(event.payload);
+      if (event.payload.expanded) {
+        void refreshSummary();
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [inDesktop, refreshSummary]);
+
+  // Refresh live counts while expanded or when jobs/apps are active.
+  useEffect(() => {
+    if (!inDesktop) return;
+    const intervalMs = pillState.expanded ? 2000 : 5000;
+    const timer = window.setInterval(() => {
+      void refreshSummary();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [inDesktop, pillState.expanded, refreshSummary]);
+
+  // Focus Omni input or scroll directly to approvals upon expansion.
+  useEffect(() => {
+    if (!pillState.expanded) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (pendingScrollToApprovalsRef.current && approvalsRef.current) {
+        pendingScrollToApprovalsRef.current = false;
+        approvalsRef.current.scrollIntoView({ block: "start" });
+      } else {
+        omniRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pillState.expanded, summary?.pending_approval_count]);
+
+  const handleCollapse = useCallback(async () => {
+    setOmniError(null);
+    setActionError(null);
+    if (!inDesktop) {
+      setPillState((prev) => ({ ...prev, expanded: false }));
+      return;
+    }
+    try {
+      const next = await setPillExpanded(false);
+      if (mountedRef.current) setPillState(next);
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    }
+  }, [inDesktop]);
+
+  // Escape collapses the expanded island back to the capsule (ignoring active IME composition).
+  useEffect(() => {
+    if (!pillState.expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        void handleCollapse();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pillState.expanded, handleCollapse]);
+
+  const handleExpand = useCallback(
+    async (scrollToApprovals = false) => {
+      pendingScrollToApprovalsRef.current = scrollToApprovals;
+      setActionError(null);
+      if (!inDesktop) {
+        setPillState((prev) => ({ ...prev, expanded: true, edge_collapsed: false }));
+        return;
+      }
+      try {
+        const next = await setPillExpanded(true);
+        if (mountedRef.current) {
+          setPillState(next);
+        }
+        void refreshSummary();
+      } catch (err) {
+        if (mountedRef.current) setActionError(extractErrorMessage(err));
+      }
+    },
+    [inDesktop, refreshSummary],
+  );
+
+  const handleHoverReveal = useCallback(
+    async (revealed: boolean) => {
+      if (!inDesktop) return;
+      try {
+        const next = await setPillHoverReveal(revealed);
+        if (mountedRef.current) setPillState(next);
+      } catch {
+        // Non-fatal hover transition failure.
+      }
+    },
+    [inDesktop],
+  );
+
+  const omniClassification = useMemo(
+    () => classifyOmniInput(omniValue),
+    [omniValue],
+  );
+
+  const filteredApps = useMemo(() => {
+    const apps = summary?.apps ?? [];
+    if (omniClassification.kind !== "search") {
+      return apps;
+    }
+    const needle = omniClassification.value.toLowerCase();
+    return apps.filter(
+      (app) =>
+        app.name.toLowerCase().includes(needle) ||
+        app.id.toLowerCase().includes(needle),
+    );
+  }, [summary?.apps, omniClassification]);
+
+  async function handleOmniSubmit(event: FormEvent) {
+    event.preventDefault();
+    setOmniError(null);
+    setImportNotice(null);
+    setActionError(null);
+
+    const classified = classifyOmniInput(omniValue);
+    if (classified.kind === "empty" || classified.kind === "search") {
+      return;
+    }
+
+    if (classified.error) {
+      setOmniError(t(`import.errors.${classified.error}`));
+      return;
+    }
+
+    if (!inDesktop) return;
+    setImporting(true);
+    try {
+      const result =
+        classified.kind === "git_url"
+          ? await importSource({ sourceType: "git", url: classified.value })
+          : await importSource({ sourceType: "local_dir", path: classified.value });
+      if (!mountedRef.current) return;
+      setOmniValue("");
+      setImportNotice(result.app_id);
+      await refreshSummary();
+    } catch (err) {
+      if (mountedRef.current) {
+        setOmniError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setImporting(false);
+      }
+    }
+  }
+
+  async function handleLaunchOrFocus(app: PillAppEntry) {
+    if (!inDesktop) return;
+    setActionError(null);
+    setBusyAppId(app.id);
+    try {
+      await launchApp(app.id, true);
+      await refreshSummary();
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setBusyAppId(null);
+    }
+  }
+
+  async function handleStop(app: PillAppEntry) {
+    if (!inDesktop) return;
+    setActionError(null);
+    setBusyAppId(app.id);
+    try {
+      await stopApp(app.id);
+      await refreshSummary();
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setBusyAppId(null);
+    }
+  }
+
+  async function handleCustomize(app: PillAppEntry) {
+    if (!inDesktop) return;
+    setActionError(null);
+    setBusyAppId(app.id);
+    try {
+      await openCompanionWindow(app.id);
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setBusyAppId(null);
+    }
+  }
+
+  async function handleSubmitApproval(
+    item: PillPendingApproval,
+    decision: ApprovalDecision,
+  ) {
+    if (item.source === "onboarding") {
+      if (!item.job_id) {
+        throw new Error("Missing onboarding job_id for approval.");
+      }
+      await respondApproval(item.job_id, item.approval.id, decision);
+    } else {
+      await respondCompanionApproval(item.app_id, item.approval.id, decision);
+    }
+  }
+
+  function phaseLabel(job: OnboardingJobSnapshot): string {
+    if (job.phase.phase === "self_healing") {
+      return t("onboarding.phases.self_healing", {
+        round: job.phase.round,
+        maxRounds: job.phase.max_rounds,
+      });
+    }
+    return t(`onboarding.phases.${job.phase.phase}`);
+  }
+
+  const runningCount = summary?.running_count ?? 0;
+  const pendingApprovals = summary?.pending_approvals ?? [];
+  const pendingCount = summary?.pending_approval_count ?? pendingApprovals.length;
+  const activeJobs = summary?.active_jobs ?? [];
+
+  // State 1: Auto-hidden top-edge glow strip (120 x 6 px)
+  if (pillState.edge_collapsed && !pillState.expanded) {
+    return (
+      <div className="flex h-full w-full items-start justify-center bg-transparent">
+        <button
+          type="button"
+          aria-label={t("pill.edgeRevealAria")}
+          onMouseEnter={() => void handleHoverReveal(true)}
+          onFocus={() => void handleHoverReveal(true)}
+          onClick={() => void handleHoverReveal(true)}
+          className="kiln-pill-edge-bar h-full w-full cursor-pointer border-0 p-0 opacity-80"
+        />
+      </div>
+    );
+  }
+
+  // State 2: Collapsed floating glass capsule (280 x 44 px)
+  if (!pillState.expanded) {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-center bg-transparent"
+        onMouseLeave={() => {
+          if (pillState.auto_hide && !pillState.expanded) {
+            void handleHoverReveal(false);
+          }
+        }}
+      >
+        <div
+          className="kiln-glass kiln-pill-enter flex h-full w-full items-center gap-1 rounded-full px-2"
+          style={{ color: "var(--kiln-ink)" }}
+        >
+          <button
+            type="button"
+            aria-label={t("pill.expandAria")}
+            onClick={() => void handleExpand(false)}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-transparent px-1 py-1 text-start"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                runningCount > 0 ? "kiln-status-breathe" : ""
+              }`}
+              style={{
+                backgroundColor:
+                  runningCount > 0 ? "var(--kiln-sage)" : "var(--kiln-accent)",
+              }}
+            />
+            <KilnMark className="h-5 w-5 shrink-0" />
+            <span className="truncate text-xs font-bold tracking-tight">
+              {t("pill.brandLabel")}
+            </span>
+
+            {runningCount > 0 && (
+              <span className="kiln-soft-badge font-mono-tech ms-0.5 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none">
+                {runningCount}
+              </span>
+            )}
+          </button>
+
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              aria-label={t("pill.pendingApprovalsAria", { count: pendingCount })}
+              onClick={() => void handleExpand(true)}
+              className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-[10px] font-bold"
+              style={{
+                backgroundColor: "var(--kiln-amber-soft)",
+                borderColor: "var(--kiln-amber)",
+                color: "var(--kiln-amber)",
+              }}
+            >
+              <span
+                aria-hidden="true"
+                className="kiln-approval-pulse h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: "var(--kiln-amber)" }}
+              />
+              <span className="font-mono-tech leading-none">{pendingCount}</span>
+            </button>
+          )}
+
+          <kbd
+            aria-hidden="true"
+            className="font-mono-tech hidden max-w-[78px] shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none min-[230px]:inline-block"
+            style={{
+              borderColor: "color-mix(in oklab, var(--kiln-border-tint) 45%, transparent)",
+              backgroundColor: "color-mix(in oklab, var(--kiln-surface) 55%, transparent)",
+              color: "var(--kiln-ink-muted)",
+            }}
+          >
+            {pillState.hotkey}
+          </kbd>
+        </div>
+      </div>
+    );
+  }
+
+  // State 3: Expanded floating glass island (580 x 460 px)
+  const isImportMode =
+    omniClassification.kind === "git_url" ||
+    omniClassification.kind === "local_path";
+
+  return (
+    <div className="flex h-full w-full items-stretch justify-center bg-transparent">
+      <section
+        role="dialog"
+        aria-label={t("pill.brandLabel")}
+        className="kiln-glass kiln-pill-enter flex h-full w-full flex-col overflow-hidden rounded-2xl"
+        style={{ color: "var(--kiln-ink)" }}
+      >
+        {/* Top Omni Input Header */}
+        <header
+          className="shrink-0 border-b px-3.5 py-2.5"
+          style={{
+            borderColor:
+              "color-mix(in oklab, var(--kiln-border-tint) 32%, transparent)",
+          }}
+        >
+          <form onSubmit={handleOmniSubmit} noValidate className="flex items-center gap-2">
+            <KilnMark className="h-6 w-6 shrink-0" />
+            <label htmlFor={omniInputId} className="visually-hidden">
+              {t("pill.omni.label")}
+            </label>
+            <input
+              ref={omniRef}
+              id={omniInputId}
+              type="text"
+              value={omniValue}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              placeholder={t("pill.omni.placeholder")}
+              aria-invalid={omniError ? "true" : "false"}
+              aria-describedby={omniError ? omniErrId : undefined}
+              onChange={(e) => {
+                setOmniValue(e.target.value);
+                if (omniError) setOmniError(null);
+              }}
+              className="kiln-input min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs"
+            />
+            {omniValue && (
+              <button
+                type="button"
+                aria-label={t("pill.omni.clear")}
+                onClick={() => {
+                  setOmniValue("");
+                  setOmniError(null);
+                  omniRef.current?.focus();
+                }}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                style={{
+                  borderColor: "var(--kiln-border)",
+                  backgroundColor:
+                    "color-mix(in oklab, var(--kiln-surface) 72%, transparent)",
+                  color: "var(--kiln-ink-muted)",
+                }}
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {isImportMode && (
+              <button
+                type="submit"
+                disabled={importing}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--kiln-accent)",
+                  color: "var(--kiln-accent-ink)",
+                }}
+              >
+                {importing ? (
+                  <RefreshIcon className="h-3 w-3 animate-spin" />
+                ) : (
+                  <PlusIcon className="h-3 w-3" />
+                )}
+                <span>
+                  {importing ? t("pill.omni.importing") : t("pill.omni.importAction")}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t("pill.collapseAria")}
+              onClick={() => void handleCollapse()}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor:
+                  "color-mix(in oklab, var(--kiln-surface) 72%, transparent)",
+                color: "var(--kiln-ink-muted)",
+              }}
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </form>
+
+          {omniError && (
+            <p
+              id={omniErrId}
+              role="alert"
+              className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: "var(--kiln-danger)" }}
+            >
+              <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{omniError}</span>
+            </p>
+          )}
+
+          {importNotice && (
+            <div
+              role="status"
+              className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--kiln-sage-soft)",
+                borderColor: "var(--kiln-sage)",
+                color: "var(--kiln-ink)",
+              }}
+            >
+              <span className="font-medium">
+                {t("pill.omni.importStarted", { appId: importNotice })}
+              </span>
+              <button
+                type="button"
+                onClick={() => void showStudioWindow(null)}
+                className="font-semibold underline underline-offset-2"
+                style={{ color: "var(--kiln-sage)" }}
+              >
+                {t("pill.omni.viewImportDetails")}
+              </button>
+            </div>
+          )}
+
+          {actionError && (
+            <p
+              role="alert"
+              className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: "var(--kiln-danger)" }}
+            >
+              <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{actionError}</span>
+            </p>
+          )}
+        </header>
+
+        {/* Scrollable Content */}
+        <div className="kiln-pill-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
+          {/* Pending Approvals */}
+          {pendingApprovals.length > 0 && (
+            <section ref={approvalsRef} className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-amber)" }}>
+                  {t("pill.sections.approvals")} ({pendingApprovals.length})
+                </h2>
+              </div>
+              <div className="space-y-2">
+                {pendingApprovals.map((item) => (
+                  <ApprovalCard
+                    key={`${item.source}:${item.app_id}:${item.approval.id}`}
+                    request={item.approval}
+                    onSubmitDecision={(decision) =>
+                      handleSubmitApproval(item, decision)
+                    }
+                    onResolved={() => {
+                      void refreshSummary();
+                    }}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Active Onboarding Jobs */}
+          {activeJobs.length > 0 && (
+            <section className="space-y-1.5">
+              <h2
+                className="text-[11px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                {t("pill.sections.activeJobs")} ({activeJobs.length})
+              </h2>
+              <ul className="space-y-1.5">
+                {activeJobs.map((job) => (
+                  <li
+                    key={job.job_id}
+                    className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+                    style={{
+                      borderColor: "var(--kiln-border)",
+                      backgroundColor:
+                        "color-mix(in oklab, var(--kiln-surface) 82%, transparent)",
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <RefreshIcon
+                        className="h-3.5 w-3.5 shrink-0 animate-spin"
+                        style={{ color: "var(--kiln-accent)" }}
+                      />
+                      <span className="font-mono-tech truncate font-semibold">
+                        {job.app_id}
+                      </span>
+                      <span className="kiln-soft-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                        {phaseLabel(job)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void showStudioWindow(null)}
+                      className="shrink-0 text-[11px] font-semibold"
+                      style={{ color: "var(--kiln-accent)" }}
+                    >
+                      {t("pill.jobs.openInStudio")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* Unconfigured First-Run Prompt */}
+          {summary && !summary.kiln_root ? (
+            <div
+              className="rounded-xl border p-4 text-center"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor:
+                  "color-mix(in oklab, var(--kiln-surface) 80%, transparent)",
+              }}
+            >
+              <p className="text-xs font-semibold">
+                {t("pill.apps.unconfiguredTitle")}
+              </p>
+              <p
+                className="mt-1 text-[11px]"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                {t("pill.apps.unconfiguredBody")}
+              </p>
+              <button
+                type="button"
+                onClick={() => void showStudioWindow(null)}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                style={{
+                  backgroundColor: "var(--kiln-accent)",
+                  color: "var(--kiln-accent-ink)",
+                }}
+              >
+                <LaunchIcon className="h-3.5 w-3.5" />
+                <span>{t("pill.apps.openWizard")}</span>
+              </button>
+            </div>
+          ) : (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  className="text-[11px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("pill.sections.apps")} ({filteredApps.length})
+                </h2>
+                {runningCount > 0 && (
+                  <span className="kiln-soft-badge font-mono-tech rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                    {t("pill.runningBadge", { count: runningCount })}
+                  </span>
+                )}
+              </div>
+
+              {filteredApps.length === 0 ? (
+                <div
+                  className="rounded-xl border px-4 py-6 text-center"
+                  style={{
+                    borderColor: "var(--kiln-border)",
+                    backgroundColor:
+                      "color-mix(in oklab, var(--kiln-surface) 74%, transparent)",
+                  }}
+                >
+                  <p className="text-xs font-semibold">{t("pill.apps.emptyTitle")}</p>
+                  <p
+                    className="mt-1 text-[11px]"
+                    style={{ color: "var(--kiln-ink-muted)" }}
+                  >
+                    {t("pill.apps.emptyBody")}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-3">
+                  {filteredApps.map((app) => {
+                    const iconSrc = safeIconSrc(app.icon_data_url);
+                    const busy = busyAppId === app.id;
+                    return (
+                      <article
+                        key={app.id}
+                        className="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition"
+                        style={{
+                          borderColor: app.running
+                            ? "color-mix(in oklab, var(--kiln-sage) 55%, var(--kiln-border))"
+                            : "var(--kiln-border)",
+                          backgroundColor:
+                            "color-mix(in oklab, var(--kiln-surface) 84%, transparent)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleLaunchOrFocus(app)}
+                          className="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-start disabled:opacity-60"
+                        >
+                          <div
+                            className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl"
+                            style={{
+                              backgroundColor: "var(--kiln-accent-soft)",
+                              color: "var(--kiln-ink)",
+                            }}
+                          >
+                            {iconSrc ? (
+                              <img
+                                src={iconSrc}
+                                alt=""
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <span className="text-sm font-bold">
+                                {appMonogram(app.name)}
+                              </span>
+                            )}
+                            {app.running && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute right-0.5 bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
+                                style={{
+                                  backgroundColor: "var(--kiln-sage)",
+                                  borderColor: "var(--kiln-surface)",
+                                }}
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold leading-tight">
+                              {app.name}
+                            </p>
+                            <p
+                              className="mt-0.5 truncate text-[10px]"
+                              style={{ color: "var(--kiln-ink-muted)" }}
+                            >
+                              {app.running
+                                ? t("pill.apps.running")
+                                : t(`apps.kind.${app.kind}`)}
+                            </p>
+                          </div>
+                        </button>
+
+                        {app.running ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleCustomize(app)}
+                              className="kiln-soft-badge inline-flex min-h-6 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-semibold disabled:opacity-60"
+                              style={{
+                                borderColor: "var(--kiln-accent)",
+                              }}
+                            >
+                              <SparkIcon className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{t("pill.apps.customize")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`${t("pill.apps.stop")} ${app.name}`}
+                              onClick={() => void handleStop(app)}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border disabled:opacity-60"
+                              style={{
+                                borderColor: "var(--kiln-danger)",
+                                color: "var(--kiln-danger)",
+                                backgroundColor: "var(--kiln-surface)",
+                              }}
+                            >
+                              <StopIcon className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleLaunchOrFocus(app)}
+                            className="inline-flex min-h-6 w-full items-center justify-center gap-1 rounded-lg border px-2 text-[10px] font-semibold disabled:opacity-60"
+                            style={{
+                              borderColor: "var(--kiln-border-strong)",
+                              backgroundColor: "var(--kiln-surface)",
+                              color: "var(--kiln-ink)",
+                            }}
+                          >
+                            <PlayIcon className="h-2.5 w-2.5 shrink-0" />
+                            <span>{t("pill.apps.launch")}</span>
+                          </button>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+
+        {/* Bottom Quick Action Bar */}
+        <footer
+          className="flex shrink-0 items-center justify-between gap-2 border-t px-3.5 py-2"
+          style={{
+            borderColor:
+              "color-mix(in oklab, var(--kiln-border-tint) 32%, transparent)",
+            backgroundColor:
+              "color-mix(in oklab, var(--kiln-surface) 58%, transparent)",
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void showStudioWindow("open-recipes")}
+              className="kiln-soft-badge inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold"
+              style={{
+                borderColor:
+                  "color-mix(in oklab, var(--kiln-accent) 45%, transparent)",
+              }}
+            >
+              <SparkIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("pill.footer.recipes")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void showStudioWindow("open-import")}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--kiln-border-strong)",
+                backgroundColor: "var(--kiln-surface)",
+                color: "var(--kiln-ink)",
+              }}
+            >
+              <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("pill.footer.import")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void showStudioWindow(null)}
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--kiln-surface)",
+                color: "var(--kiln-ink)",
+              }}
+            >
+              <LaunchIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("pill.footer.studio")}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCollapse()}
+            className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+            style={{
+              borderColor: "var(--kiln-border)",
+              backgroundColor: "transparent",
+              color: "var(--kiln-ink-muted)",
+            }}
+          >
+            <span>{t("pill.footer.collapse")}</span>
+            <kbd
+              aria-hidden="true"
+              className="font-mono-tech rounded border px-1 text-[9px] leading-tight"
+              style={{ borderColor: "var(--kiln-border)" }}
+            >
+              Esc
+            </kbd>
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}

@@ -161,6 +161,35 @@
       "width1px": "1px 细框",
       "width2px": "2px 清晰"
     },
+    "desktop": {
+      "title": "可塑桌面与视觉外观",
+      "description": "控制壁纸动态玻璃取色、灵动胶囊悬浮岛、开机静默启动与全局快捷键。",
+      "themeModeLabel": "视觉主题模式",
+      "themeDynamic": "壁纸动态玻璃",
+      "themeWarmClay": "经典暖陶",
+      "refreshWallpaper": "重新采样壁纸",
+      "refreshingWallpaper": "采样中…",
+      "previewLabel": "壁纸取色预览",
+      "previewWarmClayNote": "当前使用经典暖陶配色，下方仅预览最新采样来源。",
+      "sources": {
+        "wallpaper": "来源：桌面壁纸取色",
+        "dwm_accent": "来源：Windows 系统强调色",
+        "warm_clay_fallback": "来源：经典暖陶回退色"
+      },
+      "pillEnabledLabel": "启用软陶灵动胶囊",
+      "pillEnabledHint": "在屏幕顶部居中显示轻盈玻璃胶囊，随时检索与秒启应用。",
+      "pillAutoHideLabel": "顶边自动吸顶收缩",
+      "pillAutoHideHint": "闲置时缩成 120×6 px 顶边光条，鼠标靠近或获焦自动滑出。",
+      "autostartLabel": "开机静默启动到胶囊",
+      "autostartHint": "登录 Windows 时以 --minimized-to-pill 方式后台静默就绪（仅写 HKCU Run）。",
+      "autoTileLabel": "伴生空间不足自动双窗并排",
+      "autoTileHint": "当目标窗口与伴生助手宽度不足时自动平铺（将于 M7 启用）。",
+      "hotkeyLabel": "全局呼出快捷键",
+      "hotkeyHint": "在任意桌面窗口按下即可展开或收起灵动胶囊。",
+      "hotkeyConflict": "快捷键 {{hotkey}} 已被其他程序占用或注册失败，请切换其他预设组合。",
+      "backdropWin11": "当前系统：Win11 原生 Acrylic/Mica 背景",
+      "backdropWin10": "当前系统：Win10 磨砂兼容背景"
+    },
     "secondsUnit": "秒"
   },
   "apps": {
@@ -280,6 +309,7 @@
       "invalid_file_url": "file:// 地址必须指向本机（如 file:///D:/repo），且不可包含反斜杠。",
       "empty_path": "请输入有效的本地绝对路径。",
       "path_nul_or_control": "路径不能包含控制字符。",
+      "invalid_path_chars": "路径不能包含 '<'、'>'、':'、'\"'、'|'、'?'、'*' 等非法字符。",
       "not_zip": "请选择以 .zip 结尾的压缩包文件。",
       "empty_template": "请先选择一个内置模板。",
       "empty_recipe": "请先选择一个精选配方。"
@@ -633,6 +663,50 @@
       "uvSkipped": "uv 未执行修剪",
       "tempCleaned": "临时文件已清理 {{size}}",
       "warningsTitle": "部分清理项出现提示"
+    }
+  },
+  "pill": {
+    "brandLabel": "AppKiln",
+    "edgeRevealAria": "滑出软陶灵动胶囊",
+    "expandAria": "展开软陶灵动胶囊",
+    "collapseAria": "收起灵动胶囊",
+    "runningBadge": "{{count}} 运行",
+    "pendingApprovalsAria": "{{count}} 项待审批，点击查看",
+    "omni": {
+      "label": "搜索已装应用，或粘贴 GitHub URL / 本地路径回车导入",
+      "placeholder": "搜索应用，或粘贴 GitHub URL / 本地路径…",
+      "clear": "清空输入",
+      "importAction": "导入",
+      "importing": "正在导入…",
+      "importStarted": "已启动导入任务 {{appId}}。",
+      "viewImportDetails": "在工作台查看导入详情"
+    },
+    "sections": {
+      "approvals": "待处理审批",
+      "activeJobs": "活跃装配任务",
+      "apps": "已装应用"
+    },
+    "jobs": {
+      "openInStudio": "查看进度"
+    },
+    "apps": {
+      "emptyTitle": "暂无匹配或已装应用",
+      "emptyBody": "输入关键词换个说法，或点击下方精选配方、导入源码快速创建。",
+      "unconfiguredTitle": "尚未完成首次初始化",
+      "unconfiguredBody": "打开工作台完成 KilnRoot 根目录配置后即可管理与秒启应用。",
+      "openWizard": "前往初始化",
+      "running": "运行中",
+      "launch": "启动",
+      "focus": "聚焦",
+      "stop": "停止",
+      "customize": "AI 改造"
+    },
+    "footer": {
+      "recipes": "精选配方",
+      "import": "导入源码",
+      "studio": "工作台",
+      "collapse": "收起",
+      "escHint": "Esc 收起"
     }
   }
 }

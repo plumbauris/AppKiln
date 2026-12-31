@@ -13,6 +13,8 @@
   --kiln-accent-hover: #993b1d;
   --kiln-accent-soft: #f8eae3;
   --kiln-accent-ink: #ffffff;
+  --kiln-glass-tint: rgba(251, 247, 242, 0.80);
+  --kiln-border-tint: #877768;
   --kiln-sage: #276347;
   --kiln-sage-soft: #e6f3ec;
   --kiln-amber: #8a4f0f;
@@ -36,6 +38,8 @@
     --kiln-accent-hover: #ea9172;
     --kiln-accent-soft: #3d241b;
     --kiln-accent-ink: #1b120d;
+    --kiln-glass-tint: rgba(29, 23, 20, 0.80);
+    --kiln-border-tint: #8e7e71;
     --kiln-sage: #73c89e;
     --kiln-sage-soft: #1b3126;
     --kiln-amber: #eab363;
@@ -59,6 +63,16 @@
   #root {
     min-height: 100%;
     margin: 0;
+  }
+
+  html.kiln-pill-window,
+  body.kiln-pill-window,
+  html.kiln-pill-window #root {
+    height: 100%;
+    min-height: 0;
+    background: transparent !important;
+    background-image: none !important;
+    overflow: hidden !important;
   }
 
   body {
@@ -247,6 +261,118 @@
   details[open] > .kiln-summary .kiln-chevron {
     rotate: 180deg;
   }
+
+  .kiln-soft-badge {
+    background-color: var(--kiln-accent-soft);
+    color: var(--kiln-ink);
+  }
+
+  .kiln-glass {
+    background-color: var(--kiln-glass-tint);
+    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 42%, rgb(255 255 255 / 0.34));
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.32),
+      0 10px 30px -12px rgb(0 0 0 / 0.28);
+    transition:
+      background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .kiln-pill-edge-bar {
+    background: linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--kiln-accent) 55%, transparent),
+      var(--kiln-accent),
+      color-mix(in oklab, var(--kiln-accent) 55%, transparent)
+    );
+    border-radius: 0 0 9999px 9999px;
+    box-shadow: 0 1px 8px color-mix(in oklab, var(--kiln-accent) 55%, transparent);
+    transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .kiln-pill-edge-bar:hover,
+  .kiln-pill-edge-bar:focus-visible {
+    opacity: 1;
+  }
+
+  .kiln-pill-enter {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .kiln-pill-enter {
+      animation: kiln-pill-slide-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .kiln-status-breathe {
+      animation: kiln-dot-breathe 2.8s ease-in-out infinite;
+    }
+
+    .kiln-approval-pulse {
+      animation: kiln-dot-pulse 1.8s ease-in-out infinite;
+    }
+  }
+
+  .kiln-pill-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--kiln-ink-muted) 45%, transparent) transparent;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .kiln-pill-scroll {
+      scrollbar-width: auto;
+    }
+
+    .kiln-pill-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    .kiln-pill-scroll::-webkit-scrollbar-thumb {
+      background: color-mix(in oklab, var(--kiln-ink-muted) 45%, transparent);
+      border-radius: 9999px;
+    }
+
+    .kiln-pill-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+  }
+}
+
+@keyframes kiln-pill-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kiln-dot-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes kiln-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
 }
 
 dialog:modal {
@@ -302,6 +428,18 @@ dialog::backdrop {
   }
   .kiln-switch:checked::after {
     background-color: HighlightText;
+  }
+  .kiln-glass {
+    background-color: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+  .kiln-pill-edge-bar {
+    background: Highlight;
+    box-shadow: none;
   }
   :focus-visible {
     outline: 2px solid Highlight;

@@ -28,15 +28,20 @@ import type {
   RuntimeStatus,
   Settings,
 } from "./lib/kilnApi";
+import { subscribeDesktopTheme } from "./lib/theme";
 import { CompanionPanel } from "./pages/CompanionPanel";
 import { OnboardingWizard } from "./pages/OnboardingWizard";
+import { PillView } from "./pages/PillView";
 import { StudioDashboard } from "./pages/StudioDashboard";
 
-type AppRoute = "/studio" | "/companion";
+type AppRoute = "/studio" | "/companion" | "/pill";
 
 function normalizeRoute(pathname: string): AppRoute {
   if (pathname === "/companion") {
     return "/companion";
+  }
+  if (pathname === "/pill") {
+    return "/pill";
   }
   return "/studio";
 }
@@ -70,6 +75,9 @@ export function App() {
   const companionParams = parseCompanionParams(search);
   const isStandaloneCompanion =
     route === "/companion" && companionParams.standalone;
+  const isPillRoute = route === "/pill";
+
+  useEffect(() => subscribeDesktopTheme(), []);
 
   useEffect(() => {
     const target = normalizeRoute(window.location.pathname);
@@ -152,9 +160,9 @@ export function App() {
   }, [isStandaloneCompanion, inDesktop]);
 
   useEffect(() => {
-    if (isStandaloneCompanion) return;
+    if (isStandaloneCompanion || isPillRoute) return;
     void refreshState(true);
-  }, [isStandaloneCompanion, refreshState]);
+  }, [isStandaloneCompanion, isPillRoute, refreshState]);
 
   // Keep running-app list fresh whenever the user switches to the in-Studio /companion tab.
   useEffect(() => {
@@ -219,6 +227,11 @@ export function App() {
     } finally {
       setCompanionBusyAppId(null);
     }
+  }
+
+  // Transparent floating Kiln Pill route (no Studio header).
+  if (isPillRoute) {
+    return <PillView />;
   }
 
   // Borderless standalone magnetic Companion window (no Studio header).
