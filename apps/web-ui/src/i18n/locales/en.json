@@ -675,6 +675,8 @@
     "expandAria": "Expand Kiln Pill",
     "collapseAria": "Collapse Kiln Pill",
     "runningBadge": "{{count}} running",
+    "readyBadge": "{{count}} ready",
+    "incompleteBadge": "{{count}} incomplete",
     "pendingApprovalsAria": "{{count}} pending approval(s), click to review",
     "omni": {
       "label": "Search installed apps, or paste a GitHub URL or local path to import",
@@ -688,7 +690,7 @@
     "sections": {
       "approvals": "Pending approvals",
       "activeJobs": "Active onboarding jobs",
-      "apps": "Installed apps"
+      "apps": "My apps"
     },
     "jobs": {
       "openInStudio": "View progress"
@@ -700,10 +702,16 @@
       "unconfiguredBody": "Open Studio to configure your KilnRoot directory before launching apps.",
       "openWizard": "Open setup",
       "running": "Running",
+      "incomplete": "Incomplete",
       "launch": "Launch",
+      "retry": "Retry",
+      "retrying": "Retrying…",
       "focus": "Focus",
       "stop": "Stop",
       "customize": "Customize"
+    },
+    "tips": {
+      "quickHint": "Paste a Git URL or local folder path to import · Press {{hotkey}} anytime"
     },
     "footer": {
       "recipes": "Recipes",

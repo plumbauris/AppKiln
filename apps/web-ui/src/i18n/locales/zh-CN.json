@@ -216,8 +216,8 @@
       "running": "运行中"
     },
     "kind": {
-      "web": "Web",
-      "native_gui": "Native GUI"
+      "web": "Web 应用",
+      "native_gui": "原生桌面"
     },
     "actions": {
       "launch": "启动",
@@ -675,6 +675,8 @@
     "expandAria": "展开软陶灵动胶囊",
     "collapseAria": "收起灵动胶囊",
     "runningBadge": "{{count}} 运行",
+    "readyBadge": "{{count}} 就绪",
+    "incompleteBadge": "{{count}} 未完成",
     "pendingApprovalsAria": "{{count}} 项待审批，点击查看",
     "omni": {
       "label": "搜索已装应用，或粘贴 GitHub URL / 本地路径回车导入",
@@ -688,7 +690,7 @@
     "sections": {
       "approvals": "待处理审批",
       "activeJobs": "活跃装配任务",
-      "apps": "已装应用"
+      "apps": "我的应用"
     },
     "jobs": {
       "openInStudio": "查看进度"
@@ -700,17 +702,23 @@
       "unconfiguredBody": "打开工作台完成 KilnRoot 根目录配置后即可管理与秒启应用。",
       "openWizard": "前往初始化",
       "running": "运行中",
+      "incomplete": "未完成",
       "launch": "启动",
+      "retry": "重试",
+      "retrying": "重试中…",
       "focus": "聚焦",
       "stop": "停止",
       "customize": "AI 改造"
+    },
+    "tips": {
+      "quickHint": "粘贴 GitHub 链接或本地目录回车直导 · 按 {{hotkey}} 随时呼出"
     },
     "footer": {
       "recipes": "精选配方",
       "import": "导入源码",
       "studio": "工作台",
       "collapse": "收起",
-      "escHint": "Esc 收起"
+      "escHint": "Esc"
     }
   }
 }
