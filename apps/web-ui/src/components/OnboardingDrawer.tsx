@@ -7,6 +7,7 @@ import {
   CloseIcon,
   LaunchIcon,
   RefreshIcon,
+  SettingsIcon,
   ShieldKeyIcon,
 } from "./Icons";
 import {
@@ -57,6 +58,7 @@ interface OnboardingDrawerProps {
   appId: string | null;
   onClose: () => void;
   onOpenSecrets: (jobId: string, appId: string, pendingSecrets: NonNullable<OnboardingJobSnapshot["pending_secrets"]>) => void;
+  onOpenAiSettings?: () => void;
   onJobUpdated?: (snapshot: OnboardingJobSnapshot) => void;
   onCompleted: (snapshot: OnboardingJobSnapshot) => void;
   onRetry?: (appId: string) => void | Promise<void>;
@@ -68,6 +70,7 @@ export function OnboardingDrawer({
   appId,
   onClose,
   onOpenSecrets,
+  onOpenAiSettings,
   onJobUpdated,
   onCompleted,
   onRetry,
@@ -548,23 +551,57 @@ export function OnboardingDrawer({
         )}
 
         {/* Failed Banner */}
-        {phaseKey === "failed" && snapshot?.error && (
-          <section
-            role="alert"
-            className="rounded-2xl border p-4"
-            style={{
-              backgroundColor: "var(--kiln-danger-soft)",
-              borderColor: "var(--kiln-danger)",
-            }}
-          >
-            <h2 className="text-sm font-bold" style={{ color: "var(--kiln-danger)" }}>
-              {t("onboarding.failedTitle")}
-            </h2>
-            <p className="font-mono-tech mt-1.5 whitespace-pre-wrap break-words text-xs">
-              {snapshot.error}
-            </p>
-          </section>
-        )}
+        {phaseKey === "failed" && snapshot?.error && (() => {
+          const needsAiProvider = snapshot.error.includes("no AI provider is configured");
+          return (
+            <section
+              role="alert"
+              className="rounded-2xl border p-4 sm:p-5"
+              style={{
+                backgroundColor: needsAiProvider
+                  ? "var(--kiln-amber-soft)"
+                  : "var(--kiln-danger-soft)",
+                borderColor: needsAiProvider ? "var(--kiln-amber)" : "var(--kiln-danger)",
+              }}
+            >
+              {needsAiProvider ? (
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="text-sm font-bold" style={{ color: "var(--kiln-amber)" }}>
+                      {t("onboarding.aiProviderRequired.title")}
+                    </h2>
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+                      {t("onboarding.aiProviderRequired.description")}
+                    </p>
+                  </div>
+                  {onOpenAiSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenAiSettings}
+                      className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition"
+                      style={{
+                        backgroundColor: "var(--kiln-accent)",
+                        color: "var(--kiln-accent-ink)",
+                      }}
+                    >
+                      <SettingsIcon className="h-4 w-4" />
+                      <span>{t("onboarding.aiProviderRequired.action")}</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <h2 className="text-sm font-bold" style={{ color: "var(--kiln-danger)" }}>
+                    {t("onboarding.failedTitle")}
+                  </h2>
+                  <p className="font-mono-tech mt-1.5 whitespace-pre-wrap break-words text-xs">
+                    {snapshot.error}
+                  </p>
+                </>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Cancelled Banner */}
         {phaseKey === "cancelled" && (

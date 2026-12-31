@@ -2108,6 +2108,7 @@ export function StudioDashboard({
             pendingSecrets,
           });
         }}
+        onOpenAiSettings={() => setAiSettingsOpen(true)}
         onJobUpdated={handleOnboardingUpdated}
         onCompleted={handleOnboardingCompleted}
         onRetry={handleRetryOnboarding}

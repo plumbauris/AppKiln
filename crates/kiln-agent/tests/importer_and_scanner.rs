@@ -681,6 +681,62 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         }
         other => panic!("expected Unsupported Rust repo with helper script, got {other:?}"),
     }
+
+    // Tier 2+: Tauri + Rust + Svelte/Express hybrid desktop repos (e.g. Seelen-UI) must be blocked as Unsupported.
+    let tauri_hybrid_dir = tmp.path().join("tauri-hybrid");
+    write_file(
+        &tauri_hybrid_dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"src\"]\n",
+    );
+    write_file(
+        &tauri_hybrid_dir.join("package.json"),
+        r#"{"name":"seelen-like","scripts":{"tauri":"tauri"},"dependencies":{"@tauri-apps/api":"2.13.0","@tauri-apps/cli":"2.13.1"},"devDependencies":{"svelte":"5.55.4","express":"5.2.1"}}"#,
+    );
+    match scan_workspace(&tauri_hybrid_dir).unwrap().verdict {
+        CompatibilityVerdict::Unsupported {
+            reason_zh,
+            reason_en,
+            detected_blockers,
+        } => {
+            assert!(reason_zh.contains("Tauri"));
+            assert!(reason_en.contains("Tauri"));
+            assert!(
+                detected_blockers.iter().any(|b| b.contains("@tauri-apps/api")),
+                "expected @tauri-apps/api blocker, got {detected_blockers:?}"
+            );
+            assert!(
+                detected_blockers.iter().any(|b| b.contains("Cargo.toml")),
+                "expected Cargo.toml blocker, got {detected_blockers:?}"
+            );
+        }
+        other => panic!("expected Unsupported Tauri hybrid repo, got {other:?}"),
+    }
+
+    // Tier 2+: Standard src-tauri project with React + Vite frontend must be blocked as Unsupported.
+    let src_tauri_dir = tmp.path().join("standard-tauri");
+    write_file(
+        &src_tauri_dir.join("package.json"),
+        r#"{"dependencies":{"react":"19.0.0"},"devDependencies":{"vite":"6.0.0"}}"#,
+    );
+    write_file(
+        &src_tauri_dir.join("src-tauri/Cargo.toml"),
+        "[package]\nname = \"app\"\n",
+    );
+    assert!(matches!(
+        scan_workspace(&src_tauri_dir).unwrap().verdict,
+        CompatibilityVerdict::Unsupported { .. }
+    ));
+
+    // Tier 2+: Electron app with React + Vite frontend must be blocked as Unsupported.
+    let electron_dir = tmp.path().join("electron-app");
+    write_file(
+        &electron_dir.join("package.json"),
+        r#"{"dependencies":{"react":"19.0.0"},"devDependencies":{"vite":"6.0.0","electron":"34.0.0"}}"#,
+    );
+    assert!(matches!(
+        scan_workspace(&electron_dir).unwrap().verdict,
+        CompatibilityVerdict::Unsupported { .. }
+    ));
 }
 
 #[tokio::test]

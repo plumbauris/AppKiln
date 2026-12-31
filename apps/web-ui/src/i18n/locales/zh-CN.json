@@ -355,6 +355,11 @@
       "originLabel": "虚拟访问地址",
       "openApp": "打开应用窗口"
     },
+    "aiProviderRequired": {
+      "title": "该仓库需要配置 AI 模型才能自动生成装配配置",
+      "description": "该仓库未内置 kiln.manifest.json 清单（普通 GitHub 仓库依赖 AI 自动识别依赖与启动命令；精选配方与空白模板无需配置 AI）。请先配置 AI 模型 API Key，保存后点击下方“重试装配”即可继续。",
+      "action": "配置 AI 模型"
+    },
     "failedTitle": "装配未完成",
     "cancelledTitle": "装配任务已取消",
     "logsTitle": "实时日志（已脱敏）",

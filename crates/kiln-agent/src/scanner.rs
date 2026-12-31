@@ -161,6 +161,28 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
 
+    // Native desktop shells (Tauri, Electron, Wails) and root Rust workspaces are hard Tier 2+
+    // blockers even when `package.json` also lists React/Svelte/Vite/Express dependencies for UI.
+    if let Some(report) = detect_native_desktop_shell_blockers(
+        workspace_dir,
+        detected_secrets.clone(),
+        key_files.clone(),
+    ) {
+        return Ok(report);
+    }
+
+    if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
+        return Ok(ScanReport {
+            verdict: CompatibilityVerdict::Unsupported {
+                reason_zh: "检测到 Rust 编译型项目（Cargo.toml）。v0.1 暂不内置 Rust 编译工具链，仅支持 Web 与轻量 Python GUI 应用。".into(),
+                reason_en: "Detected a Rust compiled project (Cargo.toml). The v0.1 sandbox does not bundle a Rust compilation toolchain.".into(),
+                detected_blockers: vec!["Cargo.toml (Rust toolchain)".into()],
+            },
+            detected_secrets,
+            key_files,
+        });
+    }
+
     let mut web_stack = BTreeSet::new();
     let mut gui_stack = BTreeSet::new();
     let mut explicit_web_stack = BTreeSet::new();
@@ -414,6 +436,8 @@ fn is_key_file(lower_name: &str) -> bool {
             | ".env.template"
             | ".env.sample"
             | "cargo.toml"
+            | "tauri.conf.json"
+            | "wails.json"
             | "cmakelists.txt"
             | "binding.gyp"
             | "go.mod"
@@ -445,6 +469,120 @@ fn read_text_capped(path: &Path, max_bytes: u64) -> Option<String> {
     String::from_utf8(buf)
         .ok()
         .map(|s| s.trim_start_matches('\u{feff}').to_string())
+}
+
+fn detect_native_desktop_shell_blockers(
+    workspace_dir: &Path,
+    detected_secrets: Vec<SecretRequirement>,
+    key_files: Vec<String>,
+) -> Option<ScanReport> {
+    let mut tauri_markers = BTreeSet::new();
+    let mut electron_markers = BTreeSet::new();
+    let mut wails_markers = BTreeSet::new();
+
+    if is_safe_regular_file(&workspace_dir.join("src-tauri").join("Cargo.toml")) {
+        tauri_markers.insert("src-tauri/Cargo.toml".to_string());
+    }
+    if is_safe_regular_file(&workspace_dir.join("src-tauri").join("tauri.conf.json")) {
+        tauri_markers.insert("src-tauri/tauri.conf.json".to_string());
+    }
+    if is_safe_regular_file(&workspace_dir.join("tauri.conf.json")) {
+        tauri_markers.insert("tauri.conf.json".to_string());
+    }
+    if is_safe_regular_file(&workspace_dir.join("wails.json")) {
+        wails_markers.insert("wails.json".to_string());
+    }
+
+    if let Some(raw) = read_text_capped(&workspace_dir.join("package.json"), MAX_JSON_READ_BYTES) {
+        if let Ok(pkg) = serde_json::from_str::<Value>(&raw) {
+            for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+                if let Some(obj) = pkg.get(section).and_then(Value::as_object) {
+                    for key in obj.keys() {
+                        let lower = key.to_ascii_lowercase();
+                        if matches!(
+                            lower.as_str(),
+                            "@tauri-apps/cli" | "@tauri-apps/api" | "tauri"
+                        ) {
+                            tauri_markers.insert(format!("package.json:{key}"));
+                        }
+                        if matches!(
+                            lower.as_str(),
+                            "electron"
+                                | "electron-builder"
+                                | "@electron-forge/cli"
+                                | "electron-vite"
+                        ) {
+                            electron_markers.insert(format!("package.json:{key}"));
+                        }
+                    }
+                }
+            }
+            if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
+                if scripts.keys().any(|k| k.eq_ignore_ascii_case("tauri")) {
+                    tauri_markers.insert("package.json:scripts.tauri".to_string());
+                }
+            }
+        }
+    }
+
+    if !tauri_markers.is_empty() {
+        if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
+            tauri_markers.insert("Cargo.toml (Rust toolchain)".to_string());
+        }
+        let blockers: Vec<String> = tauri_markers.into_iter().collect();
+        let summary = blockers.join(", ");
+        return Some(ScanReport {
+            verdict: CompatibilityVerdict::Unsupported {
+                reason_zh: format!(
+                    "检测到 Tauri / Rust 原生桌面项目（{summary}），需要本地 Rust 与 MSVC 编译工具链，暂不支持在 v0.1 轻量沙盒中直接运行。"
+                ),
+                reason_en: format!(
+                    "Detected a Tauri / Rust native desktop project ({summary}), which requires a local Rust + MSVC compilation toolchain and is not supported in the v0.1 lightweight sandbox."
+                ),
+                detected_blockers: blockers,
+            },
+            detected_secrets,
+            key_files,
+        });
+    }
+
+    if !electron_markers.is_empty() {
+        let blockers: Vec<String> = electron_markers.into_iter().collect();
+        let summary = blockers.join(", ");
+        return Some(ScanReport {
+            verdict: CompatibilityVerdict::Unsupported {
+                reason_zh: format!(
+                    "检测到 Electron 原生桌面项目（{summary}），依赖 Electron 桌面宿主 API，暂不支持在 v0.1 WebView2 / Python 轻量沙盒中直接运行。"
+                ),
+                reason_en: format!(
+                    "Detected an Electron native desktop project ({summary}), which requires Electron host APIs and is not supported in the v0.1 lightweight sandbox."
+                ),
+                detected_blockers: blockers,
+            },
+            detected_secrets,
+            key_files,
+        });
+    }
+
+    if !wails_markers.is_empty() {
+        let blockers: Vec<String> = wails_markers.into_iter().collect();
+        let summary = blockers.join(", ");
+        return Some(ScanReport {
+            verdict: CompatibilityVerdict::Unsupported {
+                reason_zh: format!(
+                    "检测到 Wails / Go 原生桌面项目（{summary}），需要本地 Go 编译工具链，暂不支持在 v0.1 轻量沙盒中直接运行。"
+                ),
+                reason_en: format!(
+                    "Detected a Wails / Go native desktop project ({summary}), which requires a local Go compilation toolchain and is not supported in the v0.1 lightweight sandbox."
+                ),
+                detected_blockers: blockers,
+            },
+            detected_secrets,
+            key_files,
+        });
+    }
+
+    None
 }
 
 fn detect_node_gyp_blockers(workspace_dir: &Path) -> Vec<String> {

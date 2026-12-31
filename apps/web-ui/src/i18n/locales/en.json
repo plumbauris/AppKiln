@@ -355,6 +355,11 @@
       "originLabel": "Virtual origin",
       "openApp": "Open App Window"
     },
+    "aiProviderRequired": {
+      "title": "Configure an AI model to auto-assemble this repository",
+      "description": "This repository does not include a kiln.manifest.json manifest. Arbitrary GitHub repos rely on an AI model to infer setup and launch commands (curated recipes and blank templates work without an AI key). Configure your AI API key, then click Retry Setup below.",
+      "action": "Configure AI Model"
+    },
     "failedTitle": "Onboarding failed",
     "cancelledTitle": "Onboarding cancelled",
     "logsTitle": "Live logs (redacted)",
