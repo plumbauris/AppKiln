@@ -225,16 +225,26 @@ where
     (best, best_l)
 }
 
+fn hsv_saturation_and_value(rgb: [u8; 3]) -> (f64, f64, f64) {
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+    let chroma = f64::from(max_c - min_c) / 255.0;
+    let value = f64::from(max_c) / 255.0;
+    let s_hsv = if value > 0.0 { chroma / value } else { 0.0 };
+    (s_hsv, value, chroma)
+}
+
 /// Computes light and dark dynamic glass tokens from an RGB seed color with WCAG 2.1 clamping.
 pub fn compute_theme_tokens_from_rgb(
     rgb: [u8; 3],
     source: ThemeTokenSource,
 ) -> WallpaperThemeTokens {
-    let (h, raw_s, raw_l) = rgb_to_hsl(rgb);
-    let accent_s = if raw_s < 0.08 {
+    let (h, _raw_hsl_s, raw_l) = rgb_to_hsl(rgb);
+    let (s_hsv, _value, chroma) = hsv_saturation_and_value(rgb);
+    let accent_s = if s_hsv < 0.08 || chroma < 0.04 {
         0.0
     } else {
-        raw_s.clamp(0.28, 0.68)
+        s_hsv.clamp(0.28, 0.68)
     };
     let border_s = accent_s * 0.65;
 
@@ -324,16 +334,16 @@ pub fn extract_dominant_rgb_from_rgba(rgba: &[u8], width: u32, height: u32) -> O
             continue;
         }
 
-        let (h, s, l) = rgb_to_hsl([r, g, b]);
-        let value = f64::from(r.max(g).max(b)) / 255.0;
-        if s < 0.14 || value < 0.12 || (value > 0.96 && s < 0.25) {
+        let (h, _s_hsl, l) = rgb_to_hsl([r, g, b]);
+        let (s_hsv, value, _chroma) = hsv_saturation_and_value([r, g, b]);
+        if s_hsv < 0.14 || value < 0.12 || (value > 0.96 && s_hsv < 0.25) {
             continue;
         }
 
         let bucket = ((h / 360.0) * HUE_BUCKET_COUNT as f64)
             .floor()
             .clamp(0.0, (HUE_BUCKET_COUNT - 1) as f64) as usize;
-        let weight = s * (1.0 - (2.0 * l - 1.0).abs()).max(0.15);
+        let weight = s_hsv * (1.0 - (2.0 * l - 1.0).abs()).max(0.15);
         weights[bucket] += weight;
         sum_r[bucket] += f64::from(r) * weight;
         sum_g[bucket] += f64::from(g) * weight;
@@ -716,6 +726,47 @@ mod tests {
         let sym_file = dir.path().join("sym.png");
         if std::os::windows::fs::symlink_file(&real_file, &sym_file).is_ok() {
             assert!(sample_wallpaper_file(&sym_file).is_err());
+        }
+    }
+
+    #[test]
+    fn off_white_noise_returns_none_and_stays_neutral_while_soft_pink_is_preserved() {
+        let off_white = RgbaImage::from_pixel(16, 16, Rgba([255, 254, 253, 255]));
+        assert_eq!(
+            extract_dominant_rgb_from_rgba(
+                off_white.as_raw(),
+                off_white.width(),
+                off_white.height()
+            ),
+            None
+        );
+
+        let soft_pink = RgbaImage::from_pixel(16, 16, Rgba([255, 182, 193, 255]));
+        assert_eq!(
+            extract_dominant_rgb_from_rgba(
+                soft_pink.as_raw(),
+                soft_pink.width(),
+                soft_pink.height()
+            ),
+            Some([255, 182, 193])
+        );
+
+        for near_neutral in [[255, 254, 253], [2, 1, 0]] {
+            let tokens = compute_theme_tokens_from_rgb(near_neutral, ThemeTokenSource::Wallpaper);
+            assert_tokens_meet_wcag(&tokens);
+            for hex in [
+                &tokens.accent_light,
+                &tokens.accent_dark,
+                &tokens.border_tint_light,
+                &tokens.border_tint_dark,
+            ] {
+                let [r, g, b] = parse_hex(hex);
+                let (s_hsv, _, _) = hsv_saturation_and_value([r, g, b]);
+                assert!(
+                    s_hsv < 0.05,
+                    "expected low saturation for {near_neutral:?}, got {hex} (s_hsv={s_hsv:.3})"
+                );
+            }
         }
     }
 }
