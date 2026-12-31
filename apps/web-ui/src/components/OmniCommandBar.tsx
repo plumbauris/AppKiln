@@ -110,7 +110,7 @@ export function OmniCommandBar({
               placeholder={t("home.omni.placeholder")}
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent py-1.5 text-sm placeholder:opacity-70"
+              className="min-w-0 flex-1 bg-transparent py-1.5 text-sm placeholder:text-[var(--kiln-ink-muted)] placeholder:opacity-100"
               style={{ color: "var(--kiln-ink)" }}
             />
 

@@ -150,8 +150,11 @@ export function AppCard({
   }
 
   async function handleCopyId() {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(app.id);
+      await navigator.clipboard.writeText(app.id);
       setCopiedId(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
