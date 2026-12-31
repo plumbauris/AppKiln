@@ -7,7 +7,7 @@ use crate::jobs::{OnboardingJobManager, OnReadyCallback, SettingsProvider, Start
 use crate::window_hub::{validate_local_pipe_name, WindowHub};
 use async_trait::async_trait;
 use kiln_agent::{
-    build_provider, import_source, list_builtin_templates, scan_workspace,
+    build_provider, import_source, list_builtin_templates, list_curated_recipes, scan_workspace,
     touches_dependency_manifest, ApprovalDecision, ImportSource, LlmProvider, SecretSubmission,
 };
 use kiln_core::{
@@ -2119,6 +2119,7 @@ impl DaemonHandler {
                 Ok(json!({ "apps": apps }))
             }
             "list_templates" => Ok(json!({ "templates": list_builtin_templates() })),
+            "list_recipes" => Ok(json!({ "recipes": list_curated_recipes() })),
             "get_onboarding_job" => {
                 let job_id = required_non_empty_str(&params, "job_id")?;
                 let snapshot = self
@@ -2461,8 +2462,14 @@ fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {
                 template_id: template_id.to_string(),
             })
         }
+        "recipe" => {
+            let recipe_id = required_non_empty_str(params, "recipe_id")?;
+            Ok(ImportSource::Recipe {
+                recipe_id: recipe_id.to_string(),
+            })
+        }
         other => Err(RpcError::invalid_params(format!(
-            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', or 'template'"
+            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', or 'recipe'"
         ))),
     }
 }
@@ -3024,6 +3031,23 @@ mod tests {
         assert_eq!(parse_runtime_kind("mingit").unwrap(), RuntimeKind::MinGit);
         assert_eq!(parse_runtime_kind("git").unwrap(), RuntimeKind::MinGit);
         assert!(parse_runtime_kind("ruby").is_err());
+    }
+
+    #[test]
+    fn parse_import_source_accepts_recipe_and_validates_recipe_id() {
+        let src = parse_import_source(&json!({
+            "source_type": "recipe",
+            "recipe_id": " omni-tools ",
+        }))
+        .unwrap();
+        assert_eq!(
+            src,
+            ImportSource::Recipe {
+                recipe_id: "omni-tools".into(),
+            }
+        );
+        assert!(parse_import_source(&json!({ "source_type": "recipe" })).is_err());
+        assert!(parse_import_source(&json!({ "source_type": "recipe", "recipe_id": "  " })).is_err());
     }
 
     #[tokio::test]

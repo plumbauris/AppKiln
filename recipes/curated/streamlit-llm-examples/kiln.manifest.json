@@ -1,0 +1,57 @@
+{
+  "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "streamlit-llm-examples",
+  "name": "Streamlit LLM Examples",
+  "kind": "web",
+  "runtimes": {
+    "node": null,
+    "python": "3.12"
+  },
+  "requiredSecrets": [
+    {
+      "env": "OPENAI_API_KEY",
+      "label": "OpenAI API Key",
+      "optional": false,
+      "supportsByokProxy": true
+    }
+  ],
+  "setup": [
+    {
+      "cmd": "uv",
+      "args": ["pip", "install", "-r", "requirements.txt"]
+    }
+  ],
+  "start": {
+    "cmd": "uv",
+    "args": [
+      "run",
+      "streamlit",
+      "run",
+      "Chatbot.py",
+      "--server.address",
+      "127.0.0.1",
+      "--server.port",
+      "{{PORT}}",
+      "--server.headless",
+      "true"
+    ],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "http",
+    "url": "http://127.0.0.1:{{PORT}}/",
+    "timeoutSec": 90
+  },
+  "window": {
+    "width": 1200,
+    "height": 820,
+    "title": "Streamlit LLM Examples"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "recipe",
+    "url": "https://github.com/streamlit/llm-examples",
+    "importedAt": "2026-12-31T00:00:00Z"
+  }
+}

@@ -5,6 +5,7 @@ pub mod importer;
 pub mod onboarding;
 pub mod policy;
 pub mod provider;
+pub mod recipes;
 pub mod scanner;
 pub mod tools;
 
@@ -33,6 +34,9 @@ pub use policy::{
 pub use provider::{
     build_provider, ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent,
     Role, StreamSink, TokenUsage, ToolCall, ToolDefinition, ToolResult,
+};
+pub use recipes::{
+    find_curated_recipe, list_curated_recipes, parse_catalog_json, CuratedRecipeInfo,
 };
 pub use scanner::{scan_workspace, CompatibilityVerdict, ScanReport, SupportTier};
 pub use tools::{BeforeFirstWriteHook, WorkspaceToolbox};

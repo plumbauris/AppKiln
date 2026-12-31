@@ -1,5 +1,6 @@
 use crate::error::AgentError;
 use crate::policy::{is_reparse_or_symlink, normalize_win_segment};
+use crate::recipes::{find_curated_recipe, CuratedRecipeInfo};
 use kiln_core::{validate_app_id, AppKind, KilnManifest, KilnRoot, MirrorConfig, SourceMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -31,6 +32,7 @@ pub enum ImportSource {
     LocalDir { path: PathBuf },
     ZipFile { path: PathBuf },
     Template { template_id: String },
+    Recipe { recipe_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +170,7 @@ pub async fn import_source(
     mirror_config: &MirrorConfig,
 ) -> Result<ImportResult, AgentError> {
     // Validate source inputs before allocating any sandbox directory on disk.
-    let (validated_git, template_ref) = match source {
+    let (validated_git, template_ref, recipe_ref) = match source {
         ImportSource::GitUrl { url } => {
             if git_exe.as_os_str().is_empty() {
                 return Err(AgentError::InvalidConfig(
@@ -177,19 +179,30 @@ pub async fn import_source(
             }
             let validated = validate_git_url(url)?;
             let clone_url = resolve_git_clone_url(&validated, mirror_config)?;
-            (Some((validated, clone_url)), None)
+            (Some((validated, clone_url)), None, None)
         }
         ImportSource::LocalDir { path } => {
             validate_local_dir_root(path)?;
-            (None, None)
+            (None, None, None)
         }
         ImportSource::ZipFile { path } => {
             validate_zip_file_path(path)?;
-            (None, None)
+            (None, None, None)
         }
         ImportSource::Template { template_id } => {
             let tpl = find_template(template_id)?;
-            (None, Some(tpl))
+            (None, Some(tpl), None)
+        }
+        ImportSource::Recipe { recipe_id } => {
+            if git_exe.as_os_str().is_empty() {
+                return Err(AgentError::InvalidConfig(
+                    "git executable path must not be empty".into(),
+                ));
+            }
+            let (recipe, manifest) = find_curated_recipe(recipe_id)?;
+            let validated = validate_git_url(&recipe.repo_url)?;
+            let clone_url = resolve_git_clone_url(&validated, mirror_config)?;
+            (Some((validated, clone_url)), None, Some((recipe, manifest)))
         }
     };
 
@@ -272,6 +285,22 @@ pub async fn import_source(
             )?;
             (app_name, meta)
         }
+        ImportSource::Recipe { .. } => {
+            let (canonical_url, clone_url) = validated_git.expect("validated above");
+            let (recipe, manifest) = recipe_ref.expect("validated above");
+            clone_and_seed_recipe(
+                git_exe,
+                &canonical_url,
+                &clone_url,
+                &recipe,
+                manifest,
+                &app_id,
+                trimmed_preferred.as_deref(),
+                &imported_at,
+                &workspace_dir,
+            )
+            .await?
+        }
     };
 
     cleanup.commit();
@@ -282,6 +311,128 @@ pub async fn import_source(
         workspace_dir,
         source_meta,
     })
+}
+
+/// Clones a curated recipe from `url_override` (e.g. a local `file:///` bare
+/// repository in offline tests) while still running full URL validation,
+/// symlink/NTFS-reparse auditing, and recipe manifest seeding with the curated
+/// recipe's canonical `repo_url` recorded in `SourceMeta`.
+pub async fn import_recipe_from_url_override(
+    root: &KilnRoot,
+    recipe_id: &str,
+    url_override: &str,
+    preferred_name: Option<&str>,
+    git_exe: &Path,
+    mirror_config: &MirrorConfig,
+) -> Result<ImportResult, AgentError> {
+    if git_exe.as_os_str().is_empty() {
+        return Err(AgentError::InvalidConfig(
+            "git executable path must not be empty".into(),
+        ));
+    }
+    let (recipe, manifest) = find_curated_recipe(recipe_id)?;
+    let validated_override = validate_git_url(url_override)?;
+    let clone_url = resolve_git_clone_url(&validated_override, mirror_config)?;
+
+    root.ensure_layout()
+        .map_err(|e| AgentError::ToolExecution(format!("failed to prepare KilnRoot layout: {e}")))?;
+
+    let (app_id, sandbox_dir) = allocate_sandbox_dir(root)?;
+    let mut cleanup = SandboxCleanupGuard::new(sandbox_dir.clone());
+    let workspace_dir = sandbox_dir.join("workspace");
+    fs::create_dir_all(&workspace_dir).map_err(|e| {
+        AgentError::ToolExecution(format!("failed to create workspace directory: {e}"))
+    })?;
+
+    let imported_at = current_utc_rfc3339();
+    let trimmed_preferred = preferred_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (name, source_meta) = clone_and_seed_recipe(
+        git_exe,
+        &validated_override,
+        &clone_url,
+        &recipe,
+        manifest,
+        &app_id,
+        trimmed_preferred,
+        &imported_at,
+        &workspace_dir,
+    )
+    .await?;
+
+    cleanup.commit();
+    Ok(ImportResult {
+        app_id,
+        name,
+        sandbox_dir,
+        workspace_dir,
+        source_meta,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn clone_and_seed_recipe(
+    git_exe: &Path,
+    canonical_clone_url: &str,
+    clone_url: &str,
+    recipe: &CuratedRecipeInfo,
+    mut manifest: KilnManifest,
+    app_id: &str,
+    preferred_name: Option<&str>,
+    imported_at: &str,
+    workspace_dir: &Path,
+) -> Result<(String, SourceMeta), AgentError> {
+    clone_git_repo(git_exe, canonical_clone_url, clone_url, workspace_dir).await?;
+    let ws_check = workspace_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || ensure_no_reparse_or_escape(&ws_check))
+        .await
+        .map_err(|e| AgentError::ToolExecution(format!("clone audit task failed: {e}")))??;
+
+    let source_meta = SourceMeta {
+        source_type: "recipe".into(),
+        url: Some(recipe.repo_url.clone()),
+        imported_at: imported_at.to_string(),
+    };
+    let manifest_path = workspace_dir.join("kiln.manifest.json");
+    let existing_upstream = fs::symlink_metadata(&manifest_path)
+        .ok()
+        .filter(|meta| !is_reparse_or_symlink(meta) && meta.is_file())
+        .and_then(|_| KilnManifest::load(&manifest_path).ok());
+
+    if let Some(upstream) = existing_upstream {
+        let app_name = preferred_name
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let name = upstream.name.trim();
+                (!name.is_empty()).then(|| name.to_string())
+            })
+            .unwrap_or_else(|| recipe.name_en.clone());
+        return Ok((app_name, source_meta));
+    }
+
+    let app_name = preferred_name
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let name = manifest.name.trim();
+            if name.is_empty() {
+                recipe.name_en.clone()
+            } else {
+                name.to_string()
+            }
+        });
+    manifest.id = app_id.to_string();
+    manifest.name = app_name.clone();
+    manifest.window.title = app_name.clone();
+    manifest.source = source_meta.clone();
+    manifest
+        .save(&manifest_path)
+        .map_err(|e| AgentError::ToolExecution(format!("failed to save recipe manifest: {e}")))?;
+
+    Ok((app_name, source_meta))
 }
 
 fn find_template(template_id: &str) -> Result<&'static EmbeddedTemplate, AgentError> {
@@ -364,7 +515,7 @@ fn materialize_template(
     Ok(manifest.name)
 }
 
-fn validate_git_url(raw: &str) -> Result<String, AgentError> {
+pub fn validate_git_url(raw: &str) -> Result<String, AgentError> {
     if raw.is_empty() {
         return Err(AgentError::InvalidConfig("git URL must not be empty".into()));
     }
@@ -471,7 +622,7 @@ fn validate_http_authority(after_scheme: &str, require_loopback: bool) -> Result
     Ok(())
 }
 
-fn resolve_git_clone_url(url: &str, mirror_config: &MirrorConfig) -> Result<String, AgentError> {
+pub(crate) fn resolve_git_clone_url(url: &str, mirror_config: &MirrorConfig) -> Result<String, AgentError> {
     let Some(raw_prefix) = mirror_config
         .github_proxy_prefix
         .as_deref()
@@ -497,7 +648,7 @@ fn resolve_git_clone_url(url: &str, mirror_config: &MirrorConfig) -> Result<Stri
     Ok(format!("{normalized}{url}"))
 }
 
-async fn clone_git_repo(
+pub(crate) async fn clone_git_repo(
     git_exe: &Path,
     canonical_url: &str,
     clone_url: &str,
@@ -569,7 +720,7 @@ async fn clone_git_repo(
     Ok(())
 }
 
-fn ensure_no_reparse_or_escape(workspace_dir: &Path) -> Result<(), AgentError> {
+pub fn ensure_no_reparse_or_escape(workspace_dir: &Path) -> Result<(), AgentError> {
     let ws_meta = fs::symlink_metadata(workspace_dir)
         .map_err(|e| AgentError::ToolExecution(format!("cannot inspect cloned workspace: {e}")))?;
     if is_reparse_or_symlink(&ws_meta) {

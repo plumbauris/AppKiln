@@ -613,6 +613,7 @@ fn build_import_params(
     url: Option<&str>,
     path: Option<&str>,
     template_id: Option<&str>,
+    recipe_id: Option<&str>,
     name: Option<&str>,
 ) -> Result<Value, String> {
     let mut map = serde_json::Map::new();
@@ -650,9 +651,17 @@ fn build_import_params(
             map.insert("source_type".into(), json!("template"));
             map.insert("template_id".into(), json!(trimmed));
         }
+        "recipe" => {
+            let trimmed = recipe_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "recipe_id is required for recipe import".to_string())?;
+            map.insert("source_type".into(), json!("recipe"));
+            map.insert("recipe_id".into(), json!(trimmed));
+        }
         other => {
             return Err(format!(
-                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', or 'template'"
+                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', or 'recipe'"
             ));
         }
     }
@@ -769,12 +778,21 @@ pub async fn list_templates(state: State<'_, StudioState>) -> Result<Value, Stri
 }
 
 #[tauri::command]
+pub async fn list_recipes(state: State<'_, StudioState>) -> Result<Value, String> {
+    let val = rpc_call(&state, "list_recipes", json!({})).await?;
+    val.get("recipes")
+        .cloned()
+        .ok_or_else(|| "missing 'recipes' field in list_recipes response".to_string())
+}
+
+#[tauri::command]
 pub async fn import_source(
     state: State<'_, StudioState>,
     source_type: String,
     url: Option<String>,
     path: Option<String>,
     template_id: Option<String>,
+    recipe_id: Option<String>,
     name: Option<String>,
 ) -> Result<Value, String> {
     let params = build_import_params(
@@ -782,6 +800,7 @@ pub async fn import_source(
         url.as_deref(),
         path.as_deref(),
         template_id.as_deref(),
+        recipe_id.as_deref(),
         name.as_deref(),
     )?;
     rpc_call(&state, "import_source", params).await
@@ -1177,30 +1196,60 @@ mod tests {
     }
 
     #[test]
-    fn build_import_params_validates_all_four_source_types() {
-        let git = build_import_params("git", Some(" https://github.com/a/b.git "), None, None, Some("My App")).unwrap();
+    fn build_import_params_validates_all_five_source_types() {
+        let git = build_import_params(
+            "git",
+            Some(" https://github.com/a/b.git "),
+            None,
+            None,
+            None,
+            Some("My App"),
+        )
+        .unwrap();
         assert_eq!(git["source_type"], "git");
         assert_eq!(git["url"], "https://github.com/a/b.git");
         assert_eq!(git["name"], "My App");
 
-        let dir = build_import_params("local_dir", None, Some("D:\\demo"), None, None).unwrap();
+        let dir =
+            build_import_params("local_dir", None, Some("D:\\demo"), None, None, None).unwrap();
         assert_eq!(dir["source_type"], "local_dir");
         assert_eq!(dir["path"], "D:\\demo");
         assert!(dir.get("name").is_none());
 
-        let zip = build_import_params("zip", None, Some("D:\\demo.zip"), None, Some("   ")).unwrap();
+        let zip =
+            build_import_params("zip", None, Some("D:\\demo.zip"), None, None, Some("   ")).unwrap();
         assert_eq!(zip["source_type"], "zip");
         assert!(zip.get("name").is_none());
 
-        let tpl = build_import_params("template", None, None, Some("blank-web-vite"), None).unwrap();
+        let tpl =
+            build_import_params("template", None, None, Some("blank-web-vite"), None, None)
+                .unwrap();
         assert_eq!(tpl["source_type"], "template");
         assert_eq!(tpl["template_id"], "blank-web-vite");
 
-        assert!(build_import_params("git", Some("  "), None, None, None).is_err());
-        assert!(build_import_params("local_dir", None, None, None, None).is_err());
-        assert!(build_import_params("zip", None, Some(""), None, None).is_err());
-        assert!(build_import_params("template", None, None, None, None).is_err());
-        assert!(build_import_params("svn", Some("https://example.com"), None, None, None).is_err());
+        let recipe = build_import_params(
+            "recipe",
+            None,
+            None,
+            None,
+            Some(" omni-tools "),
+            Some("My Tools"),
+        )
+        .unwrap();
+        assert_eq!(recipe["source_type"], "recipe");
+        assert_eq!(recipe["recipe_id"], "omni-tools");
+        assert_eq!(recipe["name"], "My Tools");
+
+        assert!(build_import_params("git", Some("  "), None, None, None, None).is_err());
+        assert!(build_import_params("local_dir", None, None, None, None, None).is_err());
+        assert!(build_import_params("zip", None, Some(""), None, None, None).is_err());
+        assert!(build_import_params("template", None, None, None, None, None).is_err());
+        assert!(build_import_params("recipe", None, None, None, None, None).is_err());
+        assert!(build_import_params("recipe", None, None, None, Some("   "), None).is_err());
+        assert!(
+            build_import_params("svn", Some("https://example.com"), None, None, None, None)
+                .is_err()
+        );
     }
 
     #[test]
