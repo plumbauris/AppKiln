@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AiSettingsModal } from "../components/AiSettingsModal";
 import { AppSecretsModal } from "../components/AppSecretsModal";
+import { DiskSaverPanel } from "../components/DiskSaverPanel";
 import {
   AlertIcon,
   CheckIcon,
@@ -12,27 +13,33 @@ import {
   DownloadIcon,
   FolderIcon,
   GlobeIcon,
+  HardDriveIcon,
   LaunchIcon,
+  PackageIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
   SettingsIcon,
   ShieldKeyIcon,
+  ShortcutIcon,
   SparkIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "../components/Icons";
 import { ImportModal } from "../components/ImportModal";
+import { InstallAppModal } from "../components/InstallAppModal";
 import { OnboardingDrawer } from "../components/OnboardingDrawer";
+import { UninstallAppDialog } from "../components/UninstallAppDialog";
 import {
   bindDialogLightDismiss,
   cancelOnboarding,
-  deleteApp,
   ensureRuntime,
   extractErrorMessage,
+  formatBytes,
   getAppLogs,
   getDaemonStatus,
+  getStorageUsage,
   isTerminalOnboardingPhase,
   launchApp,
   launchM0DemoWindow,
@@ -43,7 +50,9 @@ import {
 } from "../lib/kilnApi";
 import type {
   AppRecord,
+  AppStorageEntry,
   DaemonStatus,
+  InstallAppResult,
   LaunchDemoResult,
   MirrorPreset,
   OnboardingJobSnapshot,
@@ -52,6 +61,9 @@ import type {
   RuntimeStatus,
   SecretRequirement,
   Settings,
+  StorageBreakdown,
+  UninstallAppResult,
+  UpdateShortcutsResult,
 } from "../lib/kilnApi";
 
 interface StudioDashboardProps {
@@ -69,6 +81,11 @@ interface SecretsModalTarget {
   appName?: string;
   jobId?: string;
   pendingSecrets?: SecretRequirement[];
+}
+
+interface InstallModalTarget {
+  app: AppRecord;
+  mode: "install" | "shortcuts";
 }
 
 export function StudioDashboard({
@@ -91,7 +108,15 @@ export function StudioDashboard({
     Record<string, { jobId: string; phase: OnboardingPhase["phase"] }>
   >({});
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [installTarget, setInstallTarget] = useState<InstallModalTarget | null>(null);
+  const [uninstallTarget, setUninstallTarget] = useState<AppRecord | null>(null);
+
+  // Storage & Disk Saver state
+  const [storageUsage, setStorageUsage] = useState<StorageBreakdown | null>(null);
+  const [storageLoading, setStorageLoading] = useState(true);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const storageSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   // Overlays state
   const [importOpen, setImportOpen] = useState(false);
@@ -121,20 +146,58 @@ export function StudioDashboard({
 
   const runningAppSet = new Set(status.running_apps);
 
+  const storageByApp = useMemo(() => {
+    const map = new Map<string, AppStorageEntry>();
+    for (const entry of storageUsage?.per_app_bytes ?? []) {
+      map.set(entry.app_id, entry);
+    }
+    return map;
+  }, [storageUsage]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refreshApps = useCallback(async () => {
     try {
       const list = await listApps();
+      if (!mountedRef.current) return;
       setApps(list);
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(extractErrorMessage(err));
     } finally {
-      setAppsLoading(false);
+      if (mountedRef.current) {
+        setAppsLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshStorage = useCallback(async () => {
+    const seq = ++storageSeqRef.current;
+    setStorageLoading(true);
+    setStorageError(null);
+    try {
+      const next = await getStorageUsage();
+      if (!mountedRef.current || storageSeqRef.current !== seq) return;
+      setStorageUsage(next);
+    } catch (err) {
+      if (!mountedRef.current || storageSeqRef.current !== seq) return;
+      setStorageError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current && storageSeqRef.current === seq) {
+        setStorageLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void refreshApps();
-  }, [refreshApps]);
+    void refreshStorage();
+  }, [refreshApps, refreshStorage]);
 
   // Poll daemon status & app list while any app is running or has an active onboarding job.
   const shouldPoll =
@@ -240,6 +303,7 @@ export function StudioDashboard({
     setActionError(null);
     onRefresh();
     void refreshApps();
+    void refreshStorage();
   }
 
   function handleImported(jobId: string, appId: string) {
@@ -294,11 +358,12 @@ export function StudioDashboard({
         setAppOrigins((prev) => ({ ...prev, [snapshot.app_id]: origin }));
       }
       void refreshApps();
+      void refreshStorage();
       void getDaemonStatus()
         .then((next) => onStatusChange(next))
         .catch(() => {});
     },
-    [onStatusChange, refreshApps],
+    [onStatusChange, refreshApps, refreshStorage],
   );
 
   async function handleLaunchApp(app: AppRecord) {
@@ -347,36 +412,59 @@ export function StudioDashboard({
     }
   }
 
-  async function handleDeleteApp(app: AppRecord) {
-    setActionError(null);
-    setBusyAppId(app.id);
-    try {
-      await deleteApp(app.id);
-      setConfirmDeleteId(null);
+  const handleInstalled = useCallback(
+    (result: InstallAppResult) => {
+      setApps((prev) =>
+        prev.map((item) => (item.id === result.app.id ? result.app : item)),
+      );
+      void refreshApps();
+      void refreshStorage();
+    },
+    [refreshApps, refreshStorage],
+  );
+
+  const handleShortcutsUpdated = useCallback(
+    (result: UpdateShortcutsResult) => {
+      setApps((prev) =>
+        prev.map((item) => (item.id === result.app.id ? result.app : item)),
+      );
+      void refreshApps();
+    },
+    [refreshApps],
+  );
+
+  const handleUninstalled = useCallback(
+    (result: UninstallAppResult) => {
+      const removedId = result.app_id;
+      setApps((prev) => prev.filter((item) => item.id !== removedId));
       setActiveJobsByApp((prev) => {
+        if (!(removedId in prev)) return prev;
         const copy = { ...prev };
-        delete copy[app.id];
+        delete copy[removedId];
         return copy;
       });
       setLastJobsByApp((prev) => {
+        if (!(removedId in prev)) return prev;
         const copy = { ...prev };
-        delete copy[app.id];
+        delete copy[removedId];
         return copy;
       });
       setAppOrigins((prev) => {
+        if (!(removedId in prev)) return prev;
         const copy = { ...prev };
-        delete copy[app.id];
+        delete copy[removedId];
         return copy;
       });
-      const nextStatus = await getDaemonStatus();
-      onStatusChange(nextStatus);
-      await refreshApps();
-    } catch (err) {
-      setActionError(extractErrorMessage(err));
-    } finally {
-      setBusyAppId(null);
-    }
-  }
+      void getDaemonStatus()
+        .then((next) => {
+          if (mountedRef.current) onStatusChange(next);
+        })
+        .catch(() => {});
+      void refreshApps();
+      void refreshStorage();
+    },
+    [onStatusChange, refreshApps, refreshStorage],
+  );
 
   async function handleInstallRuntime(kind: RuntimeKind) {
     setActionError(null);
@@ -566,15 +654,33 @@ export function StudioDashboard({
           <h2 id="app-library-heading" className="text-lg font-semibold">
             {t("apps.sectionTitle")}
           </h2>
-          <span
-            className="rounded-full px-2.5 py-0.5 text-xs font-medium"
-            style={{
-              backgroundColor: "var(--kiln-surface-muted)",
-              color: "var(--kiln-ink-muted)",
-            }}
-          >
-            {t("apps.countLabel", { count: apps.length })}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {storageUsage && (
+              <span
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--kiln-surface-muted)",
+                  color: "var(--kiln-ink-muted)",
+                }}
+              >
+                <HardDriveIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("diskSaver.totalBadge", {
+                    size: formatBytes(storageUsage.total_bytes),
+                  })}
+                </span>
+              </span>
+            )}
+            <span
+              className="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--kiln-surface-muted)",
+                color: "var(--kiln-ink-muted)",
+              }}
+            >
+              {t("apps.countLabel", { count: apps.length })}
+            </span>
+          </div>
         </div>
 
         {appsLoading ? (
@@ -615,11 +721,12 @@ export function StudioDashboard({
             {apps.map((app) => {
               const isRunning = runningAppSet.has(app.id);
               const isBusy = busyAppId === app.id;
+              const isUninstalling = app.state === "uninstalling";
               const activeJobId = activeJobsByApp[app.id];
               const lastJob = lastJobsByApp[app.id];
               const viewJobId = activeJobId ?? lastJob?.jobId;
-              const isConfirmingDelete = confirmDeleteId === app.id;
               const origin = appOrigins[app.id];
+              const appStorage = storageByApp.get(app.id);
               const importingBadgeKey =
                 app.state === "importing"
                   ? activeJobId
@@ -631,13 +738,21 @@ export function StudioDashboard({
                       ? lastJob.phase
                       : "incomplete"
                   : app.state;
+              const stateBadgeLabel =
+                app.state === "installed" && app.installedTag
+                  ? `${t("apps.state.installed")} · ${app.installedTag}`
+                  : app.state === "importing"
+                    ? importingBadgeKey === "importing"
+                      ? t("apps.state.importing")
+                      : t(`apps.status.${importingBadgeKey}`)
+                    : t(`apps.state.${app.state}`);
               const importingBadgeStyle =
                 app.state === "installed"
                   ? {
                       backgroundColor: "var(--kiln-sage-soft)",
                       color: "var(--kiln-sage)",
                     }
-                  : importingBadgeKey === "importing"
+                  : importingBadgeKey === "importing" || app.state === "uninstalling"
                     ? {
                         backgroundColor: "var(--kiln-amber-soft)",
                         color: "var(--kiln-amber)",
@@ -693,8 +808,41 @@ export function StudioDashboard({
                           className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                           style={importingBadgeStyle}
                         >
-                          {t(`apps.status.${importingBadgeKey}`)}
+                          {stateBadgeLabel}
                         </span>
+
+                        {app.shortcutPaths.length > 0 && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              color: "var(--kiln-ink-muted)",
+                            }}
+                          >
+                            <ShortcutIcon className="h-3 w-3 shrink-0" />
+                            <span>
+                              {t("apps.shortcutCount", {
+                                count: app.shortcutPaths.length,
+                              })}
+                            </span>
+                          </span>
+                        )}
+
+                        {appStorage && (
+                          <span
+                            className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              color: "var(--kiln-ink-muted)",
+                            }}
+                          >
+                            <span>
+                              {t("apps.storageLabel", {
+                                size: formatBytes(appStorage.total_bytes),
+                              })}
+                            </span>
+                          </span>
+                        )}
 
                         {isRunning && (
                           <span
@@ -725,181 +873,182 @@ export function StudioDashboard({
                     )}
                   </div>
 
-                  {/* Card Actions or Inline Delete Confirmation */}
+                  {/* Card Actions */}
                   <div className="border-t pt-3.5" style={{ borderColor: "var(--kiln-border)" }}>
-                    {isConfirmingDelete ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2.5">
-                        <p className="min-w-0 flex-1 text-xs font-medium" style={{ color: "var(--kiln-danger)" }}>
-                          {t("apps.deleteConfirmText", { name: app.name })}
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              borderColor: "var(--kiln-border-strong)",
-                              backgroundColor: "var(--kiln-surface)",
-                            }}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleDeleteApp(app)}
-                            className="min-h-9 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              backgroundColor: "var(--kiln-danger)",
-                              color: "var(--kiln-danger-ink)",
-                            }}
-                          >
-                            {isBusy ? t("apps.actions.deleting") : t("apps.actions.confirmDelete")}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        {viewJobId && app.state === "importing" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDrawerJobId(viewJobId);
-                              setDrawerAppId(app.id);
-                              setDrawerOpen(true);
-                            }}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                            style={{
-                              backgroundColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
-                            }}
-                          >
-                            <RefreshIcon className="h-3.5 w-3.5" />
-                            <span>{t("apps.actions.progress")}</span>
-                          </button>
-                        )}
-
-                        {app.state !== "importing" && !isRunning && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleLaunchApp(app)}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              backgroundColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
-                            }}
-                          >
-                            <PlayIcon className="h-3.5 w-3.5" />
-                            <span>
-                              {isBusy ? t("apps.actions.launching") : t("apps.actions.launch")}
-                            </span>
-                          </button>
-                        )}
-
-                        {isRunning && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleLaunchApp(app)}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              backgroundColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
-                            }}
-                          >
-                            <LaunchIcon className="h-3.5 w-3.5" />
-                            <span>
-                              {app.kind === "web"
-                                ? t("apps.actions.openWindow")
-                                : t("apps.actions.focusWindow")}
-                            </span>
-                          </button>
-                        )}
-
-                        {isRunning && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleOpenCompanion(app)}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              borderColor: "var(--kiln-accent)",
-                              backgroundColor: "var(--kiln-accent-soft)",
-                              color: "var(--kiln-accent)",
-                            }}
-                          >
-                            <SparkIcon className="h-3.5 w-3.5" />
-                            <span>{t("apps.actions.customize")}</span>
-                          </button>
-                        )}
-
-                        {isRunning && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleStopApp(app)}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={{
-                              borderColor: "var(--kiln-danger)",
-                              backgroundColor: "var(--kiln-surface)",
-                              color: "var(--kiln-danger)",
-                            }}
-                          >
-                            <StopIcon className="h-3.5 w-3.5" />
-                            <span>
-                              {isBusy ? t("apps.actions.stopping") : t("apps.actions.stop")}
-                            </span>
-                          </button>
-                        )}
-
+                    <div className="flex flex-wrap items-center gap-2">
+                      {viewJobId && app.state === "importing" && (
                         <button
                           type="button"
-                          onClick={() => handleOpenLogs(app)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition"
+                          onClick={() => {
+                            setDrawerJobId(viewJobId);
+                            setDrawerAppId(app.id);
+                            setDrawerOpen(true);
+                          }}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
                           style={{
-                            borderColor: "var(--kiln-border)",
-                            backgroundColor: "var(--kiln-surface-muted)",
+                            backgroundColor: "var(--kiln-accent)",
+                            color: "var(--kiln-accent-ink)",
                           }}
                         >
-                          <TerminalIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.logs")}</span>
+                          <RefreshIcon className="h-3.5 w-3.5" />
+                          <span>{t("apps.actions.progress")}</span>
                         </button>
+                      )}
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSecretsTarget({
-                              appId: app.id,
-                              appName: app.name,
-                            })
-                          }
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition"
-                          style={{
-                            borderColor: "var(--kiln-border)",
-                            backgroundColor: "var(--kiln-surface-muted)",
-                          }}
-                        >
-                          <ShieldKeyIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.secrets")}</span>
-                        </button>
-
+                      {app.state !== "importing" && !isUninstalling && !isRunning && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => setConfirmDeleteId(app.id)}
-                          className="ms-auto inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                          onClick={() => void handleLaunchApp(app)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                           style={{
-                            borderColor: "var(--kiln-border)",
+                            backgroundColor: "var(--kiln-accent)",
+                            color: "var(--kiln-accent-ink)",
+                          }}
+                        >
+                          <PlayIcon className="h-3.5 w-3.5" />
+                          <span>
+                            {isBusy ? t("apps.actions.launching") : t("apps.actions.launch")}
+                          </span>
+                        </button>
+                      )}
+
+                      {app.state === "draft" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setInstallTarget({ app, mode: "install" })}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={{
+                            borderColor: "var(--kiln-accent)",
+                            backgroundColor: "var(--kiln-accent-soft)",
+                            color: "var(--kiln-accent)",
+                          }}
+                        >
+                          <PackageIcon className="h-3.5 w-3.5" />
+                          <span>{t("apps.actions.install")}</span>
+                        </button>
+                      )}
+
+                      {app.state === "installed" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setInstallTarget({ app, mode: "shortcuts" })}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                          style={{
+                            borderColor: "var(--kiln-border-strong)",
+                            backgroundColor: "var(--kiln-surface)",
+                          }}
+                        >
+                          <ShortcutIcon className="h-3.5 w-3.5" />
+                          <span>{t("apps.actions.shortcuts")}</span>
+                        </button>
+                      )}
+
+                      {isRunning && !isUninstalling && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleLaunchApp(app)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={{
+                            backgroundColor: "var(--kiln-accent)",
+                            color: "var(--kiln-accent-ink)",
+                          }}
+                        >
+                          <LaunchIcon className="h-3.5 w-3.5" />
+                          <span>
+                            {app.kind === "web"
+                              ? t("apps.actions.openWindow")
+                              : t("apps.actions.focusWindow")}
+                          </span>
+                        </button>
+                      )}
+
+                      {isRunning && !isUninstalling && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleOpenCompanion(app)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={{
+                            borderColor: "var(--kiln-accent)",
+                            backgroundColor: "var(--kiln-accent-soft)",
+                            color: "var(--kiln-accent)",
+                          }}
+                        >
+                          <SparkIcon className="h-3.5 w-3.5" />
+                          <span>{t("apps.actions.customize")}</span>
+                        </button>
+                      )}
+
+                      {isRunning && !isUninstalling && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleStopApp(app)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={{
+                            borderColor: "var(--kiln-danger)",
+                            backgroundColor: "var(--kiln-surface)",
                             color: "var(--kiln-danger)",
                           }}
                         >
-                          <TrashIcon className="h-3.5 w-3.5" />
-                          <span>{t("apps.actions.deleteDraft")}</span>
+                          <StopIcon className="h-3.5 w-3.5" />
+                          <span>
+                            {isBusy ? t("apps.actions.stopping") : t("apps.actions.stop")}
+                          </span>
                         </button>
-                      </div>
-                    )}
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isUninstalling}
+                        onClick={() => handleOpenLogs(app)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                        style={{
+                          borderColor: "var(--kiln-border)",
+                          backgroundColor: "var(--kiln-surface-muted)",
+                        }}
+                      >
+                        <TerminalIcon className="h-3.5 w-3.5" />
+                        <span>{t("apps.actions.logs")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isUninstalling}
+                        onClick={() =>
+                          setSecretsTarget({
+                            appId: app.id,
+                            appName: app.name,
+                          })
+                        }
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                        style={{
+                          borderColor: "var(--kiln-border)",
+                          backgroundColor: "var(--kiln-surface-muted)",
+                        }}
+                      >
+                        <ShieldKeyIcon className="h-3.5 w-3.5" />
+                        <span>{t("apps.actions.secrets")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || isUninstalling}
+                        onClick={() => setUninstallTarget(app)}
+                        className="ms-auto inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                        style={{
+                          borderColor: "var(--kiln-border)",
+                          color: "var(--kiln-danger)",
+                        }}
+                      >
+                        <TrashIcon className="h-3.5 w-3.5" />
+                        <span>{t("apps.actions.uninstall")}</span>
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
@@ -922,15 +1071,29 @@ export function StudioDashboard({
               </span>
             </div>
           </div>
-          <span
-            className="font-mono-tech hidden rounded-full px-2.5 py-0.5 text-[11px] font-semibold sm:inline-block"
-            style={{
-              backgroundColor: "var(--kiln-sage-soft)",
-              color: "var(--kiln-sage)",
-            }}
-          >
-            PID {status.pid} · :{status.gateway_port}
-          </span>
+          <div className="hidden items-center gap-2 sm:flex">
+            {storageUsage && (
+              <span
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: "var(--kiln-surface-muted)",
+                  color: "var(--kiln-ink)",
+                }}
+              >
+                <HardDriveIcon className="h-3 w-3 shrink-0" />
+                <span>{formatBytes(storageUsage.total_bytes)}</span>
+              </span>
+            )}
+            <span
+              className="font-mono-tech rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+              style={{
+                backgroundColor: "var(--kiln-sage-soft)",
+                color: "var(--kiln-sage)",
+              }}
+            >
+              PID {status.pid} · :{status.gateway_port}
+            </span>
+          </div>
         </summary>
 
         <div className="space-y-6 border-t px-5 py-5" style={{ borderColor: "var(--kiln-border)" }}>
@@ -1142,6 +1305,17 @@ export function StudioDashboard({
               })}
             </div>
           </section>
+
+          {/* Disk Saver Storage Breakdown & Cleanup */}
+          <DiskSaverPanel
+            usage={storageUsage}
+            loading={storageLoading}
+            error={storageError}
+            onRefresh={() => void refreshStorage()}
+            onCleaned={() => {
+              void refreshStorage();
+            }}
+          />
 
           {/* M0 Verification Window */}
           <section
@@ -1427,6 +1601,27 @@ export function StudioDashboard({
         settings={settings}
         onClose={() => setAiSettingsOpen(false)}
         onSettingsChange={onSettingsChange}
+      />
+
+      <InstallAppModal
+        open={Boolean(installTarget)}
+        app={installTarget?.app ?? null}
+        mode={installTarget?.mode ?? "install"}
+        onClose={() => setInstallTarget(null)}
+        onInstalled={handleInstalled}
+        onShortcutsUpdated={handleShortcutsUpdated}
+      />
+
+      <UninstallAppDialog
+        open={Boolean(uninstallTarget)}
+        app={uninstallTarget}
+        appSizeBytes={
+          uninstallTarget
+            ? (storageByApp.get(uninstallTarget.id)?.total_bytes ?? null)
+            : null
+        }
+        onClose={() => setUninstallTarget(null)}
+        onUninstalled={handleUninstalled}
       />
 
       {/* Redacted App Logs Viewer Dialog */}

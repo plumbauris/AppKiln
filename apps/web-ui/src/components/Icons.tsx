@@ -403,3 +403,52 @@ export function MessageIcon({ className = "h-4 w-4", ...props }: IconProps) {
     </svg>
   );
 }
+
+export function PackageIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M10 2.6L16.5 6.2v7.6L10 17.4l-6.5-3.6V6.2L10 2.6Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M3.7 6.3L10 9.8l6.3-3.5M10 9.8v7.4"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ShortcutIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <rect x="3" y="3" width="14" height="14" rx="3" stroke="currentColor" strokeWidth="1.6" />
+      <path
+        d="M7.5 12.5l5-5m0 0H8.8m3.7 0v3.7"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function HardDriveIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M3.2 11.2L5 4.6A1.4 1.4 0 0 1 6.35 3.5h7.3A1.4 1.4 0 0 1 15 4.6l1.8 6.6"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <rect x="2.8" y="10.8" width="14.4" height="5.7" rx="1.6" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="13.8" cy="13.65" r="0.95" fill="currentColor" />
+    </svg>
+  );
+}

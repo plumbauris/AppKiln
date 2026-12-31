@@ -102,8 +102,8 @@
     "subtitle": "从 GitHub、本地文件夹、ZIP 或空白模板导入源码，一键装配并运行在隔离沙盒中。",
     "importCta": "导入源码",
     "aiSettingsCta": "AI 模型设置",
-    "diagnosticsToggle": "M0 诊断、运行时与环境偏好",
-    "diagnosticsSubtitle": "守护进程、虚拟域名网关、便携运行时安装及镜像代理设置",
+    "diagnosticsToggle": "M0 诊断、运行时、存储与偏好",
+    "diagnosticsSubtitle": "守护进程、虚拟域名网关、便携运行时、Disk Saver 存储清理及镜像代理设置",
     "statusRunning": "运行中",
     "daemonCardTitle": "守护进程 (appkilnd)",
     "pidLabel": "进程 PID",
@@ -169,6 +169,12 @@
     "emptyTitle": "还没有导入任何应用",
     "emptyBody": "点击“导入源码”，从 GitHub、本地目录、ZIP 压缩包或内置空白模板创建你的第一个沙盒应用。",
     "emptyCta": "立即导入",
+    "state": {
+      "importing": "装配中",
+      "draft": "草稿",
+      "installed": "已安装",
+      "uninstalling": "卸载中"
+    },
     "status": {
       "importing": "装配中",
       "incomplete": "未完成",
@@ -197,8 +203,13 @@
       "progress": "查看进度",
       "deleteDraft": "删除草稿",
       "confirmDelete": "确认删除",
-      "deleting": "删除中…"
+      "deleting": "删除中…",
+      "install": "固化安装",
+      "shortcuts": "快捷方式",
+      "uninstall": "彻底卸载"
     },
+    "shortcutCount": "{{count}} 个快捷方式",
+    "storageLabel": "占用 {{size}}",
     "deleteConfirmText": "确定永久删除“{{name}}”及其沙盒文件？此操作不可撤销。",
     "logsModal": {
       "title": "运行日志（已脱敏）",
@@ -514,6 +525,91 @@
       "relaunched": "应用窗口已自动重启。",
       "dataRestored": "已同时恢复改造前的应用数据。",
       "dataKept": "已保留当前应用数据。"
+    }
+  },
+  "install": {
+    "title": "固化安装到桌面",
+    "shortcutsTitle": "管理应用快捷方式",
+    "shortcutsSubtitle": "按需创建或移除当前用户的桌面与开始菜单快捷方式，不会卸载应用或删除数据。",
+    "webNotice": "固化安装会先为 Web 应用执行生产构建检查、生成 v1 里程碑快照，并提取或生成应用图标后创建零权限用户级快捷方式。",
+    "nativeNotice": "固化安装会为该应用创建 v1 里程碑快照，并提取或生成应用图标后创建零权限用户级快捷方式。",
+    "shortcutsLegend": "快捷方式位置",
+    "desktopLabel": "创建桌面快捷方式",
+    "desktopHint": "在当前用户桌面生成指向 appkiln-launcher.exe 的独立启动入口。",
+    "startMenuLabel": "创建开始菜单快捷方式",
+    "startMenuHint": "添加到“开始菜单 → AppKiln”分组，便于系统搜索快速启动。",
+    "noShortcutsHint": "未勾选任何快捷方式时，仍会完成 v1 固化并保留图标，之后可随时补充快捷方式。",
+    "removeAllShortcutsHint": "取消全部勾选将移除现有快捷方式，但应用本体与数据会完整保留。",
+    "perUserHint": "所有快捷方式均写入当前用户目录，无需管理员权限或写入注册表 HKLM。",
+    "submit": "立即固化安装",
+    "installing": "正在固化安装…",
+    "saveShortcuts": "保存快捷方式",
+    "updatingShortcuts": "正在更新…",
+    "iconSource": {
+      "extracted_ico": "已提取原始 ICO",
+      "converted_png": "已转换 PNG 图标",
+      "generated_fallback": "已生成默认图标"
+    },
+    "success": {
+      "title": "固化安装完成（{{tag}}）",
+      "tagLabel": "里程碑标签",
+      "tagCreated": "新建",
+      "tagReused": "已复用",
+      "iconLabel": "应用图标",
+      "shortcutsLabel": "快捷方式",
+      "shortcutsCount": "{{count}} 个已创建",
+      "buildLabel": "静态构建",
+      "staticBuiltYes": "已完成静态构建",
+      "staticBuiltNo": "无需重新构建"
+    },
+    "shortcutsUpdated": {
+      "title": "快捷方式已更新",
+      "summary": "当前保留 {{active}} 个快捷方式，已移除 {{removed}} 个。"
+    }
+  },
+  "uninstall": {
+    "title": "彻底卸载应用（零残留）",
+    "confirmText": "确定彻底卸载“{{name}}”？以下清理将立即执行且无法撤销：",
+    "estimatedSizeLabel": "预计释放空间",
+    "guaranteesTitle": "零残留清理承诺",
+    "guarantees": {
+      "processes": "终止该应用的所有托管进程与窗口句柄",
+      "shortcuts": "删除关联的桌面与开始菜单快捷方式",
+      "secrets": "销毁该应用专属 DPAPI 密钥与 BYOK 代理令牌",
+      "sandbox": "完全移除沙盒源码、用户数据与缓存目录"
+    },
+    "irreversibleHint": "卸载后该应用的源码与本地数据无法恢复；共享运行时与公共包缓存会保留给其他应用。",
+    "confirm": "确认彻底卸载",
+    "uninstalling": "正在彻底卸载…",
+    "doneTitle": "已完成零残留卸载",
+    "reclaimedBanner": "已释放 {{size}} 磁盘空间",
+    "doneBody": "已移除应用 {{appId}} 及其 {{shortcuts}} 个快捷方式、密钥与沙盒目录。"
+  },
+  "diskSaver": {
+    "title": "Disk Saver 存储与缓存清理",
+    "subtitle": "查看共享缓存、运行时与沙盒占用，一键回收未引用的 pnpm/uv 缓存及临时文件（不删除应用源码与用户数据）。",
+    "totalBadge": "总计 {{size}}",
+    "refresh": "刷新占用",
+    "runCta": "一键清理缓存",
+    "cleaning": "清理中…",
+    "loading": "正在统计磁盘占用…",
+    "empty": "暂无存储统计数据。",
+    "categories": {
+      "pnpm_store_bytes": "pnpm 存储",
+      "uv_cache_bytes": "uv 缓存",
+      "uv_python_bytes": "uv Python",
+      "runtimes_bytes": "便携运行时",
+      "sandboxes_total_bytes": "应用沙盒",
+      "temp_bytes": "临时文件"
+    },
+    "report": {
+      "reclaimedTitle": "本次已回收 {{size}}",
+      "pnpmPruned": "pnpm 缓存已修剪",
+      "pnpmSkipped": "pnpm 未执行修剪",
+      "uvPruned": "uv 缓存已修剪",
+      "uvSkipped": "uv 未执行修剪",
+      "tempCleaned": "临时文件已清理 {{size}}",
+      "warningsTitle": "部分清理项出现提示"
     }
   }
 }

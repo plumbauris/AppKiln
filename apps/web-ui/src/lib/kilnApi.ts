@@ -1055,3 +1055,173 @@ export async function rollbackAppSnapshot(
     restoreData,
   });
 }
+
+// --- M3 Types, Pure Helpers & Tauri RPC Bridges ---
+
+export type IconSource =
+  | "extracted_ico"
+  | "converted_png"
+  | "generated_fallback";
+
+export interface InstallAppOptions {
+  createDesktopShortcut?: boolean;
+  createStartMenuShortcut?: boolean;
+}
+
+export interface InstallAppResult {
+  app: AppRecord;
+  installed_tag: string;
+  tag_created: boolean;
+  icon_path: string;
+  icon_source: IconSource;
+  shortcut_paths: string[];
+  static_built: boolean;
+}
+
+export interface UpdateShortcutsResult {
+  app: AppRecord;
+  shortcut_paths: string[];
+  removed_shortcuts: string[];
+}
+
+export interface UninstallAppResult {
+  ok: boolean;
+  app_id: string;
+  removed_shortcuts: string[];
+  reclaimed_bytes: number;
+}
+
+export interface AppStorageEntry {
+  app_id: string;
+  total_bytes: number;
+  temp_bytes: number;
+}
+
+export interface StorageBreakdown {
+  total_bytes: number;
+  pnpm_store_bytes: number;
+  uv_cache_bytes: number;
+  uv_python_bytes: number;
+  runtimes_bytes: number;
+  sandboxes_total_bytes: number;
+  temp_bytes: number;
+  per_app_bytes: AppStorageEntry[];
+}
+
+export interface DiskSaverReport {
+  reclaimed_bytes: number;
+  before_bytes: number;
+  after_bytes: number;
+  pnpm_pruned: boolean;
+  uv_pruned: boolean;
+  temp_cleaned_bytes: number;
+  warnings: string[];
+}
+
+export interface ShortcutPresence {
+  hasDesktop: boolean;
+  hasStartMenu: boolean;
+}
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+const START_MENU_DIR_RE = /(?:^|\/)(?:start[ _-]?menu|programs\/appkiln)(?:\/|$)/;
+const DESKTOP_DIR_RE = /(?:^|\/)desktop(?:\/|$)/;
+
+/**
+ * Deterministically formats a byte count into a human-readable binary unit string
+ * (e.g. `0 B`, `512 B`, `1.5 KB`, `42.3 MB`, `1.25 GB`). Negative or non-finite values
+ * normalize to `0 B`.
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    const rounded = Math.round(bytes);
+    return rounded < 1024 ? `${rounded} B` : "1 KB";
+  }
+  let value = bytes;
+  let unitIdx = 0;
+  while (unitIdx < BYTE_UNITS.length - 1 && value >= 1024) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  let formatted = Number(value.toFixed(2));
+  if (formatted >= 1024 && unitIdx < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+    formatted = Number(value.toFixed(2));
+  }
+  return `${formatted} ${BYTE_UNITS[unitIdx]}`;
+}
+
+/**
+ * Detects whether an app's recorded `.lnk` shortcut paths cover the per-user
+ * Desktop and Start Menu folders, including custom test roots.
+ */
+export function detectShortcutPresence(
+  shortcutPaths: readonly string[],
+): ShortcutPresence {
+  let hasDesktop = false;
+  let hasStartMenu = false;
+
+  for (const raw of shortcutPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = trimmed.replace(/\\/g, "/").toLowerCase();
+    const lastSlash = normalized.lastIndexOf("/");
+    const dir = lastSlash === -1 ? normalized : normalized.slice(0, lastSlash);
+    const baseDir = dir.slice(dir.lastIndexOf("/") + 1);
+
+    // Check Start Menu first so a user profile folder containing "Desktop" never misclassifies.
+    if (
+      START_MENU_DIR_RE.test(dir) ||
+      baseDir.includes("startmenu") ||
+      baseDir.includes("start menu") ||
+      baseDir.includes("start-menu") ||
+      baseDir.includes("start_menu") ||
+      baseDir === "programs"
+    ) {
+      hasStartMenu = true;
+    } else if (DESKTOP_DIR_RE.test(dir) || baseDir.includes("desktop")) {
+      hasDesktop = true;
+    }
+  }
+
+  return { hasDesktop, hasStartMenu };
+}
+
+export async function installApp(
+  appId: string,
+  options: InstallAppOptions = {},
+): Promise<InstallAppResult> {
+  return invoke<InstallAppResult>("install_app", {
+    appId,
+    createDesktopShortcut: options.createDesktopShortcut ?? true,
+    createStartMenuShortcut: options.createStartMenuShortcut ?? true,
+  });
+}
+
+export async function updateAppShortcuts(
+  appId: string,
+  createDesktopShortcut: boolean,
+  createStartMenuShortcut: boolean,
+): Promise<UpdateShortcutsResult> {
+  return invoke<UpdateShortcutsResult>("update_app_shortcuts", {
+    appId,
+    createDesktopShortcut,
+    createStartMenuShortcut,
+  });
+}
+
+export async function uninstallApp(appId: string): Promise<UninstallAppResult> {
+  return invoke<UninstallAppResult>("uninstall_app", { appId });
+}
+
+export async function getStorageUsage(): Promise<StorageBreakdown> {
+  return invoke<StorageBreakdown>("get_storage_usage");
+}
+
+export async function runDiskSaver(): Promise<DiskSaverReport> {
+  return invoke<DiskSaverReport>("run_disk_saver");
+}

@@ -102,8 +102,8 @@
     "subtitle": "Import source code from GitHub, a local folder, a ZIP archive, or a blank template and run it inside an isolated sandbox.",
     "importCta": "Import Source",
     "aiSettingsCta": "AI Settings",
-    "diagnosticsToggle": "M0 diagnostics, runtimes & preferences",
-    "diagnosticsSubtitle": "Daemon health, virtual-origin gateway, portable runtime installer, and mirror/proxy settings",
+    "diagnosticsToggle": "M0 diagnostics, runtimes, storage & preferences",
+    "diagnosticsSubtitle": "Daemon health, virtual-origin gateway, portable runtimes, Disk Saver cleanup, and mirror/proxy settings",
     "statusRunning": "Running",
     "daemonCardTitle": "Daemon (appkilnd)",
     "pidLabel": "PID",
@@ -169,6 +169,12 @@
     "emptyTitle": "No apps imported yet",
     "emptyBody": "Click Import Source to create your first sandboxed app from GitHub, a local folder, a ZIP archive, or a blank template.",
     "emptyCta": "Import your first app",
+    "state": {
+      "importing": "Importing",
+      "draft": "Draft",
+      "installed": "Installed",
+      "uninstalling": "Uninstalling"
+    },
     "status": {
       "importing": "Importing",
       "incomplete": "Incomplete",
@@ -197,8 +203,13 @@
       "progress": "View Progress",
       "deleteDraft": "Delete Draft",
       "confirmDelete": "Confirm Delete",
-      "deleting": "Deleting…"
+      "deleting": "Deleting…",
+      "install": "Install",
+      "shortcuts": "Shortcuts",
+      "uninstall": "Uninstall"
     },
+    "shortcutCount": "{{count}} shortcut(s)",
+    "storageLabel": "{{size}}",
     "deleteConfirmText": "Permanently delete “{{name}}” and its sandbox files? This cannot be undone.",
     "logsModal": {
       "title": "App Logs (Redacted)",
@@ -514,6 +525,91 @@
       "relaunched": "The app window was relaunched.",
       "dataRestored": "App data from before this change was also restored.",
       "dataKept": "Current app data was preserved."
+    }
+  },
+  "install": {
+    "title": "Install App to Desktop",
+    "shortcutsTitle": "Manage App Shortcuts",
+    "shortcutsSubtitle": "Add or remove per-user Desktop and Start Menu shortcuts without uninstalling the app or deleting its data.",
+    "webNotice": "Installing runs a production build check for Web apps, tags a v1 milestone snapshot, prepares an app icon, and creates zero-admin per-user shortcuts.",
+    "nativeNotice": "Installing tags a v1 milestone snapshot, prepares an app icon, and creates zero-admin per-user shortcuts.",
+    "shortcutsLegend": "Shortcut locations",
+    "desktopLabel": "Create Desktop shortcut",
+    "desktopHint": "Places a standalone launcher shortcut for appkiln-launcher.exe on your Desktop.",
+    "startMenuLabel": "Create Start Menu shortcut",
+    "startMenuHint": "Adds an entry under Start Menu → AppKiln for quick launch via Windows Search.",
+    "noShortcutsHint": "If both options are unchecked, the v1 milestone and icon are still finalized; you can add shortcuts anytime later.",
+    "removeAllShortcutsHint": "Unchecking both options removes existing shortcuts while keeping the app and its data intact.",
+    "perUserHint": "All shortcuts are written to per-user folders only — no admin elevation or HKLM registry entries.",
+    "submit": "Install Now",
+    "installing": "Installing…",
+    "saveShortcuts": "Save Shortcuts",
+    "updatingShortcuts": "Updating…",
+    "iconSource": {
+      "extracted_ico": "Extracted source ICO",
+      "converted_png": "Converted from PNG",
+      "generated_fallback": "Generated fallback icon"
+    },
+    "success": {
+      "title": "Installed successfully ({{tag}})",
+      "tagLabel": "Milestone tag",
+      "tagCreated": "created",
+      "tagReused": "reused",
+      "iconLabel": "App icon",
+      "shortcutsLabel": "Shortcuts",
+      "shortcutsCount": "{{count}} created",
+      "buildLabel": "Static build",
+      "staticBuiltYes": "Production dist built",
+      "staticBuiltNo": "No rebuild needed"
+    },
+    "shortcutsUpdated": {
+      "title": "Shortcuts updated",
+      "summary": "{{active}} active shortcut(s) kept, {{removed}} removed."
+    }
+  },
+  "uninstall": {
+    "title": "Zero-Residue Uninstall",
+    "confirmText": "Completely uninstall “{{name}}”? The following cleanup actions run immediately and cannot be undone:",
+    "estimatedSizeLabel": "Estimated reclaim",
+    "guaranteesTitle": "Zero-residue cleanup guarantees",
+    "guarantees": {
+      "processes": "Terminate all managed processes and windows for this app",
+      "shortcuts": "Delete linked Desktop and Start Menu shortcuts",
+      "secrets": "Destroy app-scoped DPAPI secrets and BYOK proxy token",
+      "sandbox": "Completely remove sandbox source, user data, and cache directories"
+    },
+    "irreversibleHint": "App source and local data cannot be recovered after uninstalling. Shared runtimes and package stores remain available for other apps.",
+    "confirm": "Confirm Uninstall",
+    "uninstalling": "Uninstalling…",
+    "doneTitle": "Zero-residue uninstall complete",
+    "reclaimedBanner": "Reclaimed {{size}} of disk space",
+    "doneBody": "Removed {{appId}}, {{shortcuts}} shortcut(s), scoped secrets, and its sandbox directory."
+  },
+  "diskSaver": {
+    "title": "Disk Saver Storage & Cache Cleanup",
+    "subtitle": "Inspect shared stores, runtimes, and sandbox sizes. One-click cleanup prunes unreferenced pnpm/uv caches and temp files without touching app source or user data.",
+    "totalBadge": "Total {{size}}",
+    "refresh": "Refresh Usage",
+    "runCta": "Run Disk Saver",
+    "cleaning": "Cleaning…",
+    "loading": "Calculating disk usage…",
+    "empty": "No storage usage data available yet.",
+    "categories": {
+      "pnpm_store_bytes": "pnpm store",
+      "uv_cache_bytes": "uv cache",
+      "uv_python_bytes": "uv Python",
+      "runtimes_bytes": "Runtimes",
+      "sandboxes_total_bytes": "Sandboxes",
+      "temp_bytes": "Temp"
+    },
+    "report": {
+      "reclaimedTitle": "Reclaimed {{size}}",
+      "pnpmPruned": "pnpm store pruned",
+      "pnpmSkipped": "pnpm prune skipped",
+      "uvPruned": "uv cache pruned",
+      "uvSkipped": "uv prune skipped",
+      "tempCleaned": "Temp cleaned: {{size}}",
+      "warningsTitle": "Non-fatal cleanup warnings"
     }
   }
 }
