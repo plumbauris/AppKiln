@@ -90,6 +90,10 @@ impl EnvBuilder {
         // Allow open-source projects whose subdependencies pull official tarball
         // URLs (e.g. SheetJS `xlsx` on cdn.sheetjs.com) under pnpm 12's strict default.
         env.insert("pnpm_config_block_exotic_subdeps".into(), "false".into());
+        // Keep pnpm 12's safe default of skipping unapproved dependency lifecycle
+        // scripts (preventing native C++ node-gyp crashes like `canvas` and supply-chain
+        // script execution), without turning ignored-builds warnings into a fatal error.
+        env.insert("pnpm_config_strict_dep_builds".into(), "false".into());
         env.insert("NPM_CONFIG_CACHE".into(), path_str(&store.join("npm-cache")));
         env.insert("PIP_CACHE_DIR".into(), path_str(&store.join("pip-cache")));
 
@@ -581,6 +585,7 @@ mod tests {
         assert_eq!(env["PNPM_STORE_DIR"], expected_store);
         assert_eq!(env["pnpm_config_store_dir"], expected_store);
         assert_eq!(env["pnpm_config_block_exotic_subdeps"], "false");
+        assert_eq!(env["pnpm_config_strict_dep_builds"], "false");
         assert_eq!(env["NPM_CONFIG_REGISTRY"], CHINA_NPM_REGISTRY);
         assert_eq!(env["pnpm_config_registry"], CHINA_NPM_REGISTRY);
     }
