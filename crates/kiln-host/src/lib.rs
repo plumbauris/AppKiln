@@ -1,7 +1,12 @@
+pub mod autostart;
 pub mod disk_saver;
 pub mod icon;
 pub mod shortcut;
 
+pub use autostart::{
+    format_autostart_command, get_autostart_in_subkey, is_user_autostart_enabled,
+    set_autostart_in_subkey, set_user_autostart, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
+};
 pub use disk_saver::{
     inspect_storage_usage, prune_disk_saver, AppStorageEntry, DiskSaverReport, StorageBreakdown,
 };
@@ -33,6 +38,8 @@ pub enum HostError {
     Shortcut(String),
     #[error("win32 com error: {0}")]
     Com(#[from] windows::core::Error),
+    #[error("registry error: {0}")]
+    Registry(String),
     #[error("path escapes allowed root or uses reparse point: {0}")]
     PathEscape(PathBuf),
     #[error("disk saver error: {0}")]

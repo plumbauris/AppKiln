@@ -110,6 +110,19 @@ impl OnboardingJobManager {
             .any(|entry| !entry.finished)
     }
 
+    pub fn list_active_jobs(&self) -> Vec<OnboardingJobSnapshot> {
+        let mut out: Vec<OnboardingJobSnapshot> = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter(|entry| !entry.finished)
+            .map(JobEntry::snapshot)
+            .collect();
+        out.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_active_job_for_test(&self, job_id: &str, app_id: &str) {
         let (done_tx, done_rx) = watch::channel(false);

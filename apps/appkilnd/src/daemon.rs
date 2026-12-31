@@ -3,30 +3,38 @@ use crate::app_runner::{
     redact_byok_token_patterns, GatewayHolder, ManagedAppSupervisor, RebuildOutcome, ServeMode,
 };
 use crate::companion::{CompanionSessionManager, StartCompanionTurnParams};
-use crate::jobs::{OnboardingJobManager, OnReadyCallback, SettingsProvider, StartJobParams};
+use crate::jobs::{OnboardingJobManager, OnboardingJobSnapshot, OnReadyCallback, SettingsProvider, StartJobParams};
 use crate::window_hub::{validate_local_pipe_name, WindowHub};
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use kiln_agent::{
     build_provider, import_source, list_builtin_templates, list_curated_recipes, scan_workspace,
-    touches_dependency_manifest, ApprovalDecision, ImportSource, LlmProvider, SecretSubmission,
+    touches_dependency_manifest, ApprovalDecision, ApprovalRequest, ImportSource, LlmProvider,
+    SecretSubmission,
 };
 use kiln_core::{
     AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot,
-    RegistryDb, SecretRequirement, SecretStore, Settings, UiLanguage,
+    RegistryDb, SecretRequirement, SecretStore, Settings, ThemeMode, UiLanguage,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
     create_app_shortcuts, ensure_app_icon, inspect_storage_usage, prune_disk_saver,
-    remove_shortcuts, IconSource, ShortcutOptions, ShortcutRequest, ShortcutRoots,
+    remove_shortcuts, set_autostart_in_subkey, HostError, IconSource, ShortcutOptions,
+    ShortcutRequest, ShortcutRoots, AUTOSTART_RUN_SUBKEY, AUTOSTART_VALUE_NAME,
 };
 use kiln_ipc::{DaemonStatus, IpcError, IpcServer, RpcError, RpcHandler};
 use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandbox};
 use kiln_snapshot::{RollbackReport, SnapshotEngine};
-use kiln_window::{BorderStyle, BrowserErrorEntry, PickedElementInfo, RunnerEventPayload, WindowMode};
+use kiln_window::{
+    sample_system_wallpaper_theme, warm_clay_fallback_tokens, BorderStyle, BrowserErrorEntry,
+    PickedElementInfo, RunnerEventPayload, WallpaperThemeTokens, WindowMode,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -48,6 +56,7 @@ const CLOSE_COMPANION_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DELETE_DIR_MAX_RETRIES: usize = 10;
 const DELETE_DIR_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_SHIM_SEARCH_DEPTH: usize = 6;
+const MAX_PILL_ICON_BYTES: u64 = 256 * 1024;
 
 pub struct DaemonConfig {
     pub pipe_name: String,
@@ -55,6 +64,7 @@ pub struct DaemonConfig {
     pub bootstrap_path: Option<PathBuf>,
     pub idle_secs_override: Option<u64>,
     pub shortcut_roots_override: Option<ShortcutRoots>,
+    pub autostart_subkey_override: Option<String>,
 }
 
 struct KilnContext {
@@ -222,6 +232,43 @@ struct UninstallAppResult {
     reclaimed_bytes: u64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct ThemeTokensResponse {
+    mode: ThemeMode,
+    tokens: WallpaperThemeTokens,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct PillAppEntry {
+    id: String,
+    name: String,
+    state: AppState,
+    kind: AppKind,
+    running: bool,
+    icon_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct PillPendingApproval {
+    source: &'static str,
+    app_id: String,
+    job_id: Option<String>,
+    approval: ApprovalRequest,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct PillSummary {
+    kiln_root: Option<String>,
+    apps: Vec<PillAppEntry>,
+    active_jobs: Vec<OnboardingJobSnapshot>,
+    pending_approvals: Vec<PillPendingApproval>,
+    running_count: usize,
+    pending_approval_count: usize,
+    theme_mode: ThemeMode,
+    pill_enabled: bool,
+    pill_auto_hide: bool,
+}
+
 struct HostOpGuard<'a> {
     // Drop order is declaration order: decrement in_flight_host_ops before releasing the gate.
     _in_flight: InFlightGuard,
@@ -237,9 +284,12 @@ struct DaemonHandler {
     in_flight_imports: Arc<AtomicUsize>,
     in_flight_host_ops: Arc<AtomicUsize>,
     shortcut_roots_override: Option<ShortcutRoots>,
+    autostart_subkey_override: Option<String>,
     shortcut_lock: Mutex<()>,
+    autostart_lock: Mutex<()>,
     disk_saver_lock: Mutex<()>,
     disk_saver_gate: tokio::sync::RwLock<()>,
+    theme_tokens_cache: Mutex<Option<WallpaperThemeTokens>>,
     settings_cache: Arc<StdMutex<Settings>>,
     shutdown: CancellationToken,
     state: Mutex<DaemonState>,
@@ -618,9 +668,12 @@ impl DaemonHandler {
             let mut merged = serde_json::to_value(&ctx.settings)
                 .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
             merge_json_object(&mut merged, patch);
-            let next: Settings = serde_json::from_value(merged).map_err(|e| {
+            let mut next: Settings = serde_json::from_value(merged).map_err(|e| {
                 RpcError::invalid_params(format!("invalid settings payload: {e}"))
             })?;
+            // Keep autostart_enabled strictly under set_autostart RPC so settings.json
+            // never drifts out of sync with HKCU\...\Run\AppKiln.
+            next.autostart_enabled = ctx.settings.autostart_enabled;
             if patch.contains_key("ai") {
                 self.supervisor
                     .sync_byok_upstreams(&ctx.root, &next)
@@ -644,6 +697,213 @@ impl DaemonHandler {
             self.window_hub
                 .broadcast_border_style(BorderStyle::new(next.border_visible, next.border_width_px));
         }
+
+        serde_json::to_value(next)
+            .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
+    }
+
+    async fn handle_get_theme_tokens(&self) -> Result<Value, RpcError> {
+        let mode = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            state
+                .context
+                .as_ref()
+                .map(|ctx| ctx.settings.theme_mode)
+                .unwrap_or_default()
+        };
+        let tokens = if mode == ThemeMode::WarmClay {
+            warm_clay_fallback_tokens()
+        } else {
+            let mut cache = self.theme_tokens_cache.lock().await;
+            if let Some(cached) = cache.as_ref() {
+                cached.clone()
+            } else {
+                let sampled = tokio::task::spawn_blocking(sample_system_wallpaper_theme)
+                    .await
+                    .map_err(|e| {
+                        RpcError::internal(format!("wallpaper theme sampling task failed: {e}"))
+                    })?;
+                *cache = Some(sampled.clone());
+                sampled
+            }
+        };
+        serde_json::to_value(ThemeTokensResponse { mode, tokens })
+            .map_err(|e| RpcError::internal(format!("failed to serialize theme tokens: {e}")))
+    }
+
+    async fn handle_refresh_wallpaper_theme(&self) -> Result<Value, RpcError> {
+        let mode = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            state
+                .context
+                .as_ref()
+                .map(|ctx| ctx.settings.theme_mode)
+                .unwrap_or_default()
+        };
+        let mut cache = self.theme_tokens_cache.lock().await;
+        let sampled = tokio::task::spawn_blocking(sample_system_wallpaper_theme)
+            .await
+            .map_err(|e| {
+                RpcError::internal(format!("wallpaper theme refresh task failed: {e}"))
+            })?;
+        *cache = Some(sampled.clone());
+        drop(cache);
+        serde_json::to_value(ThemeTokensResponse {
+            mode,
+            tokens: sampled,
+        })
+        .map_err(|e| RpcError::internal(format!("failed to serialize theme tokens: {e}")))
+    }
+
+    async fn handle_get_pill_summary(&self) -> Result<Value, RpcError> {
+        let (settings, running_set, ctx_info) = {
+            let mut state = self.state.lock().await;
+            state.prune_dead_pids();
+            state.touch_activity();
+            let mut running_set: HashSet<String> = state.running_apps.keys().cloned().collect();
+            running_set.extend(self.supervisor.running_app_ids());
+            let settings = state
+                .context
+                .as_ref()
+                .map(|ctx| ctx.settings.clone())
+                .unwrap_or_default();
+            let ctx_info = state
+                .context
+                .as_ref()
+                .map(|ctx| (ctx.root.clone(), Arc::clone(&ctx.registry)));
+            (settings, running_set, ctx_info)
+        };
+
+        let active_jobs = self.jobs.list_active_jobs();
+        let companion_approvals = self.companion.list_pending_approvals();
+        let mut pending_approvals = Vec::new();
+        for job in &active_jobs {
+            if let Some(approval) = job.pending_approval.clone() {
+                pending_approvals.push(PillPendingApproval {
+                    source: "onboarding",
+                    app_id: job.app_id.clone(),
+                    job_id: Some(job.job_id.clone()),
+                    approval,
+                });
+            }
+        }
+        for entry in companion_approvals {
+            pending_approvals.push(PillPendingApproval {
+                source: "companion",
+                app_id: entry.app_id,
+                job_id: None,
+                approval: entry.approval,
+            });
+        }
+
+        let (kiln_root, apps) = match ctx_info {
+            Some((root, registry)) => {
+                let root_str = root.root().to_string_lossy().into_owned();
+                let records = {
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard
+                        .list_apps()
+                        .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?
+                };
+                let running_for_build = running_set.clone();
+                let entries = tokio::task::spawn_blocking(move || {
+                    records
+                        .into_iter()
+                        .map(|rec| {
+                            let icon_data_url = root
+                                .try_sandbox_dir(&rec.id)
+                                .ok()
+                                .and_then(|sb| read_safe_icon_data_url(&sb));
+                            let running = running_for_build.contains(&rec.id);
+                            PillAppEntry {
+                                id: rec.id,
+                                name: rec.name,
+                                state: rec.state,
+                                kind: rec.kind,
+                                running,
+                                icon_data_url,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .map_err(|e| RpcError::internal(format!("pill summary icon task failed: {e}")))?;
+                (Some(root_str), entries)
+            }
+            None => (None, Vec::new()),
+        };
+
+        let summary = PillSummary {
+            kiln_root,
+            apps,
+            active_jobs,
+            running_count: running_set.len(),
+            pending_approval_count: pending_approvals.len(),
+            pending_approvals,
+            theme_mode: settings.theme_mode,
+            pill_enabled: settings.pill_enabled,
+            pill_auto_hide: settings.pill_auto_hide,
+        };
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize pill summary: {e}")))
+    }
+
+    async fn handle_set_autostart(&self, params: Value) -> Result<Value, RpcError> {
+        let enabled = optional_bool(&params, "enabled")?
+            .ok_or_else(|| RpcError::invalid_params("missing boolean field 'enabled'"))?;
+        let studio_exe_override = optional_trimmed_str(&params, "studio_exe")?;
+
+        let _autostart_guard = self.autostart_lock.lock().await;
+        {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            let _ = require_context(&state)?;
+        }
+
+        let studio_exe = if enabled {
+            match studio_exe_override {
+                Some(raw) => Some(PathBuf::from(raw)),
+                None => Some(resolve_studio_exe()?),
+            }
+        } else {
+            None
+        };
+        let subkey = self
+            .autostart_subkey_override
+            .clone()
+            .unwrap_or_else(|| AUTOSTART_RUN_SUBKEY.to_string());
+
+        let actual_enabled = tokio::task::spawn_blocking(move || {
+            set_autostart_in_subkey(&subkey, AUTOSTART_VALUE_NAME, enabled, studio_exe.as_deref())
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("autostart task failed: {e}")))?
+        .map_err(|e| match e {
+            HostError::InvalidInput(msg) => RpcError::invalid_params(msg),
+            other => RpcError::internal(format!("failed to update autostart registry: {other}")),
+        })?;
+
+        let next = {
+            let mut state = self.state.lock().await;
+            let ctx = require_context_mut(&mut state)?;
+            let mut next = ctx.settings.clone();
+            next.autostart_enabled = actual_enabled;
+            let settings_path = settings_file_path(&ctx.root);
+            next.save(&settings_path)
+                .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
+            ctx.settings = next.clone();
+            *self
+                .settings_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+            self.supervisor.update_settings(next.clone());
+            state.touch_activity();
+            next
+        };
 
         serde_json::to_value(next)
             .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
@@ -2233,6 +2493,10 @@ impl RpcHandler for DaemonHandler {
             "launch_app" => self.handle_launch_app(params).await,
             "stop_app" => self.handle_stop_app(params).await,
             "update_settings" => self.handle_update_settings(params).await,
+            "get_theme_tokens" => self.handle_get_theme_tokens().await,
+            "refresh_wallpaper_theme" => self.handle_refresh_wallpaper_theme().await,
+            "get_pill_summary" => self.handle_get_pill_summary().await,
+            "set_autostart" => self.handle_set_autostart(params).await,
             "get_app_logs" => self.handle_get_app_logs(params).await,
             "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
             "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
@@ -2317,9 +2581,12 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         in_flight_imports: Arc::clone(&in_flight_imports),
         in_flight_host_ops: Arc::clone(&in_flight_host_ops),
         shortcut_roots_override: config.shortcut_roots_override,
+        autostart_subkey_override: config.autostart_subkey_override,
         shortcut_lock: Mutex::new(()),
+        autostart_lock: Mutex::new(()),
         disk_saver_lock: Mutex::new(()),
         disk_saver_gate: tokio::sync::RwLock::new(()),
+        theme_tokens_cache: Mutex::new(None),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         shutdown: shutdown.clone(),
         state: Mutex::new(DaemonState {
@@ -2643,6 +2910,64 @@ fn resolve_launcher_exe() -> Result<PathBuf, RpcError> {
         )));
     }
     Ok(exe)
+}
+
+fn resolve_studio_exe() -> Result<PathBuf, RpcError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| RpcError::internal(format!("failed to locate appkilnd executable: {e}")))?
+        .with_file_name("appkiln-studio.exe");
+    if !exe.is_file() {
+        return Err(RpcError::internal(format!(
+            "appkiln-studio.exe not found next to appkilnd ({})",
+            exe.display()
+        )));
+    }
+    Ok(exe)
+}
+
+fn read_safe_icon_bytes(sandbox_dir: &Path, candidate: &Path) -> Option<Vec<u8>> {
+    if !is_safe_file_within(sandbox_dir, candidate) {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(candidate).ok()?;
+    let meta = file.metadata().ok()?;
+    if is_reparse_or_symlink(&meta)
+        || !meta.is_file()
+        || meta.len() == 0
+        || meta.len() > MAX_PILL_ICON_BYTES
+    {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_PILL_ICON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.is_empty() || buf.len() as u64 > MAX_PILL_ICON_BYTES {
+        return None;
+    }
+    Some(buf)
+}
+
+fn read_safe_icon_data_url(sandbox_dir: &Path) -> Option<String> {
+    let kiln_dir = sandbox_dir.join(".kiln");
+    for (filename, mime) in [("icon.png", "image/png"), ("icon.ico", "image/x-icon")] {
+        let candidate = kiln_dir.join(filename);
+        if let Some(bytes) = read_safe_icon_bytes(sandbox_dir, &candidate) {
+            return Some(format!(
+                "data:{mime};base64,{}",
+                BASE64_STANDARD.encode(&bytes)
+            ));
+        }
+    }
+    None
 }
 
 fn normalize_path_key(path: &Path) -> String {
@@ -3079,9 +3404,12 @@ mod tests {
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
+            autostart_subkey_override: None,
             shortcut_lock: Mutex::new(()),
+            autostart_lock: Mutex::new(()),
             disk_saver_lock: Mutex::new(()),
             disk_saver_gate: tokio::sync::RwLock::new(()),
+            theme_tokens_cache: Mutex::new(None),
             settings_cache: Arc::new(StdMutex::new(initial_settings)),
             shutdown,
             state: Mutex::new(DaemonState {

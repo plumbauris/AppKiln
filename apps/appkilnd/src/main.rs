@@ -15,6 +15,7 @@ struct CliArgs {
     idle_secs: Option<u64>,
     shortcut_desktop_dir: Option<PathBuf>,
     shortcut_start_menu_dir: Option<PathBuf>,
+    autostart_subkey: Option<String>,
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
@@ -24,6 +25,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
     let mut idle_secs = None;
     let mut shortcut_desktop_dir = None;
     let mut shortcut_start_menu_dir = None;
+    let mut autostart_subkey = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -60,9 +62,15 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                     .ok_or_else(|| "missing value for --shortcut-start-menu-dir".to_string())?;
                 shortcut_start_menu_dir = Some(PathBuf::from(val));
             }
+            "--autostart-subkey" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --autostart-subkey".to_string())?;
+                autostart_subkey = Some(val);
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: appkilnd [--pipe <name>] [--kiln-root <dir>] [--idle-secs <n>] [--shortcut-desktop-dir <dir>] [--shortcut-start-menu-dir <dir>]"
+                    "Usage: appkilnd [--pipe <name>] [--kiln-root <dir>] [--idle-secs <n>] [--shortcut-desktop-dir <dir>] [--shortcut-start-menu-dir <dir>] [--autostart-subkey <subkey>]"
                 );
                 return Ok(None);
             }
@@ -78,6 +86,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         idle_secs,
         shortcut_desktop_dir,
         shortcut_start_menu_dir,
+        autostart_subkey,
     }))
 }
 
@@ -125,6 +134,7 @@ async fn main() {
         bootstrap_path: default_bootstrap_path(),
         idle_secs_override: cli.idle_secs,
         shortcut_roots_override,
+        autostart_subkey_override: cli.autostart_subkey,
     };
 
     if let Err(err) = daemon::run(config).await {

@@ -16,4 +16,5 @@ appkiln_preinstall_skip_shutdown:
   nsExec::ExecToLog /TIMEOUT=20000 '"$INSTDIR\appkiln-launcher.exe" --shutdown-daemon --no-ui'
   Pop $0
 appkiln_preuninstall_skip_shutdown:
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AppKiln"
 !macroend

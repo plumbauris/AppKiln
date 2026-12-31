@@ -53,6 +53,12 @@ pub struct ToolActivityEntry {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct CompanionPendingApproval {
+    pub app_id: String,
+    pub approval: ApprovalRequest,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct CompanionSessionSnapshot {
     pub app_id: String,
     pub app_name: String,
@@ -306,6 +312,26 @@ impl CompanionSessionManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains_key(app_id)
+    }
+
+    pub fn list_pending_approvals(&self) -> Vec<CompanionPendingApproval> {
+        let mut out: Vec<CompanionPendingApproval> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter_map(|entry| {
+                entry
+                    .pending_approval
+                    .clone()
+                    .map(|approval| CompanionPendingApproval {
+                        app_id: entry.app_id.clone(),
+                        approval,
+                    })
+            })
+            .collect();
+        out.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
