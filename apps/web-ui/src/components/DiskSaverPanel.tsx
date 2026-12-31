@@ -8,6 +8,7 @@ import {
   TrashIcon,
 } from "./Icons";
 import {
+  computeStorageCategoryBytes,
   extractErrorMessage,
   formatBytes,
   runDiskSaver,
@@ -78,6 +79,7 @@ export function DiskSaverPanel({
   }
 
   const totalBytes = usage?.total_bytes ?? 0;
+  const categoryBytes = usage ? computeStorageCategoryBytes(usage) : null;
 
   return (
     <section
@@ -258,7 +260,7 @@ export function DiskSaverPanel({
           <RefreshIcon className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--kiln-accent)" }} />
           <span>{t("diskSaver.loading")}</span>
         </div>
-      ) : usage ? (
+      ) : usage && categoryBytes ? (
         <div className="space-y-3">
           {totalBytes > 0 && (
             <div
@@ -267,13 +269,17 @@ export function DiskSaverPanel({
               aria-hidden="true"
             >
               {STORAGE_CATEGORIES.map((cat) => {
-                const value = usage[cat.key];
+                const value = categoryBytes[cat.key];
                 if (value <= 0) return null;
-                const pct = Math.max(1.5, (value / totalBytes) * 100);
+                const pct = Math.min(100, (value / totalBytes) * 100);
                 return (
                   <div
                     key={cat.key}
-                    style={{ width: `${pct}%`, backgroundColor: cat.color }}
+                    style={{
+                      width: `${pct}%`,
+                      minWidth: "3px",
+                      backgroundColor: cat.color,
+                    }}
                   />
                 );
               })}
@@ -282,7 +288,7 @@ export function DiskSaverPanel({
 
           <dl className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {STORAGE_CATEGORIES.map((cat) => {
-              const value = usage[cat.key];
+              const value = categoryBytes[cat.key];
               const pct =
                 totalBytes > 0 ? Math.round((value / totalBytes) * 100) : 0;
               return (

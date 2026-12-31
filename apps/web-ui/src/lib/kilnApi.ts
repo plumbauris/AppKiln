@@ -1118,6 +1118,42 @@ export interface DiskSaverReport {
   warnings: string[];
 }
 
+export interface StorageCategoryBytes {
+  pnpm_store_bytes: number;
+  uv_cache_bytes: number;
+  uv_python_bytes: number;
+  runtimes_bytes: number;
+  sandboxes_total_bytes: number;
+  temp_bytes: number;
+}
+
+/**
+ * Derives non-overlapping storage category byte counts for UI breakdown displays.
+ * `kiln-host::inspect_storage_usage` counts each app's `temp/` inside both
+ * `sandboxes_total_bytes` and `temp_bytes`, so per-app temp is subtracted from sandboxes.
+ */
+export function computeStorageCategoryBytes(
+  usage: StorageBreakdown,
+): StorageCategoryBytes {
+  const safe = (value: number) =>
+    Number.isFinite(value) && value > 0 ? value : 0;
+  const perAppTempTotal = usage.per_app_bytes.reduce(
+    (sum, entry) => sum + safe(entry.temp_bytes),
+    0,
+  );
+  return {
+    pnpm_store_bytes: safe(usage.pnpm_store_bytes),
+    uv_cache_bytes: safe(usage.uv_cache_bytes),
+    uv_python_bytes: safe(usage.uv_python_bytes),
+    runtimes_bytes: safe(usage.runtimes_bytes),
+    sandboxes_total_bytes: Math.max(
+      0,
+      safe(usage.sandboxes_total_bytes) - perAppTempTotal,
+    ),
+    temp_bytes: safe(usage.temp_bytes),
+  };
+}
+
 export interface ShortcutPresence {
   hasDesktop: boolean;
   hasStartMenu: boolean;

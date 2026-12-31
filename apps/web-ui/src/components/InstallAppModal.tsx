@@ -43,6 +43,7 @@ export function InstallAppModal({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const doneBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const appRef = useRef<AppRecord | null>(app);
   const activeAppIdRef = useRef<string | null>(app?.id ?? null);
@@ -67,6 +68,7 @@ export function InstallAppModal({
   const [installResult, setInstallResult] = useState<InstallAppResult | null>(null);
   const [shortcutsResult, setShortcutsResult] =
     useState<UpdateShortcutsResult | null>(null);
+  const hasResult = Boolean(installResult || shortcutsResult);
 
   const titleId = useId();
   const desktopCheckId = useId();
@@ -82,6 +84,12 @@ export function InstallAppModal({
   useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
+
+  useEffect(() => {
+    if (open && hasResult) {
+      doneBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, hasResult]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -144,7 +152,6 @@ export function InstallAppModal({
     };
   }, []);
 
-  const hasResult = Boolean(installResult || shortcutsResult);
   const isInstallMode = mode === "install";
 
   async function handleSubmit(event: FormEvent) {
@@ -198,7 +205,7 @@ export function InstallAppModal({
       {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
     >
       <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div className="min-w-0">
@@ -457,7 +464,7 @@ export function InstallAppModal({
         </div>
 
         <div
-          className="flex items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
+          className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",
@@ -465,6 +472,7 @@ export function InstallAppModal({
         >
           {hasResult ? (
             <button
+              ref={doneBtnRef}
               type="button"
               onClick={() => dialogRef.current?.close()}
               className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import en from "../i18n/locales/en.json";
-import { detectShortcutPresence, formatBytes } from "../lib/kilnApi";
+import {
+  computeStorageCategoryBytes,
+  detectShortcutPresence,
+  formatBytes,
+} from "../lib/kilnApi";
+import type { StorageBreakdown } from "../lib/kilnApi";
 
 function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -107,6 +112,64 @@ describe("detectShortcutPresence", () => {
     ).toEqual({
       hasDesktop: false,
       hasStartMenu: true,
+    });
+  });
+});
+
+describe("computeStorageCategoryBytes", () => {
+  it("subtracts per-app temp_bytes from sandboxes_total_bytes so slices never double-count", () => {
+    const usage: StorageBreakdown = {
+      total_bytes: 1000,
+      pnpm_store_bytes: 200,
+      uv_cache_bytes: 100,
+      uv_python_bytes: 150,
+      runtimes_bytes: 120,
+      // Includes app-a temp (100) + app-b temp (80) = 180 alongside non-temp sandbox data (170).
+      sandboxes_total_bytes: 350,
+      // Includes root temp (50) + app-a temp (100) + app-b temp (80) = 230.
+      temp_bytes: 230,
+      per_app_bytes: [
+        { app_id: "app-a", total_bytes: 220, temp_bytes: 100 },
+        { app_id: "app-b", total_bytes: 130, temp_bytes: 80 },
+      ],
+    };
+
+    const categories = computeStorageCategoryBytes(usage);
+    expect(categories).toEqual({
+      pnpm_store_bytes: 200,
+      uv_cache_bytes: 100,
+      uv_python_bytes: 150,
+      runtimes_bytes: 120,
+      sandboxes_total_bytes: 170,
+      temp_bytes: 230,
+    });
+    const sum = Object.values(categories).reduce((acc, v) => acc + v, 0);
+    expect(sum).toBe(970);
+    expect(sum).toBeLessThanOrEqual(usage.total_bytes);
+  });
+
+  it("clamps sandboxes bytes at zero and normalizes negative or non-finite values", () => {
+    const usage: StorageBreakdown = {
+      total_bytes: 500,
+      pnpm_store_bytes: -10,
+      uv_cache_bytes: Number.NaN,
+      uv_python_bytes: 0,
+      runtimes_bytes: Number.POSITIVE_INFINITY,
+      sandboxes_total_bytes: 100,
+      temp_bytes: 200,
+      per_app_bytes: [
+        { app_id: "app-a", total_bytes: 100, temp_bytes: 150 },
+        { app_id: "app-b", total_bytes: 0, temp_bytes: -20 },
+      ],
+    };
+
+    expect(computeStorageCategoryBytes(usage)).toEqual({
+      pnpm_store_bytes: 0,
+      uv_cache_bytes: 0,
+      uv_python_bytes: 0,
+      runtimes_bytes: 0,
+      sandboxes_total_bytes: 0,
+      temp_bytes: 200,
     });
   });
 });

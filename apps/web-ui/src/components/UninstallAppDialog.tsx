@@ -41,6 +41,7 @@ export function UninstallAppDialog({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const doneBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const appRef = useRef<AppRecord | null>(app);
   const activeAppIdRef = useRef<string | null>(app?.id ?? null);
@@ -73,6 +74,12 @@ export function UninstallAppDialog({
   useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
+
+  useEffect(() => {
+    if (open && result !== null) {
+      doneBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, result]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -163,10 +170,11 @@ export function UninstallAppDialog({
       style={{ maxWidth: "min(500px, calc(100vw - 1.5rem))" }}
       {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
     >
-      <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
-      >
+      <div className="flex max-h-[calc(100dvh-2.5rem)] min-h-0 flex-1 flex-col">
+        <div
+          className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+          style={{ borderColor: "var(--kiln-border)" }}
+        >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             {result ? (
@@ -202,7 +210,7 @@ export function UninstallAppDialog({
         </button>
       </div>
 
-      <div id={descId} className="space-y-4 px-5 py-5 sm:px-6">
+      <div id={descId} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
         {result ? (
           <section
             role="status"
@@ -300,7 +308,7 @@ export function UninstallAppDialog({
       </div>
 
       <div
-        className="flex items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
+        className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
         style={{
           borderColor: "var(--kiln-border)",
           backgroundColor: "var(--kiln-surface-muted)",
@@ -308,6 +316,7 @@ export function UninstallAppDialog({
       >
         {result ? (
           <button
+            ref={doneBtnRef}
             type="button"
             onClick={() => dialogRef.current?.close()}
             className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"
@@ -354,6 +363,7 @@ export function UninstallAppDialog({
             </button>
           </>
         )}
+      </div>
       </div>
     </dialog>
   );
