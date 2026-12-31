@@ -297,7 +297,44 @@ export interface BuiltinTemplateInfo {
   kind: AppKind;
 }
 
-export type ImportSourceType = "git" | "local_dir" | "zip" | "template";
+export type RecipeCategory =
+  | "frontend_tool"
+  | "local_fullstack"
+  | "ai_web"
+  | "python_gui";
+
+export interface CuratedRecipeInfo {
+  id: string;
+  name_zh: string;
+  name_en: string;
+  description_zh: string;
+  description_en: string;
+  category: RecipeCategory;
+  kind: AppKind;
+  stack: string[];
+  license: string;
+  repo_url: string;
+  requires_secrets: boolean;
+  supports_byok_proxy: boolean;
+  supports_static_build: boolean;
+}
+
+export function filterRecipesByCategory(
+  recipes: readonly CuratedRecipeInfo[],
+  category: RecipeCategory | "all",
+): CuratedRecipeInfo[] {
+  if (category === "all") {
+    return [...recipes];
+  }
+  return recipes.filter((recipe) => recipe.category === category);
+}
+
+export type ImportSourceType =
+  | "recipe"
+  | "git"
+  | "local_dir"
+  | "zip"
+  | "template";
 
 export type ImportValidationError =
   | "empty_url"
@@ -313,6 +350,7 @@ export type ImportValidationError =
   | "path_nul_or_control"
   | "not_zip"
   | "empty_template"
+  | "empty_recipe"
   | null;
 
 function hasControlChars(value: string): boolean {
@@ -366,6 +404,10 @@ export function validateImportSource(
   rawValue: string,
 ): ImportValidationError {
   const trimmed = rawValue.trim();
+
+  if (sourceType === "recipe") {
+    return trimmed.length === 0 ? "empty_recipe" : null;
+  }
 
   if (sourceType === "template") {
     return trimmed.length === 0 ? "empty_template" : null;
@@ -511,13 +553,12 @@ export interface OnboardingJobSnapshot {
   origin?: string;
 }
 
-export interface ImportSourcePayload {
-  sourceType: ImportSourceType;
-  url?: string;
-  path?: string;
-  templateId?: string;
-  name?: string;
-}
+export type ImportSourcePayload =
+  | { sourceType: "git"; url: string; name?: string }
+  | { sourceType: "local_dir"; path: string; name?: string }
+  | { sourceType: "zip"; path: string; name?: string }
+  | { sourceType: "template"; templateId: string; name?: string }
+  | { sourceType: "recipe"; recipeId: string; name?: string };
 
 export interface ImportSourceResult {
   job_id: string;
@@ -591,14 +632,22 @@ export async function listTemplates(): Promise<BuiltinTemplateInfo[]> {
   return invoke<BuiltinTemplateInfo[]>("list_templates");
 }
 
+export async function listRecipes(): Promise<CuratedRecipeInfo[]> {
+  return invoke<CuratedRecipeInfo[]>("list_recipes");
+}
+
 export async function importSource(
   payload: ImportSourcePayload,
 ): Promise<ImportSourceResult> {
   return invoke<ImportSourceResult>("import_source", {
     sourceType: payload.sourceType,
-    url: payload.url ?? null,
-    path: payload.path ?? null,
-    templateId: payload.templateId ?? null,
+    url: payload.sourceType === "git" ? payload.url : null,
+    path:
+      payload.sourceType === "local_dir" || payload.sourceType === "zip"
+        ? payload.path
+        : null,
+    templateId: payload.sourceType === "template" ? payload.templateId : null,
+    recipeId: payload.sourceType === "recipe" ? payload.recipeId : null,
     name: payload.name ?? null,
   });
 }

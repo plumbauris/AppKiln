@@ -226,12 +226,33 @@
     "subtitle": "Pick a source and AppKiln will scan compatibility and assemble dependencies inside an isolated sandbox.",
     "tablistLabel": "Import source mode",
     "tabs": {
+      "recipe": "Curated Recipes",
       "git": "GitHub / Git",
       "local_dir": "Local Folder",
       "zip": "ZIP Archive",
       "template": "Blank Templates"
     },
+    "categories": {
+      "all": "All",
+      "frontend_tool": "Frontend Tools",
+      "local_fullstack": "Local Full-Stack",
+      "ai_web": "AI Web",
+      "python_gui": "Python GUI"
+    },
+    "badges": {
+      "byok": "BYOK Proxy",
+      "apiKeyRequired": "API Key",
+      "staticBuild": "Static Build"
+    },
     "fields": {
+      "recipeLabel": "Choose a curated open-source recipe",
+      "recipeHint": "Each recipe ships with a verified built-in manifest using trusted runtime commands.",
+      "recipeCategoryLabel": "Filter recipes by category",
+      "recipeLoading": "Loading curated recipes…",
+      "recipeEmpty": "No curated recipes were returned.",
+      "recipeEmptyCategory": "No recipes match this category.",
+      "recipeLoadError": "Failed to load curated recipes. Check daemon status and retry.",
+      "recipeRetry": "Retry",
       "gitUrlLabel": "Git repository URL",
       "gitUrlPlaceholder": "https://github.com/owner/repo.git",
       "gitUrlHint": "Supports https://, local http://127.0.0.1 test origins, or local file:/// paths.",
@@ -260,7 +281,8 @@
       "empty_path": "Enter a valid absolute local path.",
       "path_nul_or_control": "Path must not contain control characters.",
       "not_zip": "Select a file ending in .zip.",
-      "empty_template": "Select a built-in template first."
+      "empty_template": "Select a built-in template first.",
+      "empty_recipe": "Select a curated recipe first."
     },
     "submit": "Import & Assemble",
     "submitting": "Creating sandbox…"

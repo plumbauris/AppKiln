@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -9,25 +9,39 @@ import {
   GlobeIcon,
   LayersIcon,
   RefreshIcon,
+  SparkIcon,
 } from "./Icons";
 import {
   bindDialogLightDismiss,
   extractErrorMessage,
+  filterRecipesByCategory,
   importSource,
+  listRecipes,
   listTemplates,
   validateImportSource,
 } from "../lib/kilnApi";
 import type {
   BuiltinTemplateInfo,
+  CuratedRecipeInfo,
   ImportSourceType,
   ImportValidationError,
+  RecipeCategory,
 } from "../lib/kilnApi";
 
 const TAB_ORDER: readonly ImportSourceType[] = [
+  "recipe",
   "git",
   "local_dir",
   "zip",
   "template",
+] as const;
+
+const RECIPE_CATEGORY_ORDER: readonly (RecipeCategory | "all")[] = [
+  "all",
+  "frontend_tool",
+  "local_fullstack",
+  "ai_web",
+  "python_gui",
 ] as const;
 
 interface ImportModalProps {
@@ -46,14 +60,29 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const tabRefs = useRef<Partial<Record<ImportSourceType, HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
   const openRef = useRef(open);
+  const onCloseRef = useRef(onClose);
   const submittingRef = useRef(false);
+  const recipesReqSeqRef = useRef(0);
+  const templatesReqSeqRef = useRef(0);
 
-  const [tab, setTab] = useState<ImportSourceType>("git");
+  openRef.current = open;
+  onCloseRef.current = onClose;
+
+  const [tab, setTab] = useState<ImportSourceType>("recipe");
+  const [recipeCategory, setRecipeCategory] = useState<RecipeCategory | "all">("all");
+  const recipeCategoryRef = useRef<RecipeCategory | "all">(recipeCategory);
+  recipeCategoryRef.current = recipeCategory;
+
+  const [recipeId, setRecipeId] = useState("");
   const [gitUrl, setGitUrl] = useState("");
   const [localDir, setLocalDir] = useState("");
   const [zipPath, setZipPath] = useState("");
   const [templateId, setTemplateId] = useState("blank-web-vite");
   const [customName, setCustomName] = useState("");
+
+  const [recipes, setRecipes] = useState<CuratedRecipeInfo[]>([]);
+  const [recipesLoading, setRecipesLoading] = useState(false);
+  const [recipesError, setRecipesError] = useState<string | null>(null);
 
   const [templates, setTemplates] = useState<BuiltinTemplateInfo[]>([]);
   const [templatesLoading, setTemplatesLoading] = useState(false);
@@ -61,6 +90,11 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const [fieldError, setFieldError] = useState<ImportValidationError>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const filteredRecipes = useMemo(
+    () => filterRecipesByCategory(recipes, recipeCategory),
+    [recipes, recipeCategory],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -70,14 +104,12 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   }, []);
 
   useEffect(() => {
-    openRef.current = open;
-  }, [open]);
-
-  useEffect(() => {
     submittingRef.current = submitting;
   }, [submitting]);
 
   const titleId = useId();
+  const recipeHintId = useId();
+  const recipeErrId = useId();
   const gitInputId = useId();
   const gitHintId = useId();
   const gitErrId = useId();
@@ -113,8 +145,8 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     if (!dialog) return;
     const onDialogClose = () => {
       dialog.returnValue = "";
-      if (open) {
-        onClose();
+      if (openRef.current) {
+        onCloseRef.current();
       }
     };
     dialog.addEventListener("close", onDialogClose);
@@ -127,35 +159,107 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       dialog.removeEventListener("close", onDialogClose);
       cleanupLightDismiss?.();
     };
-  }, [open, onClose]);
+  }, []);
+
+  const loadRecipes = useCallback(() => {
+    const seq = ++recipesReqSeqRef.current;
+    setRecipesLoading(true);
+    setRecipesError(null);
+    void listRecipes()
+      .then((list) => {
+        if (!mountedRef.current || !openRef.current || seq !== recipesReqSeqRef.current) {
+          return;
+        }
+        setRecipes(list);
+        const visible = filterRecipesByCategory(list, recipeCategoryRef.current);
+        setRecipeId((prev) => {
+          if (prev && visible.some((item) => item.id === prev)) {
+            return prev;
+          }
+          return visible[0]?.id ?? "";
+        });
+      })
+      .catch((err) => {
+        if (!mountedRef.current || !openRef.current || seq !== recipesReqSeqRef.current) {
+          return;
+        }
+        setRecipesError(extractErrorMessage(err));
+      })
+      .finally(() => {
+        if (mountedRef.current && seq === recipesReqSeqRef.current) {
+          setRecipesLoading(false);
+        }
+      });
+  }, []);
 
   useEffect(() => {
-    if (!open || templates.length > 0) return;
-    let active = true;
+    if (!open) {
+      recipesReqSeqRef.current += 1;
+      setRecipesLoading(false);
+      return;
+    }
+    if (recipes.length > 0) return;
+    loadRecipes();
+    return () => {
+      recipesReqSeqRef.current += 1;
+    };
+  }, [open, recipes.length, loadRecipes]);
+
+  useEffect(() => {
+    if (!open) {
+      templatesReqSeqRef.current += 1;
+      setTemplatesLoading(false);
+      return;
+    }
+    if (templates.length > 0) return;
+    const seq = ++templatesReqSeqRef.current;
     setTemplatesLoading(true);
     void listTemplates()
       .then((list) => {
-        if (!active) return;
-        setTemplates(list);
-        if (list.length > 0 && !list.some((item) => item.id === templateId)) {
-          setTemplateId(list[0].id);
+        if (!mountedRef.current || !openRef.current || seq !== templatesReqSeqRef.current) {
+          return;
         }
+        setTemplates(list);
+        setTemplateId((prev) => {
+          if (prev && list.some((item) => item.id === prev)) {
+            return prev;
+          }
+          return list[0]?.id ?? "";
+        });
       })
       .catch(() => {
         // Leave empty; user can retry opening modal or inspect daemon health.
       })
       .finally(() => {
-        if (active) setTemplatesLoading(false);
+        if (mountedRef.current && seq === templatesReqSeqRef.current) {
+          setTemplatesLoading(false);
+        }
       });
     return () => {
-      active = false;
+      templatesReqSeqRef.current += 1;
     };
-  }, [open, templates.length, templateId]);
+  }, [open, templates.length]);
 
   function selectTab(next: ImportSourceType) {
     setTab(next);
     setFieldError(null);
     setSubmitError(null);
+    tabRefs.current[next]?.scrollIntoView?.({
+      block: "nearest",
+      inline: "nearest",
+    });
+  }
+
+  function selectCategory(next: RecipeCategory | "all") {
+    setRecipeCategory(next);
+    const visible = filterRecipesByCategory(recipes, next);
+    setRecipeId((prev) => {
+      if (prev && visible.some((item) => item.id === prev)) {
+        return prev;
+      }
+      return visible[0]?.id ?? "";
+    });
+    if (fieldError) setFieldError(null);
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, current: ImportSourceType) {
@@ -175,6 +279,8 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
 
   function currentRawValue(): string {
     switch (tab) {
+      case "recipe":
+        return recipeId;
       case "git":
         return gitUrl;
       case "local_dir":
@@ -201,13 +307,15 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     try {
       const trimmedName = customName.trim() || undefined;
       const result = await importSource(
-        tab === "git"
-          ? { sourceType: "git", url: gitUrl.trim(), name: trimmedName }
-          : tab === "local_dir"
-            ? { sourceType: "local_dir", path: localDir.trim(), name: trimmedName }
-            : tab === "zip"
-              ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
-              : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
+        tab === "recipe"
+          ? { sourceType: "recipe", recipeId: recipeId.trim(), name: trimmedName }
+          : tab === "git"
+            ? { sourceType: "git", url: gitUrl.trim(), name: trimmedName }
+            : tab === "local_dir"
+              ? { sourceType: "local_dir", path: localDir.trim(), name: trimmedName }
+              : tab === "zip"
+                ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
+                : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
       );
       if (!mountedRef.current) return;
       setGitUrl("");
@@ -230,6 +338,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   }
 
   const tabMeta: Record<ImportSourceType, { icon: typeof GlobeIcon; label: string }> = {
+    recipe: { icon: SparkIcon, label: t("import.tabs.recipe") },
     git: { icon: GlobeIcon, label: t("import.tabs.git") },
     local_dir: { icon: FolderIcon, label: t("import.tabs.local_dir") },
     zip: { icon: ArchiveIcon, label: t("import.tabs.zip") },
@@ -240,7 +349,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="kiln-dialog"
+      className="kiln-dialog max-w-[min(760px,calc(100vw-2rem))]"
       onCancel={(e) => {
         if (submitting) {
           e.preventDefault();
@@ -249,7 +358,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       {...({ closedby: submitting ? "none" : "any" } as Record<string, string>)}
     >
       <div
-        className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
+        className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         <div>
@@ -278,7 +387,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       <div
         role="tablist"
         aria-label={t("import.tablistLabel")}
-        className="flex overflow-x-auto border-b px-3 sm:px-5"
+        className="flex shrink-0 overflow-x-auto border-b px-3 sm:px-5"
         style={{ borderColor: "var(--kiln-border)" }}
       >
         {TAB_ORDER.map((item) => {
@@ -322,6 +431,239 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
               <span>{submitError}</span>
             </div>
           )}
+
+          {/* Tab Panel: Curated Recipes */}
+          <div role="tabpanel" aria-labelledby="import-tab-recipe" hidden={tab !== "recipe"}>
+            <fieldset
+              className="space-y-3 border-0 p-0"
+              aria-describedby={
+                tab === "recipe" && fieldError ? `${recipeHintId} ${recipeErrId}` : recipeHintId
+              }
+            >
+              <legend className="mb-1 text-sm font-medium">
+                {t("import.fields.recipeLabel")}
+              </legend>
+              <p
+                id={recipeHintId}
+                className="text-xs leading-relaxed"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                {t("import.fields.recipeHint")}
+              </p>
+
+              <div
+                role="group"
+                aria-label={t("import.fields.recipeCategoryLabel")}
+                className="flex flex-wrap gap-1.5"
+              >
+                {RECIPE_CATEGORY_ORDER.map((cat) => {
+                  const active = recipeCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => selectCategory(cat)}
+                      className="rounded-full border px-3 py-1 text-xs font-medium transition"
+                      style={{
+                        borderColor: active ? "var(--kiln-accent)" : "var(--kiln-border)",
+                        backgroundColor: active
+                          ? "var(--kiln-accent)"
+                          : "var(--kiln-surface-muted)",
+                        color: active ? "var(--kiln-accent-ink)" : "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {t(`import.categories.${cat}`)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {recipesLoading ? (
+                <div
+                  className="flex items-center gap-2 rounded-xl px-3.5 py-5 text-xs"
+                  style={{
+                    backgroundColor: "var(--kiln-surface-muted)",
+                    color: "var(--kiln-ink-muted)",
+                  }}
+                >
+                  <RefreshIcon className="h-4 w-4 animate-spin" />
+                  <span>{t("import.fields.recipeLoading")}</span>
+                </div>
+              ) : recipesError ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs"
+                  style={{
+                    backgroundColor: "var(--kiln-danger-soft)",
+                    borderColor: "var(--kiln-danger)",
+                    color: "var(--kiln-danger)",
+                  }}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{t("import.fields.recipeLoadError")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={loadRecipes}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
+                    style={{
+                      borderColor: "var(--kiln-danger)",
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-danger)",
+                    }}
+                  >
+                    <RefreshIcon className="h-3.5 w-3.5" />
+                    <span>{t("import.fields.recipeRetry")}</span>
+                  </button>
+                </div>
+              ) : recipes.length === 0 ? (
+                <p className="py-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  {t("import.fields.recipeEmpty")}
+                </p>
+              ) : filteredRecipes.length === 0 ? (
+                <p className="py-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  {t("import.fields.recipeEmptyCategory")}
+                </p>
+              ) : (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {filteredRecipes.map((recipe) => {
+                    const selected = recipeId === recipe.id;
+                    return (
+                      <label
+                        key={recipe.id}
+                        className="flex cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition"
+                        style={{
+                          borderColor: selected ? "var(--kiln-accent)" : "var(--kiln-border)",
+                          backgroundColor: selected
+                            ? "var(--kiln-accent-soft)"
+                            : "var(--kiln-surface)",
+                        }}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="flex items-start gap-2 text-sm font-semibold leading-snug">
+                              <input
+                                type="radio"
+                                name="recipeId"
+                                value={recipe.id}
+                                checked={selected}
+                                onChange={() => {
+                                  setRecipeId(recipe.id);
+                                  if (fieldError) setFieldError(null);
+                                }}
+                                className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                              />
+                              <span>{isEn ? recipe.name_en : recipe.name_zh}</span>
+                            </span>
+                            <span
+                              className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                backgroundColor: selected
+                                  ? "var(--kiln-surface)"
+                                  : "var(--kiln-surface-muted)",
+                                color: "var(--kiln-ink-muted)",
+                              }}
+                            >
+                              {t(`apps.kind.${recipe.kind}`)}
+                            </span>
+                          </div>
+                          <p
+                            className="text-xs leading-relaxed"
+                            style={{ color: "var(--kiln-ink-muted)" }}
+                          >
+                            {isEn ? recipe.description_en : recipe.description_zh}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1">
+                            {recipe.stack.map((tech) => (
+                              <span
+                                key={tech}
+                                className="font-mono-tech rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: selected
+                                    ? "var(--kiln-surface)"
+                                    : "var(--kiln-surface-muted)",
+                                  color: "var(--kiln-ink-muted)",
+                                }}
+                              >
+                                {tech}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="font-mono-tech rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                borderColor: "var(--kiln-border)",
+                                color: "var(--kiln-ink-muted)",
+                              }}
+                            >
+                              {recipe.license}
+                            </span>
+                            {recipe.supports_static_build && (
+                              <span
+                                className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  borderColor: "color-mix(in oklab, var(--kiln-sage) 35%, transparent)",
+                                  backgroundColor: "var(--kiln-sage-soft)",
+                                  color: "var(--kiln-sage)",
+                                }}
+                              >
+                                {t("import.badges.staticBuild")}
+                              </span>
+                            )}
+                            {recipe.requires_secrets && (
+                              <span
+                                className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  borderColor: "color-mix(in oklab, var(--kiln-amber) 35%, transparent)",
+                                  backgroundColor: "var(--kiln-amber-soft)",
+                                  color: "var(--kiln-amber)",
+                                }}
+                              >
+                                {t("import.badges.apiKeyRequired")}
+                              </span>
+                            )}
+                            {recipe.supports_byok_proxy && (
+                              <span
+                                className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  borderColor: "var(--kiln-accent)",
+                                  backgroundColor: selected
+                                    ? "var(--kiln-surface)"
+                                    : "var(--kiln-accent-soft)",
+                                  color: "var(--kiln-accent)",
+                                }}
+                              >
+                                {t("import.badges.byok")}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="min-h-5">
+                {tab === "recipe" && fieldError && (
+                  <p
+                    id={recipeErrId}
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--kiln-danger)" }}
+                  >
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t(`import.errors.${fieldError}`)}</span>
+                  </p>
+                )}
+              </div>
+            </fieldset>
+          </div>
 
           {/* Tab Panel: Git */}
           <div role="tabpanel" aria-labelledby="import-tab-git" hidden={tab !== "git"}>
@@ -556,7 +898,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
         </div>
 
         <div
-          className="flex items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
+          className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
             borderColor: "var(--kiln-border)",
             backgroundColor: "var(--kiln-surface-muted)",

@@ -226,12 +226,33 @@
     "subtitle": "选择一种来源，AppKiln 将在独立沙盒中自动扫描兼容性并完成依赖装配。",
     "tablistLabel": "导入来源方式",
     "tabs": {
+      "recipe": "精选配方",
       "git": "GitHub / Git",
       "local_dir": "本地文件夹",
       "zip": "ZIP 压缩包",
       "template": "空白模板"
     },
+    "categories": {
+      "all": "全部",
+      "frontend_tool": "前端工具",
+      "local_fullstack": "本地全栈",
+      "ai_web": "AI Web",
+      "python_gui": "Python GUI"
+    },
+    "badges": {
+      "byok": "BYOK 代理",
+      "apiKeyRequired": "需 API Key",
+      "staticBuild": "静态托管"
+    },
     "fields": {
+      "recipeLabel": "选择精选开源配方",
+      "recipeHint": "所有配方均附带内置安全 manifest，仅使用可信运行时命令并支持自动装配。",
+      "recipeCategoryLabel": "按分类筛选配方",
+      "recipeLoading": "正在加载精选配方…",
+      "recipeEmpty": "暂未获取到精选配方。",
+      "recipeEmptyCategory": "该分类下暂无配方。",
+      "recipeLoadError": "无法加载精选配方，请确认守护进程已就绪后重试。",
+      "recipeRetry": "重新加载",
       "gitUrlLabel": "Git 仓库地址",
       "gitUrlPlaceholder": "https://github.com/owner/repo.git",
       "gitUrlHint": "支持 https://、http://127.0.0.1 本地测试源或 file:/// 本地仓库路径。",
@@ -260,7 +281,8 @@
       "empty_path": "请输入有效的本地绝对路径。",
       "path_nul_or_control": "路径不能包含控制字符。",
       "not_zip": "请选择以 .zip 结尾的压缩包文件。",
-      "empty_template": "请先选择一个内置模板。"
+      "empty_template": "请先选择一个内置模板。",
+      "empty_recipe": "请先选择一个精选配方。"
     },
     "submit": "开始导入并装配",
     "submitting": "正在创建沙盒…"
