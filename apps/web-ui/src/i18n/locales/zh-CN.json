@@ -121,8 +121,8 @@
     "rootCardTitle": "沙盒根目录 (KilnRoot)",
     "rootHint": "所有运行时、缓存、注册表与沙盒工作区均隔离在此路径下。",
     "verifyCard": {
-      "badge": "端到端验证",
-      "title": "M0 验证窗口",
+      "badge": "沙盒自检",
+      "title": "沙盒环境自检窗口",
       "description": "自动生成本地自包含 HTML 页面、向 appkilnd 注册 http://m0demo.kiln.local/ 静态路由，并拉起独立 appkiln-runner WebView2 窗口验证虚拟域名与跨重启 localStorage 持久化。",
       "action": "启动 M0 验证窗口",
       "launching": "正在启动窗口…",
@@ -763,6 +763,102 @@
       "studio": "工作台",
       "collapse": "收起",
       "escHint": "Esc"
+    }
+  },
+  "home": {
+    "omni": {
+      "label": "搜索应用或配方，或粘贴 GitHub 链接、本地目录、ZIP 路径导入",
+      "placeholder": "搜索应用与配方，或粘贴 Git URL / 本地目录 / ZIP 路径…",
+      "clear": "清空输入",
+      "importGitAction": "导入 Git",
+      "importDirAction": "导入目录",
+      "importZipAction": "导入 ZIP",
+      "importingStatus": "正在初始化导入任务（已用 {{seconds}} 秒）…",
+      "moreImportCta": "导入源码"
+    },
+    "filters": {
+      "label": "按状态筛选应用",
+      "all": "全部",
+      "running": "运行中",
+      "ready": "就绪",
+      "pending": "待处理",
+      "clearFilters": "清除筛选"
+    },
+    "library": {
+      "title": "我的应用",
+      "storageCtaAria": "查看存储占用与清理缓存，当前共 {{size}}",
+      "emptyTitle": "你的工作台还是空的",
+      "emptyBody": "在上方粘贴 GitHub 链接或本地路径回车导入，或者直接从下方精选工坊一键装配。",
+      "noMatchTitle": "没有匹配的应用",
+      "noMatchBody": "试试换个关键词，或清除当前状态筛选查看全部应用。"
+    },
+    "pendingBanner": {
+      "title": "待处理事项",
+      "approvalBadge": "装配审批",
+      "companionApprovalBadge": "伴生审批",
+      "assemblingBadge": "装配中",
+      "moreCount": "另有 {{count}} 项"
+    },
+    "card": {
+      "moreActionsAria": "{{name}} 的更多操作",
+      "launchAndCustomize": "启动并 AI 改造",
+      "copyAppId": "复制应用 ID",
+      "copiedAppId": "已复制 ID",
+      "uninstalling": "正在卸载…",
+      "shortcutCount": "{{count}} 个快捷方式"
+    },
+    "gallery": {
+      "title": "精选工坊",
+      "subtitle": "经过验证的开源本地应用配方，开箱即装、隔离运行。",
+      "inLibrary": "已在库中",
+      "assembling": "装配中…",
+      "resumeSetup": "继续装配",
+      "oneClickInstall": "一键装配",
+      "installing": "启动装配…",
+      "emptyMatch": "当前筛选下没有匹配的精选配方。"
+    }
+  },
+  "settings": {
+    "openAria": "打开设置",
+    "openLabel": "设置",
+    "aiNotConfiguredAria": "尚未配置 AI 模型密钥",
+    "backToHome": "返回主页",
+    "title": "设置",
+    "navAria": "设置分类",
+    "sections": {
+      "general": {
+        "label": "常规",
+        "title": "常规与环境",
+        "subtitle": "界面语言、沙盒根目录、网络镜像与系统代理。"
+      },
+      "ai": {
+        "label": "AI 模型",
+        "title": "AI 模型与密钥",
+        "subtitle": "配置用于自动装配、自修复与伴生改造的模型协议与 DPAPI 加密密钥。"
+      },
+      "appearance": {
+        "label": "外观与胶囊",
+        "title": "外观、桌面与灵动胶囊",
+        "subtitle": "壁纸动态玻璃取色、顶边灵动胶囊、快捷键、沙盒微框与开机静默启动。"
+      },
+      "runtimes": {
+        "label": "运行时与存储",
+        "title": "便携运行时与存储清理",
+        "subtitle": "管理按需下载的便携运行时并清理未引用的共享缓存与临时文件。"
+      },
+      "advanced": {
+        "label": "高级与诊断",
+        "title": "高级与系统诊断",
+        "subtitle": "查看本地守护进程、虚拟域名网关状态，并执行沙盒自检。"
+      }
+    },
+    "language": {
+      "title": "界面语言",
+      "description": "跟随系统自动切换或固定使用简体中文 / English。"
+    },
+    "diagnostics": {
+      "title": "服务状态与自检",
+      "description": "以下技术信息仅用于排障与环境校验，日常使用无需关注。"
     }
   }
 }

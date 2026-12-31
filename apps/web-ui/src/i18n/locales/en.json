@@ -121,8 +121,8 @@
     "rootCardTitle": "Sandbox root (KilnRoot)",
     "rootHint": "Runtimes, package stores, registry.db, and app sandboxes live under this directory.",
     "verifyCard": {
-      "badge": "End-to-end check",
-      "title": "M0 Verification Window",
+      "badge": "Self-Check",
+      "title": "Sandbox Self-Check Window",
       "description": "Writes a self-contained HTML demo page, registers the http://m0demo.kiln.local/ static route on appkilnd, and spawns appkiln-runner to verify virtual origin routing and cross-restart localStorage persistence.",
       "action": "Launch M0 Verification Window",
       "launching": "Launching window…",
@@ -763,6 +763,102 @@
       "studio": "Studio",
       "collapse": "Collapse",
       "escHint": "Esc"
+    }
+  },
+  "home": {
+    "omni": {
+      "label": "Search apps or recipes, or paste a GitHub URL, local folder, or ZIP path to import",
+      "placeholder": "Search apps & recipes, or paste Git URL / folder / ZIP path…",
+      "clear": "Clear input",
+      "importGitAction": "Import Git",
+      "importDirAction": "Import Folder",
+      "importZipAction": "Import ZIP",
+      "importingStatus": "Starting import ({{seconds}}s)…",
+      "moreImportCta": "Import Source"
+    },
+    "filters": {
+      "label": "Filter apps by status",
+      "all": "All",
+      "running": "Running",
+      "ready": "Ready",
+      "pending": "Pending",
+      "clearFilters": "Clear filters"
+    },
+    "library": {
+      "title": "My Apps",
+      "storageCtaAria": "View storage usage and cleanup, currently {{size}}",
+      "emptyTitle": "Your workspace is ready",
+      "emptyBody": "Paste a GitHub URL or local path above to import, or install a curated recipe below in one click.",
+      "noMatchTitle": "No matching apps",
+      "noMatchBody": "Try a different keyword or clear the active filter to view all apps."
+    },
+    "pendingBanner": {
+      "title": "Needs attention",
+      "approvalBadge": "Setup approval",
+      "companionApprovalBadge": "Companion approval",
+      "assemblingBadge": "Assembling",
+      "moreCount": "+{{count}} more"
+    },
+    "card": {
+      "moreActionsAria": "More actions for {{name}}",
+      "launchAndCustomize": "Launch & Customize",
+      "copyAppId": "Copy App ID",
+      "copiedAppId": "ID copied",
+      "uninstalling": "Uninstalling…",
+      "shortcutCount": "{{count}} shortcut(s)"
+    },
+    "gallery": {
+      "title": "Curated Gallery",
+      "subtitle": "Verified open-source local app recipes ready for isolated one-click setup.",
+      "inLibrary": "In Library",
+      "assembling": "Assembling…",
+      "resumeSetup": "Resume Setup",
+      "oneClickInstall": "Install",
+      "installing": "Starting…",
+      "emptyMatch": "No curated recipes match the current filter."
+    }
+  },
+  "settings": {
+    "openAria": "Open settings",
+    "openLabel": "Settings",
+    "aiNotConfiguredAria": "AI model key is not configured",
+    "backToHome": "Back to Home",
+    "title": "Settings",
+    "navAria": "Settings sections",
+    "sections": {
+      "general": {
+        "label": "General",
+        "title": "General & Environment",
+        "subtitle": "Display language, KilnRoot directory, package mirrors, and system proxy."
+      },
+      "ai": {
+        "label": "AI Model",
+        "title": "AI Model & Keys",
+        "subtitle": "Configure the provider protocol and DPAPI-encrypted API key for onboarding, self-healing, and Companion edits."
+      },
+      "appearance": {
+        "label": "Appearance & Pill",
+        "title": "Appearance, Desktop & Kiln Pill",
+        "subtitle": "Wallpaper dynamic glass palette, floating Kiln Pill, global hotkey, sandbox micro-border, and silent sign-in startup."
+      },
+      "runtimes": {
+        "label": "Runtimes & Storage",
+        "title": "Portable Runtimes & Storage",
+        "subtitle": "Manage on-demand portable runtimes and prune unreferenced shared caches and temp files."
+      },
+      "advanced": {
+        "label": "Advanced",
+        "title": "Advanced & Diagnostics",
+        "subtitle": "Inspect local daemon and virtual-origin gateway status, or run a sandbox self-check."
+      }
+    },
+    "language": {
+      "title": "Display language",
+      "description": "Follow Windows system language automatically or pin Simplified Chinese / English."
+    },
+    "diagnostics": {
+      "title": "Service status & self-check",
+      "description": "Technical diagnostics for troubleshooting and environment checks."
     }
   }
 }
