@@ -85,6 +85,7 @@ export function PillView() {
   const mountedRef = useRef(true);
   const omniRef = useRef<HTMLInputElement | null>(null);
   const approvalsRef = useRef<HTMLElement | null>(null);
+  const wasExpandedRef = useRef(false);
   const pendingScrollToApprovalsRef = useRef(false);
 
   // Mark document & body as transparent `/pill` overlay window while mounted.
@@ -160,21 +161,37 @@ export function PillView() {
     return () => window.clearInterval(timer);
   }, [inDesktop, pillState.expanded, refreshSummary]);
 
-  // Focus Omni input or scroll directly to approvals upon expansion.
+  // Focus Omni input or scroll directly to approvals only on false -> true expansion.
   useEffect(() => {
-    if (!pillState.expanded) return;
-    const raf = window.requestAnimationFrame(() => {
-      if (pendingScrollToApprovalsRef.current && approvalsRef.current) {
+    const wasExpanded = wasExpandedRef.current;
+    wasExpandedRef.current = pillState.expanded;
+
+    if (!pillState.expanded) {
+      if (wasExpanded) {
         pendingScrollToApprovalsRef.current = false;
+      }
+      return;
+    }
+
+    if (wasExpanded) {
+      return;
+    }
+
+    const shouldScrollToApprovals = pendingScrollToApprovalsRef.current;
+    pendingScrollToApprovalsRef.current = false;
+
+    const raf = window.requestAnimationFrame(() => {
+      if (shouldScrollToApprovals && approvalsRef.current) {
         approvalsRef.current.scrollIntoView({ block: "start" });
       } else {
         omniRef.current?.focus({ preventScroll: true });
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [pillState.expanded, summary?.pending_approval_count]);
+  }, [pillState.expanded]);
 
   const handleCollapse = useCallback(async () => {
+    pendingScrollToApprovalsRef.current = false;
     setOmniError(null);
     setActionError(null);
     if (!inDesktop) {
@@ -217,6 +234,7 @@ export function PillView() {
         }
         void refreshSummary();
       } catch (err) {
+        pendingScrollToApprovalsRef.current = false;
         if (mountedRef.current) setActionError(extractErrorMessage(err));
       }
     },

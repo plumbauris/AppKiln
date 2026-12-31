@@ -170,7 +170,7 @@
       "refreshWallpaper": "Resample wallpaper",
       "refreshingWallpaper": "Sampling…",
       "previewLabel": "Sampled palette preview",
-      "previewWarmClayNote": "Classic warm clay is active; the swatch previews the latest sampled source only.",
+      "previewWarmClayNote": "Classic warm clay is active, so the swatches show the warm clay palette. Resampling refreshes the cached wallpaper colors, which apply as soon as you switch back to Wallpaper dynamic glass.",
       "sources": {
         "wallpaper": "Source: Desktop wallpaper",
         "dwm_accent": "Source: Windows accent color",

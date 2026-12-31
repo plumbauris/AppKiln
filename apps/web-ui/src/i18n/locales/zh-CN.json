@@ -170,7 +170,7 @@
       "refreshWallpaper": "重新采样壁纸",
       "refreshingWallpaper": "采样中…",
       "previewLabel": "壁纸取色预览",
-      "previewWarmClayNote": "当前使用经典暖陶配色，下方仅预览最新采样来源。",
+      "previewWarmClayNote": "当前使用经典暖陶配色，下方色块显示当前暖陶调色板；点击“重新采样壁纸”会刷新壁纸颜色缓存，切回“壁纸动态玻璃”后立即生效。",
       "sources": {
         "wallpaper": "来源：桌面壁纸取色",
         "dwm_accent": "来源：Windows 系统强调色",
