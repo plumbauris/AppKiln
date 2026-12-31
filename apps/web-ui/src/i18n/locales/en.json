@@ -376,6 +376,17 @@
     },
     "failedTitle": "Onboarding failed",
     "cancelledTitle": "Onboarding cancelled",
+    "deps": {
+      "title": "Dependency Installation",
+      "resolving": "Resolving…",
+      "done": "Dependencies ready",
+      "declared": "Declared {{count}}",
+      "resolved": "Resolved {{count}}",
+      "reused": "Cached {{count}}",
+      "downloaded": "Downloaded {{count}}",
+      "added": "Installed {{count}}",
+      "packageListTitle": "Packages ({{installed}} / {{total}} installed)"
+    },
     "logsTitle": "Live logs (redacted)",
     "logsEmpty": "Waiting for output…",
     "cancelJob": "Cancel",

@@ -2,7 +2,7 @@ use crate::app_runner::ManagedAppSupervisor;
 use async_trait::async_trait;
 use kiln_agent::{
     AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest, ByokProxyProvisioner,
-    OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
+    DepProgressSnapshot, OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
     OnboardingOrchestrator, OnboardingPhase, ScanReport, SecretPrompter, SecretSubmission,
 };
 use kiln_core::{KilnManifest, KilnRoot, SecretRequirement, Settings};
@@ -31,6 +31,8 @@ pub struct OnboardingJobSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_secrets: Option<Vec<SecretRequirement>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dep_progress: Option<DepProgressSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
@@ -46,6 +48,8 @@ struct JobEntry {
     approval_tx: Option<oneshot::Sender<ApprovalDecision>>,
     pending_secrets: Option<Vec<SecretRequirement>>,
     secrets_tx: Option<oneshot::Sender<SecretSubmission>>,
+    dep_progress: Option<DepProgressSnapshot>,
+    last_runtime_dl_mb: HashMap<String, u64>,
     error: Option<String>,
     origin: Option<String>,
     cancel: CancellationToken,
@@ -64,6 +68,7 @@ impl JobEntry {
             compatibility: self.compatibility.clone(),
             pending_approval: self.pending_approval.clone(),
             pending_secrets: self.pending_secrets.clone(),
+            dep_progress: self.dep_progress.clone(),
             error: self.error.clone(),
             origin: self.origin.clone(),
         }
@@ -142,6 +147,8 @@ impl OnboardingJobManager {
                 approval_tx: None,
                 pending_secrets: None,
                 secrets_tx: None,
+                dep_progress: None,
+                last_runtime_dl_mb: HashMap::new(),
                 error: None,
                 origin: None,
                 cancel: CancellationToken::new(),
@@ -216,6 +223,8 @@ impl OnboardingJobManager {
                     approval_tx: None,
                     pending_secrets: None,
                     secrets_tx: None,
+                    dep_progress: None,
+                    last_runtime_dl_mb: HashMap::new(),
                     error: None,
                     origin: None,
                     cancel: cancel.clone(),
@@ -659,9 +668,42 @@ fn handle_onboarding_event(
             entry.push_log(format!("[{tag}:{tool_name}] {safe}"));
         }
         OnboardingEvent::RuntimeProgress { progress } => {
-            if progress.stage != "downloading" {
+            if progress.stage == "downloading" {
+                let mb = progress.downloaded_bytes / (1024 * 1024);
+                let prev = entry
+                    .last_runtime_dl_mb
+                    .get(&progress.runtime)
+                    .copied()
+                    .unwrap_or(0);
+                if mb >= prev + 2 || (prev == 0 && progress.downloaded_bytes > 0) {
+                    entry.last_runtime_dl_mb.insert(progress.runtime.clone(), mb);
+                    let line = match progress.total_bytes {
+                        Some(total) if total > 0 => {
+                            let pct = ((progress.downloaded_bytes as f64 / total as f64) * 100.0)
+                                .min(100.0) as u32;
+                            format!(
+                                "[runtime:{}] downloading {}% ({:.1} / {:.1} MB)",
+                                progress.runtime,
+                                pct,
+                                progress.downloaded_bytes as f64 / (1024.0 * 1024.0),
+                                total as f64 / (1024.0 * 1024.0),
+                            )
+                        }
+                        _ => format!(
+                            "[runtime:{}] downloading {:.1} MB",
+                            progress.runtime,
+                            progress.downloaded_bytes as f64 / (1024.0 * 1024.0),
+                        ),
+                    };
+                    entry.push_log(line);
+                }
+            } else {
+                entry.last_runtime_dl_mb.remove(&progress.runtime);
                 entry.push_log(format!("[runtime:{}] {}", progress.runtime, progress.stage));
             }
+        }
+        OnboardingEvent::DepProgress { progress } => {
+            entry.dep_progress = Some(progress);
         }
         OnboardingEvent::ApprovalRequested { request } => {
             if entry.pending_approval.is_none() {
@@ -826,6 +868,8 @@ mod tests {
                     approval_tx: None,
                     pending_secrets: None,
                     secrets_tx: None,
+                    dep_progress: None,
+                    last_runtime_dl_mb: HashMap::new(),
                     error: None,
                     origin: None,
                     cancel: cancel.clone(),

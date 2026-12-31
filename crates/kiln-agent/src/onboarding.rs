@@ -1,3 +1,4 @@
+use crate::dep_progress::{DepProgressSnapshot, DepProgressTracker};
 use crate::error::{redact_error_message, AgentError};
 use crate::importer::{import_source_with_options, ImportResult, ImportSource};
 use crate::policy::{is_reparse_or_symlink, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate};
@@ -14,8 +15,8 @@ use kiln_core::{
     WindowSpec,
 };
 use kiln_sandbox::{
-    CommandSpec, LaunchSpec, PortBroker, ProgressEvent, ProgressSink, RunningSandboxHandle,
-    SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+    CommandSpec, LaunchSpec, OutputLineSink, PortBroker, ProgressEvent, ProgressSink,
+    RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
 };
 use kiln_snapshot::SnapshotEngine;
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,9 @@ pub enum OnboardingEvent {
     },
     RuntimeProgress {
         progress: ProgressEvent,
+    },
+    DepProgress {
+        progress: DepProgressSnapshot,
     },
     Completed {
         app_id: String,
@@ -724,6 +728,7 @@ impl OnboardingOrchestrator {
         if !manifest.setup.is_empty() {
             ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
             self.emit_phase(OnboardingPhase::InstallingDeps);
+            let total_setup_steps = manifest.setup.len();
             for (idx, step) in manifest.setup.iter().enumerate() {
                 ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
                 authorize_setup_step(
@@ -738,7 +743,77 @@ impl OnboardingOrchestrator {
                 let cwd = policy
                     .check_read_path(step.cwd.as_deref().unwrap_or("."))
                     .map_err(AttemptFailure::Fatal)?;
-                let step_env = merge_command_env(&step.env, &combined_secrets);
+                let mut step_env = merge_command_env(&step.env, &combined_secrets);
+                inject_streaming_progress_env(&step.cmd, &mut step_env);
+
+                let tracker = Arc::new(std::sync::Mutex::new(DepProgressTracker::for_step(
+                    &cwd,
+                    idx,
+                    total_setup_steps,
+                    &step.cmd,
+                    &step.args,
+                )));
+                let initial_progress = tracker
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .snapshot();
+                self.emit(OnboardingEvent::LogLine {
+                    source: format!("setup[{idx}]"),
+                    line: format!("Running: {}", initial_progress.active_command),
+                });
+                self.emit(OnboardingEvent::DepProgress {
+                    progress: initial_progress,
+                });
+
+                let streamed_lines = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let sink_opt = self.deps.event_sink.clone();
+                let line_sink: OutputLineSink = {
+                    let redactor_clone = redactor.clone();
+                    let tracker_clone = Arc::clone(&tracker);
+                    let counter_clone = Arc::clone(&streamed_lines);
+                    let last_progress_emit = Arc::new(std::sync::Mutex::new(
+                        Instant::now()
+                            .checked_sub(Duration::from_secs(1))
+                            .unwrap_or_else(Instant::now),
+                    ));
+                    Arc::new(move |raw_line: &str| {
+                        let safe = redactor_clone.redact(raw_line);
+                        let trimmed = safe.trim();
+                        if trimmed.is_empty() {
+                            return;
+                        }
+                        counter_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if let Some(sink) = &sink_opt {
+                            sink(OnboardingEvent::LogLine {
+                                source: format!("setup[{idx}]"),
+                                line: trimmed.to_string(),
+                            });
+                            let maybe_snap = {
+                                let mut guard =
+                                    tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
+                                if guard.ingest_line(trimmed) {
+                                    let mut last = last_progress_emit
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner());
+                                    if last.elapsed() >= Duration::from_millis(120)
+                                        || guard.snapshot().done
+                                    {
+                                        *last = Instant::now();
+                                        Some(guard.snapshot())
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(progress) = maybe_snap {
+                                sink(OnboardingEvent::DepProgress { progress });
+                            }
+                        }
+                    })
+                };
+
                 let cmd_spec = CommandSpec {
                     program: PathBuf::from(&step.cmd),
                     args: step.args.clone(),
@@ -750,17 +825,19 @@ impl OnboardingOrchestrator {
                 let exec_res = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(AttemptFailure::Fatal(AgentError::Cancelled)),
-                    res = self.deps.driver.exec_command(&sandbox_ctx, cmd_spec) => res,
+                    res = self.deps.driver.exec_command_streaming(&sandbox_ctx, cmd_spec, Some(line_sink)) => res,
                 };
                 match exec_res {
                     Ok(output) => {
                         let combined_out = format_command_output(&output.stdout, &output.stderr);
                         let scrubbed_tail = cap_tail_lines(&redactor.redact(&combined_out), MAX_LLM_LOG_LINES);
-                        for line in scrubbed_tail.lines().filter(|l| !l.trim().is_empty()) {
-                            self.emit(OnboardingEvent::LogLine {
-                                source: format!("setup[{idx}]"),
-                                line: line.to_string(),
-                            });
+                        if streamed_lines.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                            for line in scrubbed_tail.lines().filter(|l| !l.trim().is_empty()) {
+                                self.emit(OnboardingEvent::LogLine {
+                                    source: format!("setup[{idx}]"),
+                                    line: line.to_string(),
+                                });
+                            }
                         }
                         if output.exit_code != 0 {
                             return Err(AttemptFailure::Repairable(RepairFailure {
@@ -771,6 +848,14 @@ impl OnboardingOrchestrator {
                                 log_tail: scrubbed_tail,
                             }));
                         }
+                        let final_progress = {
+                            let mut guard = tracker.lock().unwrap_or_else(|p| p.into_inner());
+                            guard.mark_done();
+                            guard.snapshot()
+                        };
+                        self.emit(OnboardingEvent::DepProgress {
+                            progress: final_progress,
+                        });
                     }
                     Err(err) => {
                         let msg = redact_error_message(redactor, &err.to_string());
@@ -1857,6 +1942,36 @@ fn merge_command_env(
         env.insert(k.clone(), v.clone());
     }
     env
+}
+
+fn inject_streaming_progress_env(cmd: &str, env: &mut HashMap<String, String>) {
+    let stem = Path::new(cmd.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    let has_ci = |map: &HashMap<String, String>, key: &str| {
+        map.keys().any(|k| k.eq_ignore_ascii_case(key))
+    };
+    if !has_ci(env, "NO_COLOR") {
+        env.insert("NO_COLOR".into(), "1".into());
+    }
+    match stem.as_str() {
+        "pnpm" => {
+            if !has_ci(env, "npm_config_reporter") {
+                env.insert("npm_config_reporter".into(), "append-only".into());
+            }
+            if !has_ci(env, "CI") {
+                env.insert("CI".into(), "true".into());
+            }
+        }
+        "uv" | "pip" | "pip3" | "python" | "python3" => {
+            if !has_ci(env, "PYTHONUNBUFFERED") {
+                env.insert("PYTHONUNBUFFERED".into(), "1".into());
+            }
+        }
+        _ => {}
+    }
 }
 
 fn merge_secret_requirements(target: &mut Vec<SecretRequirement>, extras: &[SecretRequirement]) {

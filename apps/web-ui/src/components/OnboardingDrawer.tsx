@@ -617,6 +617,237 @@ export function OnboardingDrawer({
           </section>
         )}
 
+        {/* Live Dependency Install Progress Card */}
+        {snapshot?.dep_progress && (() => {
+          const dp = snapshot.dep_progress;
+          const installedInList = dp.packages.filter((p) => p.state === "installed").length;
+          const totalForPct = dp.resolved > 0 ? dp.resolved : dp.declared_total;
+          const doneForPct = dp.resolved > 0 ? dp.added : installedInList;
+          const pct =
+            dp.done
+              ? 100
+              : totalForPct > 0 && doneForPct > 0
+                ? Math.max(4, Math.min(99, Math.round((doneForPct / totalForPct) * 100)))
+                : null;
+          const sortedPackages = [...dp.packages].sort((a, b) => {
+            const rank = (s: typeof a.state) =>
+              s === "downloading" ? 0 : s === "installed" ? 1 : 2;
+            const diff = rank(a.state) - rank(b.state);
+            return diff !== 0 ? diff : a.name.localeCompare(b.name);
+          });
+          const isInstallingNow = phaseKey === "installing_deps" && !dp.done;
+
+          return (
+            <section
+              className="space-y-3 rounded-2xl border p-4"
+              style={{
+                backgroundColor: "var(--kiln-surface)",
+                borderColor: isInstallingNow
+                  ? "color-mix(in oklab, var(--kiln-accent) 42%, var(--kiln-border))"
+                  : "var(--kiln-border)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {isInstallingNow ? (
+                    <RefreshIcon
+                      className="h-4 w-4 shrink-0 motion-safe:animate-spin"
+                      style={{ color: "var(--kiln-accent)" }}
+                    />
+                  ) : (
+                    <CheckIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--kiln-sage)" }}
+                    />
+                  )}
+                  <h2 className="text-xs font-bold">{t("onboarding.deps.title")}</h2>
+                  <code
+                    className="font-mono-tech truncate rounded-md px-2 py-0.5 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--kiln-surface-muted)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {dp.active_command}
+                  </code>
+                </div>
+                <span
+                  className="font-mono-tech shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                  style={
+                    dp.done
+                      ? {
+                          backgroundColor: "var(--kiln-sage-soft)",
+                          color: "var(--kiln-sage)",
+                        }
+                      : {
+                          backgroundColor: "var(--kiln-accent-soft)",
+                          color: "var(--kiln-accent)",
+                        }
+                  }
+                >
+                  {dp.done
+                    ? t("onboarding.deps.done")
+                    : pct !== null
+                      ? `${pct}%`
+                      : t("onboarding.deps.resolving")}
+                </span>
+              </div>
+
+              {/* Progress bar */}
+              <div
+                className="h-2 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    pct === null && isInstallingNow ? "animate-pulse" : ""
+                  }`}
+                  style={{
+                    width: pct !== null ? `${pct}%` : "35%",
+                    backgroundColor: dp.done ? "var(--kiln-sage)" : "var(--kiln-accent)",
+                  }}
+                />
+              </div>
+
+              {/* Live metrics */}
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {dp.declared_total > 0 && (
+                  <span
+                    className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-surface-muted)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {t("onboarding.deps.declared", { count: dp.declared_total })}
+                  </span>
+                )}
+                {dp.resolved > 0 && (
+                  <span
+                    className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-accent-soft)",
+                      color: "var(--kiln-accent)",
+                    }}
+                  >
+                    {t("onboarding.deps.resolved", { count: dp.resolved })}
+                  </span>
+                )}
+                {dp.reused > 0 && (
+                  <span
+                    className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-sage-soft)",
+                      color: "var(--kiln-sage)",
+                    }}
+                  >
+                    {t("onboarding.deps.reused", { count: dp.reused })}
+                  </span>
+                )}
+                {dp.downloaded > 0 && (
+                  <span
+                    className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-amber-soft)",
+                      color: "var(--kiln-amber)",
+                    }}
+                  >
+                    {t("onboarding.deps.downloaded", { count: dp.downloaded })}
+                  </span>
+                )}
+                {dp.added > 0 && (
+                  <span
+                    className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-sage-soft)",
+                      color: "var(--kiln-sage)",
+                    }}
+                  >
+                    {t("onboarding.deps.added", { count: dp.added })}
+                  </span>
+                )}
+              </div>
+
+              {dp.active_item && !dp.done && (
+                <p
+                  className="font-mono-tech truncate text-[11px]"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {dp.active_item}
+                </p>
+              )}
+
+              {/* Dependency package list */}
+              {sortedPackages.length > 0 && (
+                <details open={isInstallingNow}>
+                  <summary
+                    className="kiln-summary flex items-center justify-between text-[11px] font-semibold"
+                    style={{ color: "var(--kiln-ink-muted)" }}
+                  >
+                    <span>
+                      {t("onboarding.deps.packageListTitle", {
+                        installed: installedInList,
+                        total: sortedPackages.length,
+                      })}
+                    </span>
+                  </summary>
+                  <ul className="kiln-pill-scroll mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pe-1 sm:grid-cols-2">
+                    {sortedPackages.map((pkg) => (
+                      <li
+                        key={pkg.name}
+                        className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{
+                          borderColor:
+                            pkg.state === "downloading"
+                              ? "color-mix(in oklab, var(--kiln-accent) 45%, transparent)"
+                              : "var(--kiln-border)",
+                          backgroundColor:
+                            pkg.state === "installed"
+                              ? "color-mix(in oklab, var(--kiln-sage-soft) 55%, var(--kiln-surface))"
+                              : pkg.state === "downloading"
+                                ? "var(--kiln-accent-soft)"
+                                : "var(--kiln-surface-muted)",
+                        }}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {pkg.state === "installed" ? (
+                            <CheckIcon
+                              className="h-3 w-3 shrink-0"
+                              style={{ color: "var(--kiln-sage)" }}
+                            />
+                          ) : pkg.state === "downloading" ? (
+                            <RefreshIcon
+                              className="h-3 w-3 shrink-0 motion-safe:animate-spin"
+                              style={{ color: "var(--kiln-accent)" }}
+                            />
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: "var(--kiln-ink-muted)", opacity: 0.45 }}
+                            />
+                          )}
+                          <span className="font-mono-tech truncate font-medium">
+                            {pkg.name}
+                          </span>
+                        </span>
+                        {pkg.version && (
+                          <span
+                            className="font-mono-tech shrink-0 text-[10px]"
+                            style={{ color: "var(--kiln-ink-muted)" }}
+                          >
+                            {pkg.version}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </section>
+          );
+        })()}
+
         {/* Redacted Log Stream */}
         <section className="space-y-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>

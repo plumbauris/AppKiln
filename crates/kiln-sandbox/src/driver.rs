@@ -64,6 +64,7 @@ pub struct ProgressEvent {
 }
 
 pub type ProgressSink = Arc<dyn Fn(ProgressEvent) + Send + Sync>;
+pub type OutputLineSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct SandboxContext {
@@ -126,6 +127,27 @@ pub trait SandboxDriver: Send + Sync {
         ctx: &SandboxContext,
         cmd: CommandSpec,
     ) -> Result<CommandOutput, SandboxError>;
+
+    /// Executes a command like `exec_command` while optionally streaming cleaned
+    /// stdout/stderr lines in real time to `on_line`. Default implementation
+    /// delegates to `exec_command` so mock drivers remain backward-compatible.
+    async fn exec_command_streaming(
+        &self,
+        ctx: &SandboxContext,
+        cmd: CommandSpec,
+        on_line: Option<OutputLineSink>,
+    ) -> Result<CommandOutput, SandboxError> {
+        let output = self.exec_command(ctx, cmd).await?;
+        if let Some(sink) = on_line {
+            for line in output.stdout.lines().chain(output.stderr.lines()) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    sink(trimmed);
+                }
+            }
+        }
+        Ok(output)
+    }
 
     async fn launch_app(
         &self,

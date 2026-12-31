@@ -557,6 +557,29 @@ export function isTerminalOnboardingPhase(phase: OnboardingPhase["phase"]): bool
   );
 }
 
+export type DepItemState = "pending" | "downloading" | "installed";
+
+export interface DepItemProgress {
+  name: string;
+  version?: string;
+  state: DepItemState;
+}
+
+export interface DepProgressSnapshot {
+  manager: string;
+  active_command: string;
+  step_index: number;
+  total_steps: number;
+  declared_total: number;
+  resolved: number;
+  reused: number;
+  downloaded: number;
+  added: number;
+  done: boolean;
+  active_item?: string;
+  packages: DepItemProgress[];
+}
+
 export interface OnboardingJobSnapshot {
   job_id: string;
   app_id: string;
@@ -565,6 +588,7 @@ export interface OnboardingJobSnapshot {
   compatibility?: ScanReport;
   pending_approval?: ApprovalRequest;
   pending_secrets?: SecretRequirement[];
+  dep_progress?: DepProgressSnapshot;
   error?: string;
   origin?: string;
 }

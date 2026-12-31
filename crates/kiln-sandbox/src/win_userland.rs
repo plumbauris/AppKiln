@@ -1,6 +1,7 @@
 use crate::driver::{
-    CommandOutput, CommandSpec, LaunchSpec, ProgressEvent, ProgressSink, RunningSandboxHandle,
-    SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+    CommandOutput, CommandSpec, LaunchSpec, OutputLineSink, ProgressEvent, ProgressSink,
+    RunningSandboxHandle, SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError,
+    SandboxHandleId,
 };
 use crate::env::EnvBuilder;
 use crate::job::JobObjectGuard;
@@ -283,6 +284,15 @@ impl SandboxDriver for WinUserlandSandbox {
         ctx: &SandboxContext,
         cmd: CommandSpec,
     ) -> Result<CommandOutput, SandboxError> {
+        self.exec_command_streaming(ctx, cmd, None).await
+    }
+
+    async fn exec_command_streaming(
+        &self,
+        ctx: &SandboxContext,
+        cmd: CommandSpec,
+        on_line: Option<OutputLineSink>,
+    ) -> Result<CommandOutput, SandboxError> {
         ensure_sandbox_dirs(&ctx.sandbox_dir)?;
 
         let mut merged_extra = ctx.extra_env.clone();
@@ -319,8 +329,14 @@ impl SandboxDriver for WinUserlandSandbox {
             }
         }
 
-        let stdout_task = child.stdout.take().map(spawn_pipe_reader);
-        let stderr_task = child.stderr.take().map(spawn_pipe_reader);
+        let stdout_task = child
+            .stdout
+            .take()
+            .map(|r| spawn_streaming_pipe_reader(r, on_line.clone()));
+        let stderr_task = child
+            .stderr
+            .take()
+            .map(|r| spawn_streaming_pipe_reader(r, on_line));
 
         match timeout(cmd.timeout, child.wait()).await {
             Ok(Ok(status)) => {
@@ -599,12 +615,92 @@ fn strip_exe_suffix(name: &str) -> &str {
     }
 }
 
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else if matches!(chars.peek(), Some(']')) {
+                chars.next();
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' && matches!(chars.peek(), Some('\\')) {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !ch.is_control() || ch == '\t' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn emit_cleaned_line(raw_line: &[u8], sink: &OutputLineSink, last_line: &mut String) {
+    let text = String::from_utf8_lossy(raw_line);
+    let cleaned = strip_ansi_escapes(&text).trim().to_string();
+    if cleaned.is_empty() || cleaned == *last_line {
+        return;
+    }
+    *last_line = cleaned.clone();
+    sink(&cleaned);
+}
+
 fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+) -> tokio::task::JoinHandle<Vec<u8>> {
+    spawn_streaming_pipe_reader(reader, None)
+}
+
+fn spawn_streaming_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
+    on_line: Option<OutputLineSink>,
 ) -> tokio::task::JoinHandle<Vec<u8>> {
     tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf).await;
+        let Some(sink) = on_line else {
+            let _ = reader.read_to_end(&mut buf).await;
+            return buf;
+        };
+
+        let mut chunk = [0u8; 4096];
+        let mut line_buf = Vec::new();
+        let mut last_line = String::new();
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    let slice = &chunk[..n];
+                    buf.extend_from_slice(slice);
+                    for &b in slice {
+                        if b == b'\n' || b == b'\r' {
+                            if !line_buf.is_empty() {
+                                emit_cleaned_line(&line_buf, &sink, &mut last_line);
+                                line_buf.clear();
+                            }
+                        } else if line_buf.len() < 4096 {
+                            line_buf.push(b);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if !line_buf.is_empty() {
+            emit_cleaned_line(&line_buf, &sink, &mut last_line);
+        }
         buf
     })
 }
@@ -651,6 +747,18 @@ fn abort_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) {
 mod tests {
     use super::*;
     use kiln_core::MirrorPreset;
+
+    #[test]
+    fn strip_ansi_escapes_removes_sgr_and_osc_sequences() {
+        assert_eq!(
+            strip_ansi_escapes("\x1b[32mProgress:\x1b[0m resolved 42, downloaded 5"),
+            "Progress: resolved 42, downloaded 5"
+        );
+        assert_eq!(
+            strip_ansi_escapes("\x1b]0;title\x07+ react 19.0.0"),
+            "+ react 19.0.0"
+        );
+    }
 
     #[test]
     fn strip_exe_suffix_handles_non_ascii_without_panicking() {

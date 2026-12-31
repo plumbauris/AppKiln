@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod customizer;
+pub mod dep_progress;
 pub mod error;
 pub mod importer;
 pub mod onboarding;
@@ -16,6 +17,7 @@ pub use customizer::{
     CustomizerOrchestrator, CustomizerTurnError, DEPENDENCY_MANIFEST_FILES,
     MAX_DATA_BACKUP_BYTES, MAX_SCREENSHOT_PNG_BYTES,
 };
+pub use dep_progress::{DepItemProgress, DepItemState, DepProgressSnapshot};
 pub use error::AgentError;
 pub use importer::{
     import_source, import_source_with_options, list_builtin_templates, BuiltinTemplateInfo,

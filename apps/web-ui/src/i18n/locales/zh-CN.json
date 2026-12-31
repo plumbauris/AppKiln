@@ -376,6 +376,17 @@
     },
     "failedTitle": "装配未完成",
     "cancelledTitle": "装配任务已取消",
+    "deps": {
+      "title": "依赖安装进度",
+      "resolving": "解析依赖中…",
+      "done": "依赖已就绪",
+      "declared": "声明依赖 {{count}}",
+      "resolved": "已解析 {{count}}",
+      "reused": "缓存复用 {{count}}",
+      "downloaded": "网络下载 {{count}}",
+      "added": "已安装 {{count}}",
+      "packageListTitle": "依赖包清单（{{installed}} / {{total}} 已完成）"
+    },
     "logsTitle": "实时日志（已脱敏）",
     "logsEmpty": "等待输出…",
     "cancelJob": "取消装配",

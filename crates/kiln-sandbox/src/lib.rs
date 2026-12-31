@@ -6,8 +6,9 @@ pub mod runtime;
 pub mod win_userland;
 
 pub use driver::{
-    CommandOutput, CommandSpec, LaunchSpec, ProgressEvent, ProgressSink, RunningSandboxHandle,
-    SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+    CommandOutput, CommandSpec, LaunchSpec, OutputLineSink, ProgressEvent, ProgressSink,
+    RunningSandboxHandle, SandboxCapabilities, SandboxContext, SandboxDriver, SandboxError,
+    SandboxHandleId,
 };
 pub use env::{
     apply_system_proxy_to_reqwest, detect_system_proxy, merge_no_proxy,
