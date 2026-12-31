@@ -452,3 +452,91 @@ export function HardDriveIcon({ className = "h-4 w-4", ...props }: IconProps) {
     </svg>
   );
 }
+
+export function SearchIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <circle cx="8.8" cy="8.8" r="5.3" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M12.8 12.8l4 4" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function MoreHorizontalIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <circle cx="4.5" cy="10" r="1.4" fill="currentColor" />
+      <circle cx="10" cy="10" r="1.4" fill="currentColor" />
+      <circle cx="15.5" cy="10" r="1.4" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ArrowLeftIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M15.8 10H4.5M9.2 5.3L4.5 10l4.7 4.7"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function PaletteIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M10 2.8a7.2 7.2 0 1 0 0 14.4c1.1 0 1.8-.7 1.8-1.6 0-.5-.2-.9-.4-1.3-.3-.4-.1-1 .5-1h1.7a3.6 3.6 0 0 0 3.6-3.6c0-3.8-3.2-6.9-7.2-6.9Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="6.8" cy="8.2" r="1" fill="currentColor" />
+      <circle cx="10" cy="6.4" r="1" fill="currentColor" />
+      <circle cx="13.2" cy="8.2" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function SlidersIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path d="M3.5 6h13M3.5 14h13" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <circle cx="7.2" cy="6" r="2" fill="var(--kiln-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="12.8" cy="14" r="2" fill="var(--kiln-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
+    </svg>
+  );
+}
+
+export function CpuIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <rect x="5" y="5" width="10" height="10" rx="1.8" stroke="currentColor" strokeWidth="1.6" />
+      <rect x="8" y="8" width="4" height="4" rx="0.6" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function ActivityIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M2.5 10h3.1l2.2-5.2 4.2 10.4 2.3-5.2h3.2"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
