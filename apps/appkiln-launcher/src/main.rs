@@ -21,6 +21,7 @@ const LAUNCH_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_POLL_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const SHUTDOWN_EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
@@ -469,13 +470,100 @@ fn call_daemon_rpc(
     rt.block_on(connect_and_call(&pipe_name, method, params, rpc_timeout))
 }
 
-async fn send_shutdown_and_wait(pipe_name: &str) -> Result<(), String> {
+fn extract_shutdown_pid(response: &serde_json::Value) -> Option<u32> {
+    response
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p > 0)
+}
+
+fn is_daemon_image_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("appkilnd.exe"))
+        .unwrap_or(false)
+}
+
+fn wait_for_daemon_pid_exit(pid: u32, timeout: Duration) -> Result<(), String> {
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    if pid == 0 {
+        return Ok(());
+    }
+
+    // SAFETY: `OpenProcess` either fails (e.g. process already exited) or returns
+    // an owned handle that is closed exactly once before returning.
+    let Ok(process) = (unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        )
+    }) else {
+        return Ok(());
+    };
+
+    let mut path_buf = vec![0u16; 4096];
+    let mut path_len = path_buf.len() as u32;
+    // SAFETY: `process` is a live handle with PROCESS_QUERY_LIMITED_INFORMATION
+    // and `path_buf` has capacity `path_len`.
+    let queried = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut path_len,
+        )
+        .is_ok()
+    };
+
+    let wait_result = if queried && path_len > 0 {
+        let image_path = PathBuf::from(String::from_utf16_lossy(&path_buf[..path_len as usize]));
+        if is_daemon_image_path(&image_path) {
+            let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: `process` is a live handle with PROCESS_SYNCHRONIZE.
+            let event = unsafe { WaitForSingleObject(process, wait_ms) };
+            if event == WAIT_OBJECT_0 {
+                Ok(())
+            } else if event == WAIT_TIMEOUT {
+                Err(format!(
+                    "timed out waiting {}ms for appkilnd.exe (pid {pid}) to exit",
+                    timeout.as_millis()
+                ))
+            } else {
+                Err(format!(
+                    "WaitForSingleObject failed for appkilnd.exe (pid {pid}): {}",
+                    event.0
+                ))
+            }
+        } else {
+            // Skip recycled or mock non-daemon PIDs (e.g. test runners).
+            Ok(())
+        }
+    } else {
+        Ok(())
+    };
+
+    // SAFETY: `process` is closed exactly once before returning.
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+
+    wait_result
+}
+
+async fn send_shutdown_and_wait(pipe_name: &str) -> Result<Option<u32>, String> {
     let connect_deadline = tokio::time::Instant::now() + SHUTDOWN_RPC_TIMEOUT;
     let mut client = loop {
         match IpcClient::connect_once(pipe_name).await {
             Ok(client) => break client,
             Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
-                return Ok(());
+                return Ok(None);
             }
             Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                 let now = tokio::time::Instant::now();
@@ -492,29 +580,30 @@ async fn send_shutdown_and_wait(pipe_name: &str) -> Result<(), String> {
         }
     };
 
-    match tokio::time::timeout(SHUTDOWN_RPC_TIMEOUT, client.call("shutdown", json!({}))).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(err)) if is_disconnect_error(&err) => {}
-        Ok(Err(IpcError::Rpc(rpc_err))) => {
-            return Err(format!("daemon RPC 'shutdown' failed: {rpc_err}"));
-        }
-        Ok(Err(err)) => {
-            return Err(format!("daemon RPC 'shutdown' failed: {err}"));
-        }
-        Err(_) => {
-            return Err(format!(
-                "daemon RPC 'shutdown' timed out after {}s",
-                SHUTDOWN_RPC_TIMEOUT.as_secs()
-            ));
-        }
-    }
+    let daemon_pid =
+        match tokio::time::timeout(SHUTDOWN_RPC_TIMEOUT, client.call("shutdown", json!({}))).await {
+            Ok(Ok(resp)) => extract_shutdown_pid(&resp),
+            Ok(Err(err)) if is_disconnect_error(&err) => None,
+            Ok(Err(IpcError::Rpc(rpc_err))) => {
+                return Err(format!("daemon RPC 'shutdown' failed: {rpc_err}"));
+            }
+            Ok(Err(err)) => {
+                return Err(format!("daemon RPC 'shutdown' failed: {err}"));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "daemon RPC 'shutdown' timed out after {}s",
+                    SHUTDOWN_RPC_TIMEOUT.as_secs()
+                ));
+            }
+        };
     drop(client);
 
     let poll_deadline = tokio::time::Instant::now() + SHUTDOWN_POLL_TIMEOUT;
     loop {
         match IpcClient::connect_once(pipe_name).await {
             Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
-                return Ok(());
+                return Ok(daemon_pid);
             }
             Ok(probe) => drop(probe),
             Err(IpcError::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {}
@@ -548,7 +637,16 @@ fn shutdown_daemon(cli: &CliArgs) -> Result<(), String> {
         .map_err(|e| format!("failed to initialize async runtime: {e}"))?;
 
     // Never spawn appkilnd.exe in shutdown mode.
-    rt.block_on(send_shutdown_and_wait(&pipe_name))
+    let daemon_pid = rt.block_on(send_shutdown_and_wait(&pipe_name))?;
+    drop(rt);
+
+    // Wait for appkilnd.exe process exit strictly outside Tokio threads so file
+    // locks are released before NSIS upgrade/uninstall proceeds.
+    if let Some(pid) = daemon_pid {
+        wait_for_daemon_pid_exit(pid, SHUTDOWN_EXIT_WAIT_TIMEOUT)?;
+    }
+
+    Ok(())
 }
 
 fn run(cli: &CliArgs) -> Result<(), String> {
@@ -681,6 +779,30 @@ mod tests {
         assert_eq!(
             normalize_exe_path_for_compare(Path::new(r"\\?\UNC\server\share\appkiln-studio.exe")),
             normalize_exe_path_for_compare(Path::new(r"\\SERVER\share\appkiln-studio.exe"))
+        );
+    }
+
+    #[test]
+    fn extract_shutdown_pid_and_daemon_image_check() {
+        assert_eq!(extract_shutdown_pid(&json!({ "pid": 1234 })), Some(1234));
+        assert_eq!(extract_shutdown_pid(&json!({ "pid": 0 })), None);
+        assert_eq!(extract_shutdown_pid(&json!({ "pid": -1 })), None);
+        assert_eq!(extract_shutdown_pid(&json!({ "shutting_down": true })), None);
+
+        assert!(is_daemon_image_path(Path::new(r"C:\AppKiln\appkilnd.exe")));
+        assert!(is_daemon_image_path(Path::new(r"C:\AppKiln\APPKILND.EXE")));
+        assert!(!is_daemon_image_path(Path::new(r"C:\AppKiln\appkiln-launcher.exe")));
+    }
+
+    #[test]
+    fn wait_for_daemon_pid_exit_skips_non_daemon_pid_immediately() {
+        let start = std::time::Instant::now();
+        let result = wait_for_daemon_pid_exit(std::process::id(), Duration::from_secs(5));
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "non-appkilnd.exe PID must be skipped immediately, elapsed {:?}",
+            start.elapsed()
         );
     }
 }

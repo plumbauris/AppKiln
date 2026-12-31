@@ -189,8 +189,15 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
    - `id`（与清单 `id` 完全一致）
    - `name_zh` / `name_en`
    - `description_zh` / `description_en`
-   - `category`（如 `frontend_tool`、`local_fullstack`、`ai_web`、`python_gui`）
+   - `category`（须位于 `ALLOWED_CATEGORIES`：`frontend_tool`、`local_fullstack`、`ai_web`、`python_gui`）
    - `kind`（`web` 或 `native_gui`）
-   - `stack`、`license`、`repo_url`
+   - `stack`、`license`（须位于 `ALLOWED_LICENSES`：`MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`）、`repo_url`（须以 `https://github.com/` 开头）
    - `requires_secrets`、`supports_byok_proxy`、`supports_static_build`
-4. **运行验证 / Verify**：运行 `cargo test --workspace`，确保目录校验、清单解析与离线回归测试全部通过。
+4. **注册编译期清单 / Register compile-time manifest**：在 `crates/kiln-agent/src/recipes.rs` 的 `EMBEDDED_RECIPE_MANIFESTS` 数组中追加 `("<id>", include_str!("../../../recipes/curated/<id>/kiln.manifest.json"))`。仅更新 `catalog.json` 不足以让 `find_curated_recipe()` 加载新配方。
+5. **遵守命令与环境变量白名单 / Satisfy enforced allowlists**：`parse_catalog_json` 与 `parse_and_validate_recipe_manifest` 会强制校验：
+   - `ALLOWED_LICENSES`：`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`
+   - `ALLOWED_CATEGORIES`：`frontend_tool`, `local_fullstack`, `ai_web`, `python_gui`
+   - `TRUSTED_CMD_STEMS`（`setup[*].cmd`、`start.cmd`、`build.cmd`）：`pnpm`, `npm`, `node`, `uv`, `python`
+   - `repo_url` 前缀：必须以 `https://github.com/` 开头
+   - `setup[*].env` 与 `start.env` 不得包含第 3 节列出的 `PROTECTED_MANIFEST_ENV_KEYS`
+6. **运行验证 / Verify**：运行 `cargo test -p kiln-agent --test curated_recipes` 与 `cargo test --workspace`，确保目录校验、编译期嵌入清单解析与离线回归测试全部通过。

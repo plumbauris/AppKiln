@@ -54,8 +54,13 @@ pnpm run bundle:nsis
 
 1. 阅读 [kiln.manifest.json v1 字段规范](./docs/manifest-schema.md)。
 2. 在 `recipes/curated/<id>/kiln.manifest.json` 添加清单文件（如需空白坯子则放在 `recipes/templates/<id>/`）。
-3. 在 `recipes/curated/catalog.json` 补充中英双语名称、描述、分类、技术栈、上游仓库地址、许可证、`requires_secrets`、`supports_byok_proxy` 与 `supports_static_build`。
-4. 确认清单遵循受保护环境变量限制且能通过 `KilnManifest::load` 校验。
+3. 在 `recipes/curated/catalog.json` 补充中英双语名称、描述、分类、技术栈、上游仓库地址、许可证、`requires_secrets`、`supports_byok_proxy` 与 `supports_static_build`，并满足 `crates/kiln-agent/src/recipes.rs` 强制校验的白名单：
+   - `ALLOWED_LICENSES`：`MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`
+   - `ALLOWED_CATEGORIES`：`frontend_tool`、`local_fullstack`、`ai_web`、`python_gui`
+   - `TRUSTED_CMD_STEMS`（`setup[*].cmd`、`start.cmd`、`build.cmd`）：`pnpm`、`npm`、`node`、`uv`、`python`
+   - `repo_url` 必须以 `https://github.com/` 开头
+4. 在 `crates/kiln-agent/src/recipes.rs` 的编译期数组 `EMBEDDED_RECIPE_MANIFESTS` 中注册该配方（否则 `find_curated_recipe()` 无法加载新配方）。
+5. 确认清单遵循受保护环境变量限制且能通过 `KilnManifest::load` 校验，并运行 `cargo test -p kiln-agent --test curated_recipes`。
 
 ### 6. 协议
 
@@ -107,8 +112,13 @@ pnpm run bundle:nsis
 
 1. Read the [kiln.manifest.json v1 Schema Reference](./docs/manifest-schema.md).
 2. Add `recipes/curated/<id>/kiln.manifest.json` (or `recipes/templates/<id>/` for blank starter templates).
-3. Register the bilingual metadata entry in `recipes/curated/catalog.json` (`id`, `name_zh`/`name_en`, `description_zh`/`description_en`, `category`, `kind`, `stack`, `license`, `repo_url`, `requires_secrets`, `supports_byok_proxy`, `supports_static_build`).
-4. Ensure no protected environment variables are overridden and the manifest validates cleanly via `KilnManifest::load`.
+3. Register the bilingual metadata entry in `recipes/curated/catalog.json` (`id`, `name_zh`/`name_en`, `description_zh`/`description_en`, `category`, `kind`, `stack`, `license`, `repo_url`, `requires_secrets`, `supports_byok_proxy`, `supports_static_build`), adhering to the allowlists enforced by `crates/kiln-agent/src/recipes.rs`:
+   - `ALLOWED_LICENSES`: `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`
+   - `ALLOWED_CATEGORIES`: `frontend_tool`, `local_fullstack`, `ai_web`, `python_gui`
+   - `TRUSTED_CMD_STEMS` (`setup[*].cmd`, `start.cmd`, `build.cmd`): `pnpm`, `npm`, `node`, `uv`, `python`
+   - `repo_url` must start with `https://github.com/`
+4. Register the manifest in the compile-time `EMBEDDED_RECIPE_MANIFESTS` array in `crates/kiln-agent/src/recipes.rs` (required for `find_curated_recipe()` to load it).
+5. Ensure no protected environment variables are overridden, validate via `KilnManifest::load`, and run `cargo test -p kiln-agent --test curated_recipes`.
 
 ### 6. License
 

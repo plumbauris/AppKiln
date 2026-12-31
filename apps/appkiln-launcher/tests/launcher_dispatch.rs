@@ -86,7 +86,7 @@ async fn run_launcher(args: &[&str]) -> std::process::Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    tokio::time::timeout(Duration::from_secs(10), cmd.output())
+    tokio::time::timeout(Duration::from_secs(20), cmd.output())
         .await
         .expect("appkiln-launcher timed out (possible modal dialog hang)")
         .expect("failed to execute appkiln-launcher")
@@ -254,4 +254,63 @@ async fn launcher_shutdown_daemon_sends_shutdown_rpc_to_running_daemon() {
     let _ = tokio::time::timeout(Duration::from_secs(3), server_task)
         .await
         .expect("mock IPC server did not shut down cleanly");
+}
+
+#[tokio::test]
+async fn launcher_shutdown_daemon_waits_for_real_appkilnd_exit() {
+    let appkilnd_bin = launcher_bin().with_file_name("appkilnd.exe");
+    assert!(
+        appkilnd_bin.is_file(),
+        "expected {} to exist (run `cargo build --bins` first)",
+        appkilnd_bin.display()
+    );
+
+    let pipe = format!(r"\\.\pipe\appkilnd-launcher-real-exit-{}", Uuid::new_v4());
+    let kiln_root = std::env::temp_dir().join(format!("appkiln-shutdown-test-{}", Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&kiln_root);
+
+    let mut daemon = Command::new(&appkilnd_bin)
+        .args([
+            "--pipe",
+            &pipe,
+            "--kiln-root",
+            &kiln_root.to_string_lossy(),
+            "--idle-secs",
+            "300",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn appkilnd.exe");
+
+    let connect_result = kiln_ipc::IpcClient::connect_with_retry(&pipe, Duration::from_secs(5)).await;
+    if let Err(err) = connect_result {
+        let _ = daemon.kill().await;
+        let _ = daemon.wait().await;
+        let _ = std::fs::remove_dir_all(&kiln_root);
+        panic!("appkilnd.exe did not bind {pipe}: {err}");
+    }
+    drop(connect_result);
+
+    let output = run_launcher(&["--shutdown-daemon", "--pipe", &pipe, "--no-ui"]).await;
+    let exited = daemon.try_wait().expect("try_wait appkilnd.exe");
+
+    if exited.is_none() {
+        let _ = daemon.kill().await;
+        let _ = daemon.wait().await;
+    }
+    let _ = std::fs::remove_dir_all(&kiln_root);
+
+    assert!(
+        output.status.success(),
+        "expected exit 0 after real appkilnd shutdown, got {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let status = exited.expect("expected appkilnd.exe to have already exited before launcher returned");
+    assert!(
+        status.success(),
+        "expected appkilnd.exe to exit cleanly, got {status:?}"
+    );
 }
