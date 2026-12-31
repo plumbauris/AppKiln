@@ -1993,3 +1993,99 @@ async fn program_files_path_stays_red_in_args_while_trusted_runtime_cmd_is_not_r
         python_exe.display()
     );
 }
+
+#[tokio::test]
+async fn yellow_start_approval_runs_after_installing_deps_without_jumping_backwards() {
+    let (_tmp, root) = make_temp_root();
+    let git_exe = find_real_git();
+    let python_exe = find_real_python();
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("index.html"), "<h1>monotonic</h1>").unwrap();
+    fs::write(
+        src.path().join("serve.py"),
+        "import sys\nfrom http.server import HTTPServer, SimpleHTTPRequestHandler\nHTTPServer(('127.0.0.1', int(sys.argv[1])), SimpleHTTPRequestHandler).serve_forever()\n",
+    )
+    .unwrap();
+
+    // Setup runs a benign command (`python -m pip --version` -> Green) while start runs
+    // `python serve.py {{PORT}}` (-> Yellow command_exec approval). InstallingDeps MUST
+    // precede Launching rather than Launching prompting before setup runs.
+    let mut manifest = make_manifest(
+        "mono0001",
+        "MonotonicApp",
+        &python_exe,
+        vec!["serve.py".into(), "{{PORT}}".into()],
+        15,
+    );
+    manifest.setup = vec![kiln_core::ManifestCommand {
+        cmd: python_exe.to_string_lossy().into_owned(),
+        args: vec!["-m".into(), "pip".into(), "list".into()],
+        cwd: Some(".".into()),
+        env: Default::default(),
+    }];
+    manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
+
+    let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
+    let (events, sink) = event_recorder();
+    let approval = RecordingApprovalPrompter::new(ApprovalDecision::AllowOnce);
+    let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+        root: root.clone(),
+        settings: Settings::default(),
+        driver: driver.clone(),
+        git_exe,
+        provider: None,
+        approval_prompter: approval.clone(),
+        secret_prompter: None,
+        byok_provisioner: None,
+        config: OnboardingConfig {
+            auto_install_runtimes: false,
+            ..OnboardingConfig::default()
+        },
+        event_sink: Some(sink),
+    });
+
+    let outcome = orchestrator
+        .run(
+            &ImportSource::LocalDir {
+                path: src.path().to_path_buf(),
+            },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("monotonic onboarding should succeed");
+
+    assert!(
+        !approval.requests().is_empty(),
+        "expected yellow approval for custom start script"
+    );
+    let phases: Vec<OnboardingPhase> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|ev| match ev {
+            OnboardingEvent::PhaseChanged { phase } => Some(phase.clone()),
+            _ => None,
+        })
+        .collect();
+    let idx_deps = phases
+        .iter()
+        .position(|p| matches!(p, OnboardingPhase::InstallingDeps))
+        .expect("expected InstallingDeps phase");
+    let first_launch = phases
+        .iter()
+        .position(|p| matches!(p, OnboardingPhase::Launching))
+        .expect("expected Launching phase");
+    assert!(
+        idx_deps < first_launch,
+        "Launching must not precede InstallingDeps; observed phases: {phases:?}"
+    );
+    assert!(
+        !phases[first_launch..]
+            .iter()
+            .any(|p| matches!(p, OnboardingPhase::InstallingDeps | OnboardingPhase::ProvisioningRuntimes)),
+        "phases must not jump backwards after Launching; observed phases: {phases:?}"
+    );
+
+    driver.terminate_tree(&outcome.running_handle.id).await.unwrap();
+}

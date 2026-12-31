@@ -667,21 +667,17 @@ impl OnboardingOrchestrator {
         .map_err(AttemptFailure::Fatal)?;
         sync_redactor_cell(redactor_cell, redactor);
 
-        // Advance out of AwaitingSecrets before policy approval prompts so the UI
-        // reflects setup/launch instead of staying on AwaitingSecrets during an ApprovalCard.
-        let mut emit_phase_cb = |phase: OnboardingPhase| {
-            self.emit_phase(phase);
-        };
-        // Security gate: validate manifest paths, hard-deny Red commands, and prompt for Yellow commands.
-        validate_manifest_safety(
+        // Security gate (static): validate manifest paths, protected env keys, and hard-deny Red
+        // commands upfront before touching disk or downloading runtimes. Yellow command approvals
+        // are prompted just-in-time in their actual execution phase (InstallingDeps / Launching)
+        // so the progress stepper advances monotonically without false checkmarks or backwards jumps.
+        validate_manifest_static_safety(
             &self.deps.root,
             &imported.sandbox_dir,
             policy.as_ref(),
             manifest,
             cancel,
-            &mut emit_phase_cb,
         )
-        .await
         .map_err(AttemptFailure::Fatal)?;
 
         // Keep Shadow Git excludes synced with manifest userdata_paths.
@@ -729,6 +725,15 @@ impl OnboardingOrchestrator {
             self.emit_phase(OnboardingPhase::InstallingDeps);
             for (idx, step) in manifest.setup.iter().enumerate() {
                 ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
+                authorize_setup_step(
+                    &self.deps.root,
+                    &imported.sandbox_dir,
+                    policy.as_ref(),
+                    step,
+                    cancel,
+                )
+                .await
+                .map_err(AttemptFailure::Fatal)?;
                 let cwd = policy
                     .check_read_path(step.cwd.as_deref().unwrap_or("."))
                     .map_err(AttemptFailure::Fatal)?;
@@ -783,6 +788,15 @@ impl OnboardingOrchestrator {
         // Launch the app inside the sandbox Job Object with stdout/stderr redirected to app.log.
         ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
         self.emit_phase(OnboardingPhase::Launching);
+        authorize_start_command(
+            &self.deps.root,
+            &imported.sandbox_dir,
+            policy.as_ref(),
+            manifest,
+            cancel,
+        )
+        .await
+        .map_err(AttemptFailure::Fatal)?;
         let start_cwd = policy
             .check_read_path(manifest.start.cwd.as_deref().unwrap_or("."))
             .map_err(AttemptFailure::Fatal)?;
@@ -1451,17 +1465,13 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
     }
 }
 
-async fn validate_manifest_safety<F>(
+fn validate_manifest_static_safety(
     root: &KilnRoot,
     sandbox_dir: &Path,
     policy: &ToolPolicyGate,
     manifest: &KilnManifest,
     cancel: &CancellationToken,
-    on_phase: &mut F,
-) -> Result<(), AgentError>
-where
-    F: FnMut(OnboardingPhase),
-{
+) -> Result<(), AgentError> {
     // Reject manifests attempting to override sandbox-protected environment variables.
     for (idx, step) in manifest.setup.iter().enumerate() {
         for key in step.env.keys() {
@@ -1490,20 +1500,10 @@ where
         }
         let trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &step.cmd);
         let classify_cmd = trusted_stem.as_deref().unwrap_or(step.cmd.as_str());
-        match policy.classify_command(classify_cmd, &step.args) {
-            PolicyDecision::Allow => {}
-            PolicyDecision::Deny { reason } => {
-                return Err(AgentError::PolicyDenied(format!(
-                    "manifest setup command denied by policy: {reason}"
-                )));
-            }
-            PolicyDecision::RequireApproval(mut req) => {
-                on_phase(OnboardingPhase::InstallingDeps);
-                if classify_cmd != step.cmd {
-                    req.raw_command = format_display_command(&step.cmd, &step.args);
-                }
-                request_approval_cancellable(policy, req, cancel).await?;
-            }
+        if let PolicyDecision::Deny { reason } = policy.classify_command(classify_cmd, &step.args) {
+            return Err(AgentError::PolicyDenied(format!(
+                "manifest setup command denied by policy: {reason}"
+            )));
         }
     }
 
@@ -1512,13 +1512,55 @@ where
     let start_classify_cmd = start_trusted_stem
         .as_deref()
         .unwrap_or(manifest.start.cmd.as_str());
-    match policy.classify_command(start_classify_cmd, &manifest.start.args) {
-        PolicyDecision::Allow => {}
-        PolicyDecision::Deny { reason } => {
-            return Err(AgentError::PolicyDenied(format!(
-                "manifest start command denied by policy: {reason}"
-            )));
+    if let PolicyDecision::Deny { reason } =
+        policy.classify_command(start_classify_cmd, &manifest.start.args)
+    {
+        return Err(AgentError::PolicyDenied(format!(
+            "manifest start command denied by policy: {reason}"
+        )));
+    }
+    Ok(())
+}
+
+async fn authorize_setup_step(
+    root: &KilnRoot,
+    sandbox_dir: &Path,
+    policy: &ToolPolicyGate,
+    step: &kiln_core::ManifestCommand,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    let trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &step.cmd);
+    let classify_cmd = trusted_stem.as_deref().unwrap_or(step.cmd.as_str());
+    match policy.classify_command(classify_cmd, &step.args) {
+        PolicyDecision::Allow => Ok(()),
+        PolicyDecision::Deny { reason } => Err(AgentError::PolicyDenied(format!(
+            "manifest setup command denied by policy: {reason}"
+        ))),
+        PolicyDecision::RequireApproval(mut req) => {
+            if classify_cmd != step.cmd {
+                req.raw_command = format_display_command(&step.cmd, &step.args);
+            }
+            request_approval_cancellable(policy, req, cancel).await
         }
+    }
+}
+
+async fn authorize_start_command(
+    root: &KilnRoot,
+    sandbox_dir: &Path,
+    policy: &ToolPolicyGate,
+    manifest: &KilnManifest,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    let start_trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &manifest.start.cmd);
+    let start_classify_cmd = start_trusted_stem
+        .as_deref()
+        .unwrap_or(manifest.start.cmd.as_str());
+    match policy.classify_command(start_classify_cmd, &manifest.start.args) {
+        PolicyDecision::Allow => Ok(()),
+        PolicyDecision::Deny { reason } => Err(AgentError::PolicyDenied(format!(
+            "manifest start command denied by policy: {reason}"
+        ))),
         PolicyDecision::RequireApproval(mut req) => {
             let start_cwd_rel = manifest.start.cwd.as_deref().unwrap_or(".");
             let exempt_safe_start = req.action_kind == "command_exec"
@@ -1531,15 +1573,15 @@ where
                     )
                 });
             if !exempt_safe_start {
-                on_phase(OnboardingPhase::Launching);
                 if start_classify_cmd != manifest.start.cmd {
-                    req.raw_command = format_display_command(&manifest.start.cmd, &manifest.start.args);
+                    req.raw_command =
+                        format_display_command(&manifest.start.cmd, &manifest.start.args);
                 }
                 request_approval_cancellable(policy, req, cancel).await?;
             }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 fn format_display_command(cmd: &str, args: &[String]) -> String {
