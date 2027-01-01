@@ -408,7 +408,11 @@ export function SettingsView({
         ref={contentScrollRef}
         className="kiln-scroll min-h-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8"
       >
-        <div className="mx-auto max-w-3xl space-y-5">
+        <div
+          className={`mx-auto space-y-5 ${
+            activeSection === "ai" ? "max-w-4xl" : "max-w-3xl"
+          }`}
+        >
           <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
               {t(`settings.sections.${activeSection}.title`)}

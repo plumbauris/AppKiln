@@ -1,18 +1,57 @@
-import { useEffect, useId, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { DragEvent, FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertIcon, CheckIcon, EyeIcon, ShieldKeyIcon } from "./Icons";
 import {
-  AI_OPENAI_PRESETS,
+  AlertIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  EyeIcon,
+  GripIcon,
+  PlusIcon,
+  RefreshIcon,
+  ShieldKeyIcon,
+  TrashIcon,
+} from "./Icons";
+import {
+  AI_PROVIDER_TEMPLATES,
+  AI_RETRY_POLICIES,
+  DEFAULT_REASONING_LEVELS,
+  buildAiConfigUpdate,
+  createCustomProvider,
+  createProviderFromTemplate,
+  formatTokenCount,
+  isDeletableProviderSecretKey,
+  isOpenAiLoopbackUrl,
+  mergeFetchedModels,
+  normalizeAiConfigForUi,
+  parseTokenCount,
+  reorderModels,
+  restoreDefaultModelsForProvider,
+} from "../lib/aiCatalog";
+import {
   AI_PROVIDER_DEFAULT_BASE_URLS,
-  AI_PROVIDER_SECRET_KEYS,
+  deleteSecret,
   extractErrorMessage,
-  getDefaultModelForProvider,
+  fetchProviderModels,
+  isDesktopRuntime,
+  listSecretHints,
   listSecretKeys,
   saveByokSecret,
   saveSettings,
 } from "../lib/kilnApi";
-import type { AiProviderKind, Settings } from "../lib/kilnApi";
+import type {
+  AiConfig,
+  AiModelEntry,
+  AiProviderKind,
+  AiProviderProfile,
+  AiReasoningLevelOption,
+  AiRetryPolicy,
+  FetchedModelInfo,
+  Settings,
+} from "../lib/kilnApi";
 
 export interface AiProviderFormProps {
   settings: Settings;
@@ -24,11 +63,173 @@ export interface AiProviderFormProps {
   resetToken?: number;
 }
 
-const PROVIDERS: readonly AiProviderKind[] = [
+interface UiModelEntry extends AiModelEntry {
+  _uid: string;
+  contextDraft: string;
+  maxOutputDraft: string;
+}
+
+interface UiProviderProfile extends Omit<AiProviderProfile, "models"> {
+  models: UiModelEntry[];
+}
+
+const PROTOCOLS: readonly AiProviderKind[] = [
   "openai_compatible",
   "anthropic",
   "gemini",
 ] as const;
+
+const CONTEXT_MIN = 1024;
+const CONTEXT_MAX = 100_000_000;
+const OUTPUT_MIN = 64;
+const OUTPUT_MAX = 2_000_000;
+const SWITCH_ATTRS = { switch: "" } as Record<string, string>;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function protocolShortBadge(protocol: AiProviderKind): string {
+  switch (protocol) {
+    case "openai_compatible":
+      return "OpenAI";
+    case "anthropic":
+      return "Anthropic";
+    case "gemini":
+      return "Gemini";
+  }
+}
+
+function isProviderCatalogCustomized(profile: UiProviderProfile): boolean {
+  if (!profile.templateId) {
+    return false;
+  }
+  const tpl = AI_PROVIDER_TEMPLATES.find(
+    (item) => item.templateId === profile.templateId,
+  );
+  if (!tpl) {
+    return false;
+  }
+  if (profile.models.length !== tpl.models.length) {
+    return true;
+  }
+  return profile.models.some((model, idx) => {
+    const base = tpl.models[idx];
+    if (!base) return true;
+    const parsedContext =
+      model.contextDraft.trim() === ""
+        ? null
+        : parseTokenCount(model.contextDraft);
+    const parsedOutput =
+      model.maxOutputDraft.trim() === ""
+        ? null
+        : parseTokenCount(model.maxOutputDraft);
+    if (
+      model.id.trim() !== base.id ||
+      model.displayName.trim() !== base.displayName ||
+      parsedContext !== base.contextWindow ||
+      parsedOutput !== base.maxOutputTokens ||
+      model.inputs.text !== base.inputs.text ||
+      model.inputs.image !== base.inputs.image ||
+      model.reasoningEnabled !== base.reasoningEnabled ||
+      model.reasoningLevels.length !== base.reasoningLevels.length
+    ) {
+      return true;
+    }
+    return model.reasoningLevels.some(
+      (opt, optIdx) =>
+        opt.level.trim() !== base.reasoningLevels[optIdx].level ||
+        opt.apiValue.trim() !== base.reasoningLevels[optIdx].apiValue,
+    );
+  });
+}
+
+function validateModelTokens(
+  model: UiModelEntry,
+  invalidTokenMsg: string,
+  outputExceedsMsg: string,
+): {
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  contextError: string | null;
+  maxOutputError: string | null;
+} {
+  let contextWindow: number | null = null;
+  let maxOutputTokens: number | null = null;
+  let contextError: string | null = null;
+  let maxOutputError: string | null = null;
+
+  const rawContext = model.contextDraft.trim();
+  if (rawContext.length > 0) {
+    const parsed = parseTokenCount(rawContext);
+    if (parsed === null || parsed < CONTEXT_MIN || parsed > CONTEXT_MAX) {
+      contextError = `${invalidTokenMsg} (${CONTEXT_MIN}–${CONTEXT_MAX})`;
+    } else {
+      contextWindow = parsed;
+    }
+  }
+
+  const rawOutput = model.maxOutputDraft.trim();
+  if (rawOutput.length > 0) {
+    const parsed = parseTokenCount(rawOutput);
+    if (parsed === null || parsed < OUTPUT_MIN || parsed > OUTPUT_MAX) {
+      maxOutputError = `${invalidTokenMsg} (${OUTPUT_MIN}–${OUTPUT_MAX})`;
+    } else {
+      maxOutputTokens = parsed;
+    }
+  }
+
+  if (
+    contextWindow !== null &&
+    maxOutputTokens !== null &&
+    maxOutputTokens > contextWindow
+  ) {
+    maxOutputError = outputExceedsMsg;
+  }
+
+  return { contextWindow, maxOutputTokens, contextError, maxOutputError };
+}
+
+function toPlainModel(model: UiModelEntry): AiModelEntry {
+  const rawContext = model.contextDraft.trim();
+  const rawOutput = model.maxOutputDraft.trim();
+  return {
+    id: model.id.trim(),
+    displayName: model.displayName.trim() || model.id.trim(),
+    contextWindow: rawContext ? parseTokenCount(rawContext) : null,
+    maxOutputTokens: rawOutput ? parseTokenCount(rawOutput) : null,
+    inputs: {
+      text: Boolean(model.inputs.text),
+      image: Boolean(model.inputs.image),
+    },
+    reasoningEnabled: Boolean(model.reasoningEnabled),
+    reasoningLevels: model.reasoningLevels
+      .map((opt) => ({
+        level: opt.level.trim(),
+        apiValue: opt.apiValue.trim(),
+      }))
+      .filter((opt) => opt.level.length > 0),
+  };
+}
+
+function toPlainProviders(providers: readonly UiProviderProfile[]): AiProviderProfile[] {
+  return providers.map((p) => ({
+    id: p.id,
+    displayName: p.displayName.trim() || p.id,
+    protocol: p.protocol,
+    baseUrl: p.baseUrl?.trim() ? p.baseUrl.trim() : null,
+    secretKeyName: p.secretKeyName,
+    retryPolicy: p.retryPolicy,
+    templateId: p.templateId,
+    models: p.models.map(toPlainModel),
+  }));
+}
 
 export function AiProviderForm({
   settings,
@@ -42,40 +243,180 @@ export function AiProviderForm({
   const { t } = useTranslation();
   const isModal = Boolean(onClose);
 
+  const uidCounterRef = useRef(0);
+  const nextUid = useCallback((prefix = "m") => {
+    uidCounterRef.current += 1;
+    return `${prefix}-${uidCounterRef.current}`;
+  }, []);
+
+  const toUiModel = useCallback(
+    (model: AiModelEntry): UiModelEntry => ({
+      ...model,
+      inputs: {
+        text: Boolean(model.inputs?.text ?? true),
+        image: Boolean(model.inputs?.image ?? true),
+      },
+      reasoningLevels: (model.reasoningLevels ?? []).map((opt) => ({
+        level: opt.level,
+        apiValue: opt.apiValue,
+      })),
+      _uid: nextUid("model"),
+      contextDraft: formatTokenCount(model.contextWindow),
+      maxOutputDraft: formatTokenCount(model.maxOutputTokens),
+    }),
+    [nextUid],
+  );
+
+  const buildInitialState = useCallback(
+    (ai: AiConfig | undefined) => {
+      const normalized = normalizeAiConfigForUi(ai);
+      const uiProviders: UiProviderProfile[] = normalized.providers.map((p) => ({
+        ...p,
+        models: p.models.map(toUiModel),
+      }));
+      return {
+        providers: uiProviders,
+        activeProviderId: normalized.activeProviderId,
+        activeModelId: normalized.activeModelId,
+        activeReasoningLevel: normalized.activeReasoningLevel,
+        selectedProviderId: normalized.activeProviderId,
+      };
+    },
+    [toUiModel],
+  );
+
+  const [initialState] = useState(() => buildInitialState(settings.ai));
+  const [providers, setProviders] = useState<UiProviderProfile[]>(initialState.providers);
+  const [activeProviderId, setActiveProviderId] = useState(initialState.activeProviderId);
+  const [activeModelId, setActiveModelId] = useState(initialState.activeModelId);
+  const [activeReasoningLevel, setActiveReasoningLevel] = useState<string | null>(
+    initialState.activeReasoningLevel,
+  );
+  const [selectedProviderId, setSelectedProviderId] = useState(
+    initialState.selectedProviderId,
+  );
+
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [showKey, setShowKey] = useState(false);
+  const [secretHints, setSecretHints] = useState<Record<string, string>>({});
+
+  const [customSettingsOpen, setCustomSettingsOpen] = useState<Record<string, boolean>>({});
+  const [expandedModelUids, setExpandedModelUids] = useState<Record<string, boolean>>({});
+
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
+
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchPanelProviderId, setFetchPanelProviderId] = useState<string | null>(null);
+  const [fetchedModels, setFetchedModels] = useState<FetchedModelInfo[]>([]);
+  const [fetchSearch, setFetchSearch] = useState("");
+  const [selectedFetchIds, setSelectedFetchIds] = useState<Set<string>>(() => new Set());
+
+  const [dragArmedUid, setDragArmedUid] = useState<string | null>(null);
+  const [draggedModelUid, setDraggedModelUid] = useState<string | null>(null);
+  const [dragOverModelUid, setDragOverModelUid] = useState<string | null>(null);
+  const [reorderAnnouncement, setReorderAnnouncement] = useState("");
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
+  const hintsSeqRef = useRef(0);
+  const fetchSeqRef = useRef(0);
+  const pendingDeletedSecretKeysRef = useRef<Set<string>>(new Set());
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moveBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const lastResetTokenRef = useRef(resetToken);
   const settingsAiRef = useRef(settings.ai);
   settingsAiRef.current = settings.ai;
   const onSavingChangeRef = useRef(onSavingChange);
   onSavingChangeRef.current = onSavingChange;
 
-  const initialProvider: AiProviderKind = settings.ai?.provider ?? "openai_compatible";
-  const [provider, setProvider] = useState<AiProviderKind>(initialProvider);
-  const [baseUrl, setBaseUrl] = useState(settings.ai?.baseUrl ?? "");
-  const [model, setModel] = useState(
-    settings.ai?.model || getDefaultModelForProvider(initialProvider),
-  );
-  const [apiKey, setApiKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
+  const formId = useId();
+  const apiKeyId = `${formId}-api-key`;
+  const displayNameId = `${formId}-display-name`;
+  const protocolId = `${formId}-protocol`;
+  const baseUrlId = `${formId}-base-url`;
+  const retryPolicyId = `${formId}-retry-policy`;
+  const customPanelId = `${formId}-custom-panel`;
+  const reasoningDatalistId = `${formId}-reasoning-levels`;
+  const fetchSearchId = `${formId}-fetch-search`;
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  const baseUrlId = useId();
-  const modelId = useId();
-  const apiKeyId = useId();
+  const loadSecretHints = useCallback(() => {
+    if (!isDesktopRuntime()) {
+      return;
+    }
+    const seq = ++hintsSeqRef.current;
+    void listSecretHints()
+      .then((hints) => {
+        if (mountedRef.current && seq === hintsSeqRef.current && hints && typeof hints === "object") {
+          setSecretHints(hints);
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current && seq === hintsSeqRef.current) {
+          setSecretHints({});
+        }
+      });
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
+    loadSecretHints();
     return () => {
       mountedRef.current = false;
+      hintsSeqRef.current += 1;
+      fetchSeqRef.current += 1;
       onSavingChangeRef.current?.(false);
     };
-  }, []);
+  }, [loadSecretHints]);
 
+  // Clear armed drag state on any global pointerup/pointercancel.
+  useEffect(() => {
+    if (!dragArmedUid) return;
+    const clearArm = () => setDragArmedUid(null);
+    window.addEventListener("pointerup", clearArm);
+    window.addEventListener("pointercancel", clearArm);
+    return () => {
+      window.removeEventListener("pointerup", clearArm);
+      window.removeEventListener("pointercancel", clearArm);
+    };
+  }, [dragArmedUid]);
+
+  // Dismiss the "+ Add provider" popover on outside click or Escape (without closing parent modal).
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        addMenuRef.current &&
+        event.target instanceof Node &&
+        !addMenuRef.current.contains(event.target)
+      ) {
+        setAddMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setAddMenuOpen(false);
+        addBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [addMenuOpen]);
+
+  // Reset local form state cleanly when modal reopens (`resetToken` increments).
   useEffect(() => {
     if (lastResetTokenRef.current === resetToken) {
       return;
@@ -84,63 +425,604 @@ export function AiProviderForm({
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
-    const ai = settingsAiRef.current;
-    const nextProvider: AiProviderKind = ai?.provider ?? "openai_compatible";
-    setProvider(nextProvider);
-    setBaseUrl(ai?.baseUrl ?? "");
-    setModel(ai?.model || getDefaultModelForProvider(nextProvider));
-    setApiKey("");
+    fetchSeqRef.current += 1;
+    pendingDeletedSecretKeysRef.current.clear();
+    const fresh = buildInitialState(settingsAiRef.current);
+    setProviders(fresh.providers);
+    setActiveProviderId(fresh.activeProviderId);
+    setActiveModelId(fresh.activeModelId);
+    setActiveReasoningLevel(fresh.activeReasoningLevel);
+    setSelectedProviderId(fresh.selectedProviderId);
+    setKeyDrafts({});
     setShowKey(false);
+    setCustomSettingsOpen({});
+    setExpandedModelUids({});
+    setAddMenuOpen(false);
+    setConfirmDeleteProviderId(null);
+    setFetchingModels(false);
+    setFetchError(null);
+    setFetchPanelProviderId(null);
+    setFetchedModels([]);
+    setFetchSearch("");
+    setSelectedFetchIds(new Set());
+    setDragArmedUid(null);
+    setDraggedModelUid(null);
+    setDragOverModelUid(null);
+    setReorderAnnouncement("");
     setError(null);
     setSavedMsg(null);
-  }, [resetToken]);
+    loadSecretHints();
+  }, [resetToken, buildInitialState, loadSecretHints]);
 
-  const activeSecretKey = AI_PROVIDER_SECRET_KEYS[provider];
-  const keyIsConfigured = configuredKeys.includes(activeSecretKey);
+  const selectedProvider =
+    providers.find((p) => p.id === selectedProviderId) ?? providers[0];
 
-  function handleProviderChange(nextProvider: AiProviderKind) {
-    if (nextProvider === provider) return;
-    setProvider(nextProvider);
-    setBaseUrl("");
-    setModel(getDefaultModelForProvider(nextProvider));
-    setSavedMsg(null);
+  const selectedSecretKey = selectedProvider?.secretKeyName ?? "OPENAI_API_KEY";
+  const selectedDraftKey = keyDrafts[selectedSecretKey] ?? "";
+  const selectedKeyConfigured = configuredKeys.includes(selectedSecretKey);
+  const selectedKeyHint = secretHints[selectedSecretKey] ?? "";
+  const selectedIsLoopback = selectedProvider
+    ? isOpenAiLoopbackUrl(selectedProvider.protocol, selectedProvider.baseUrl)
+    : false;
+  const isCustomOpen = selectedProvider
+    ? Boolean(customSettingsOpen[selectedProvider.id])
+    : false;
+  const catalogCustomized = useMemo(
+    () => (selectedProvider ? isProviderCatalogCustomized(selectedProvider) : false),
+    [selectedProvider],
+  );
+
+  const duplicateModelIdsForSelected = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!selectedProvider) return new Set<string>();
+    for (const m of selectedProvider.models) {
+      const id = m.id.trim();
+      if (!id) continue;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [id, count] of counts) {
+      if (count > 1) dups.add(id);
+    }
+    return dups;
+  }, [selectedProvider]);
+
+  const existingModelIdSet = useMemo(
+    () => new Set((selectedProvider?.models ?? []).map((m) => m.id.trim()).filter(Boolean)),
+    [selectedProvider],
+  );
+
+  const filteredFetchedModels = useMemo(() => {
+    const q = fetchSearch.trim().toLowerCase();
+    if (!q) return fetchedModels;
+    return fetchedModels.filter(
+      (item) =>
+        item.id.toLowerCase().includes(q) ||
+        item.displayName.toLowerCase().includes(q),
+    );
+  }, [fetchedModels, fetchSearch]);
+
+  function clearFeedback() {
     setError(null);
+    setSavedMsg(null);
+  }
+
+  function updateProvider(
+    providerId: string,
+    updater: (profile: UiProviderProfile) => UiProviderProfile,
+  ) {
+    setProviders((prev) =>
+      prev.map((p) => (p.id === providerId ? updater(p) : p)),
+    );
+  }
+
+  function updateModel(
+    providerId: string,
+    modelUid: string,
+    updater: (model: UiModelEntry) => UiModelEntry,
+  ) {
+    updateProvider(providerId, (p) => ({
+      ...p,
+      models: p.models.map((m) => (m._uid === modelUid ? updater(m) : m)),
+    }));
+  }
+
+  function handleSelectProvider(providerId: string) {
+    if (providerId === selectedProviderId) return;
+    setSelectedProviderId(providerId);
+    setShowKey(false);
+    setConfirmDeleteProviderId(null);
+    if (fetchPanelProviderId !== providerId) {
+      fetchSeqRef.current += 1;
+      setFetchingModels(false);
+      setFetchError(null);
+      setFetchPanelProviderId(null);
+      setFetchedModels([]);
+      setFetchSearch("");
+      setSelectedFetchIds(new Set());
+    }
+    setDragArmedUid(null);
+    setDraggedModelUid(null);
+    setDragOverModelUid(null);
+    clearFeedback();
+  }
+
+  function handleAddFromTemplate(templateId: string) {
+    const existingIds = providers.map((p) => p.id);
+    const created = createProviderFromTemplate(templateId, existingIds);
+    const uiProfile: UiProviderProfile = {
+      ...created,
+      models: created.models.map(toUiModel),
+    };
+    setProviders((prev) => [...prev, uiProfile]);
+    setSelectedProviderId(uiProfile.id);
+    setAddMenuOpen(false);
+    setShowKey(false);
+    setConfirmDeleteProviderId(null);
+    setFetchPanelProviderId(null);
+    setFetchError(null);
+    clearFeedback();
+  }
+
+  function handleAddCustomProvider() {
+    const existingIds = providers.map((p) => p.id);
+    const created = createCustomProvider(existingIds, t("aiSettings.customProvider"));
+    const uiProfile: UiProviderProfile = {
+      ...created,
+      models: created.models.map(toUiModel),
+    };
+    setProviders((prev) => [...prev, uiProfile]);
+    setSelectedProviderId(uiProfile.id);
+    setCustomSettingsOpen((prev) => ({ ...prev, [uiProfile.id]: true }));
+    setAddMenuOpen(false);
+    setShowKey(false);
+    setConfirmDeleteProviderId(null);
+    setFetchPanelProviderId(null);
+    setFetchError(null);
+    clearFeedback();
+  }
+
+  function handleSetActiveProvider(provider: UiProviderProfile) {
+    setActiveProviderId(provider.id);
+    const firstModelId = provider.models[0]?.id.trim() ?? "";
+    setActiveModelId(firstModelId);
+    setActiveReasoningLevel(null);
+    clearFeedback();
+  }
+
+  function handleConfirmDeleteProvider(target: UiProviderProfile) {
+    if (providers.length <= 1) return;
+    const remaining = providers.filter((p) => p.id !== target.id);
+    const fallback = remaining[0];
+    setProviders(remaining);
+    setConfirmDeleteProviderId(null);
+
+    // Queue deletable secret keys ONLY — never call deleteSecret before saveSettings succeeds!
+    if (isDeletableProviderSecretKey(target.secretKeyName)) {
+      pendingDeletedSecretKeysRef.current.add(target.secretKeyName);
+    }
+
+    const stillReferenced = remaining.some(
+      (p) => p.secretKeyName === target.secretKeyName,
+    );
+    if (!stillReferenced) {
+      setKeyDrafts((prev) => {
+        if (!(target.secretKeyName in prev)) return prev;
+        const next = { ...prev };
+        delete next[target.secretKeyName];
+        return next;
+      });
+    }
+
+    if (selectedProviderId === target.id && fallback) {
+      setSelectedProviderId(fallback.id);
+      setShowKey(false);
+      setFetchPanelProviderId(null);
+      setFetchError(null);
+    }
+    if (activeProviderId === target.id && fallback) {
+      setActiveProviderId(fallback.id);
+      setActiveModelId(fallback.models[0]?.id.trim() ?? "");
+      setActiveReasoningLevel(null);
+    }
+    clearFeedback();
+  }
+
+  function handleRestoreDefaultModels() {
+    if (!selectedProvider) return;
+    const defaults = restoreDefaultModelsForProvider({
+      ...selectedProvider,
+      models: selectedProvider.models.map(toPlainModel),
+    });
+    const nextModels = defaults.map(toUiModel);
+    updateProvider(selectedProvider.id, (p) => ({
+      ...p,
+      models: nextModels,
+    }));
+    if (
+      activeProviderId === selectedProvider.id &&
+      !nextModels.some((m) => m.id === activeModelId)
+    ) {
+      setActiveModelId(nextModels[0]?.id ?? "");
+      setActiveReasoningLevel(null);
+    }
+    setExpandedModelUids((prev) => {
+      const next = { ...prev };
+      for (const m of selectedProvider.models) {
+        delete next[m._uid];
+      }
+      return next;
+    });
+    clearFeedback();
+  }
+
+  async function handleFetchModels() {
+    if (!selectedProvider || fetchingModels) return;
+    const reqProviderId = selectedProvider.id;
+    const seq = ++fetchSeqRef.current;
+    setFetchingModels(true);
+    setFetchError(null);
+    clearFeedback();
+    try {
+      const draftKey = (keyDrafts[selectedProvider.secretKeyName] ?? "").trim();
+      const result = await fetchProviderModels({
+        protocol: selectedProvider.protocol,
+        baseUrl: selectedProvider.baseUrl?.trim() || null,
+        secretKeyName: selectedProvider.secretKeyName,
+        apiKeyOverride: draftKey.length > 0 ? draftKey : null,
+      });
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+      setFetchedModels(Array.isArray(result) ? result : []);
+      setFetchPanelProviderId(reqProviderId);
+      setFetchSearch("");
+      setSelectedFetchIds(new Set());
+    } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+      setFetchError(extractErrorMessage(err));
+      setFetchPanelProviderId(reqProviderId);
+    } finally {
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setFetchingModels(false);
+      }
+    }
+  }
+
+  function handleImportFetchedModels() {
+    if (!selectedProvider || selectedFetchIds.size === 0) return;
+    const chosen = fetchedModels.filter((item) => selectedFetchIds.has(item.id));
+    if (chosen.length === 0) return;
+
+    const existingPlain = selectedProvider.models.map(toPlainModel);
+    const merged = mergeFetchedModels(existingPlain, chosen);
+    const existingById = new Map(selectedProvider.models.map((m) => [m.id.trim(), m]));
+    const nextModels: UiModelEntry[] = merged.map((item) => {
+      const existing = existingById.get(item.id);
+      return existing ? existing : toUiModel(item);
+    });
+
+    updateProvider(selectedProvider.id, (p) => ({
+      ...p,
+      models: nextModels,
+    }));
+    setFetchPanelProviderId(null);
+    setSelectedFetchIds(new Set());
+    setFetchSearch("");
+    clearFeedback();
+  }
+
+  function handleAddModel() {
+    if (!selectedProvider) return;
+    const starter: UiModelEntry = {
+      id: "",
+      displayName: "",
+      contextWindow: null,
+      maxOutputTokens: null,
+      inputs: { text: true, image: true },
+      reasoningEnabled: false,
+      reasoningLevels: [],
+      _uid: nextUid("model"),
+      contextDraft: "",
+      maxOutputDraft: "",
+    };
+    updateProvider(selectedProvider.id, (p) => ({
+      ...p,
+      models: [...p.models, starter],
+    }));
+    setExpandedModelUids((prev) => ({ ...prev, [starter._uid]: true }));
+    clearFeedback();
+  }
+
+  function handleDeleteModel(model: UiModelEntry) {
+    if (!selectedProvider || selectedProvider.models.length <= 1) return;
+    const remaining = selectedProvider.models.filter((m) => m._uid !== model._uid);
+    updateProvider(selectedProvider.id, (p) => ({
+      ...p,
+      models: remaining,
+    }));
+    setExpandedModelUids((prev) => {
+      if (!(model._uid in prev)) return prev;
+      const next = { ...prev };
+      delete next[model._uid];
+      return next;
+    });
+    if (
+      activeProviderId === selectedProvider.id &&
+      model.id.trim() === activeModelId
+    ) {
+      setActiveModelId(remaining[0]?.id.trim() ?? "");
+      setActiveReasoningLevel(null);
+    }
+    clearFeedback();
+  }
+
+  function handleMoveModel(
+    fromIndex: number,
+    toIndex: number,
+    sourceControl?: "up" | "down",
+  ) {
+    if (!selectedProvider) return;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= selectedProvider.models.length ||
+      toIndex >= selectedProvider.models.length
+    ) {
+      return;
+    }
+    const movedModel = selectedProvider.models[fromIndex];
+    const reordered = reorderModels(
+      selectedProvider.models,
+      fromIndex,
+      toIndex,
+    ) as UiModelEntry[];
+    updateProvider(selectedProvider.id, (p) => ({
+      ...p,
+      models: reordered,
+    }));
+    setReorderAnnouncement(
+      `${movedModel.displayName || movedModel.id || t("aiSettings.catalogTitle")} -> ${toIndex + 1} / ${reordered.length}`,
+    );
+    if (sourceControl) {
+      const hitTop = sourceControl === "up" && toIndex === 0;
+      const hitBottom =
+        sourceControl === "down" && toIndex === reordered.length - 1;
+      if (hitTop || hitBottom) {
+        const nextBtnKey = `${movedModel._uid}:${hitTop ? "down" : "up"}`;
+        queueMicrotask(() => {
+          moveBtnRefs.current.get(nextBtnKey)?.focus();
+        });
+      }
+    }
+    clearFeedback();
+  }
+
+  function handleRowDragStart(event: DragEvent<HTMLDivElement>, modelUid: string) {
+    if (dragArmedUid !== modelUid) {
+      event.preventDefault();
+      return;
+    }
+    setDraggedModelUid(modelUid);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", modelUid);
+  }
+
+  function handleRowDrop(event: DragEvent<HTMLDivElement>, targetUid: string) {
+    event.preventDefault();
+    if (!selectedProvider) return;
+    const sourceUid = draggedModelUid || event.dataTransfer.getData("text/plain");
+    setDraggedModelUid(null);
+    setDragOverModelUid(null);
+    setDragArmedUid(null);
+    if (!sourceUid || sourceUid === targetUid) return;
+    const fromIdx = selectedProvider.models.findIndex((m) => m._uid === sourceUid);
+    const toIdx = selectedProvider.models.findIndex((m) => m._uid === targetUid);
+    if (fromIdx === -1 || toIdx === -1) return;
+    handleMoveModel(fromIdx, toIdx);
+  }
+
+  function handleSetActiveModel(provider: UiProviderProfile, model: UiModelEntry) {
+    setActiveProviderId(provider.id);
+    setActiveModelId(model.id.trim());
+    setActiveReasoningLevel((prev) => {
+      if (!model.reasoningEnabled || model.reasoningLevels.length === 0) {
+        return null;
+      }
+      if (
+        prev &&
+        model.reasoningLevels.some(
+          (opt) => opt.level.trim().toLowerCase() === prev.toLowerCase(),
+        )
+      ) {
+        return prev;
+      }
+      return model.reasoningLevels[0]?.level.trim() || null;
+    });
+    clearFeedback();
+  }
+
+  function handleToggleReasoning(providerId: string, model: UiModelEntry, checked: boolean) {
+    updateModel(providerId, model._uid, (m) => ({
+      ...m,
+      reasoningEnabled: checked,
+      reasoningLevels:
+        checked && m.reasoningLevels.length === 0
+          ? DEFAULT_REASONING_LEVELS.map((opt) => ({ ...opt }))
+          : m.reasoningLevels,
+    }));
+    clearFeedback();
+  }
+
+  function handleUpdateReasoningRow(
+    providerId: string,
+    modelUid: string,
+    rowIndex: number,
+    patch: Partial<AiReasoningLevelOption>,
+  ) {
+    updateModel(providerId, modelUid, (m) => ({
+      ...m,
+      reasoningLevels: m.reasoningLevels.map((opt, idx) =>
+        idx === rowIndex ? { ...opt, ...patch } : opt,
+      ),
+    }));
+    clearFeedback();
+  }
+
+  function handleAddReasoningRow(providerId: string, modelUid: string) {
+    updateModel(providerId, modelUid, (m) => ({
+      ...m,
+      reasoningLevels: [...m.reasoningLevels, { level: "", apiValue: "" }],
+    }));
+    clearFeedback();
+  }
+
+  function handleDeleteReasoningRow(providerId: string, modelUid: string, rowIndex: number) {
+    updateModel(providerId, modelUid, (m) => ({
+      ...m,
+      reasoningLevels: m.reasoningLevels.filter((_, idx) => idx !== rowIndex),
+    }));
+    clearFeedback();
+  }
+
+  function validateAllProviders(): string | null {
+    const invalidTokenMsg = t("aiSettings.validationInvalidToken");
+    const outputExceedsMsg = t("aiSettings.validationOutputExceedsContext");
+
+    for (const provider of providers) {
+      if (provider.models.length === 0) {
+        setSelectedProviderId(provider.id);
+        return `${provider.displayName || provider.id}: ${t("aiSettings.catalogCount", { count: 0 })}`;
+      }
+      const seenModelIds = new Set<string>();
+      for (const model of provider.models) {
+        const modelId = model.id.trim();
+        if (!modelId || modelId.length > 160 || hasControlChar(modelId)) {
+          setSelectedProviderId(provider.id);
+          return `${provider.displayName || provider.id}: ${t("aiSettings.modelIdPlaceholder")}`;
+        }
+        if (seenModelIds.has(modelId)) {
+          setSelectedProviderId(provider.id);
+          return `${provider.displayName || provider.id} (${modelId}): ${t("aiSettings.validationDuplicateModel")}`;
+        }
+        seenModelIds.add(modelId);
+
+        const tokenCheck = validateModelTokens(model, invalidTokenMsg, outputExceedsMsg);
+        if (tokenCheck.contextError) {
+          setSelectedProviderId(provider.id);
+          setExpandedModelUids((prev) => ({ ...prev, [model._uid]: true }));
+          return `${provider.displayName || provider.id} / ${modelId}: ${tokenCheck.contextError}`;
+        }
+        if (tokenCheck.maxOutputError) {
+          setSelectedProviderId(provider.id);
+          setExpandedModelUids((prev) => ({ ...prev, [model._uid]: true }));
+          return `${provider.displayName || provider.id} / ${modelId}: ${tokenCheck.maxOutputError}`;
+        }
+      }
+    }
+    return null;
   }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (savingRef.current) return;
+
+    const validationError = validateAllProviders();
+    if (validationError) {
+      setSavedMsg(null);
+      setError(validationError);
+      return;
+    }
+
     savingRef.current = true;
     setError(null);
     setSavedMsg(null);
     setSaving(true);
     onSavingChangeRef.current?.(true);
+
     try {
-      const trimmedKey = apiKey.trim();
-      if (trimmedKey.length > 0) {
-        await saveByokSecret(activeSecretKey, trimmedKey);
-        if (mountedRef.current) {
-          setApiKey("");
+      const plainProviders = toPlainProviders(providers);
+      const remainingSecretKeys = new Set(
+        plainProviders.map((p) => p.secretKeyName),
+      );
+
+      // 1. Save non-empty draft API keys ONLY for remaining providers.
+      const savedDraftKeys: string[] = [];
+      for (const secretKeyName of remainingSecretKeys) {
+        const draftVal = (keyDrafts[secretKeyName] ?? "").trim();
+        if (draftVal.length > 0) {
+          await saveByokSecret(secretKeyName, draftVal);
+          savedDraftKeys.push(secretKeyName);
         }
-        const refreshedKeys = await listSecretKeys().catch(() => [
-          ...new Set([...configuredKeys, activeSecretKey]),
-        ]);
-        onConfiguredKeysChange(refreshedKeys);
       }
 
-      const effectiveModel = model.trim() || getDefaultModelForProvider(provider);
-      const next = await saveSettings({
-        ai: {
-          provider,
-          model: effectiveModel,
-          baseUrl: baseUrl.trim() || null,
-        },
-      });
+      // 2. Persist full normalized multi-provider catalog.
+      const effectiveProvider =
+        plainProviders.find((p) => p.id === activeProviderId) ?? plainProviders[0];
+      const effectiveModelId = effectiveProvider.models.some(
+        (m) => m.id === activeModelId,
+      )
+        ? activeModelId
+        : effectiveProvider.models[0].id;
+
+      const aiPayload = buildAiConfigUpdate(
+        plainProviders,
+        effectiveProvider.id,
+        effectiveModelId,
+        activeReasoningLevel,
+      );
+      const nextSettings = await saveSettings({ ai: aiPayload });
+
+      // 3. ONLY AFTER saveSettings succeeds: best-effort cleanup of unreferenced deletable orphan keys.
+      const keysToDelete = [...pendingDeletedSecretKeysRef.current].filter(
+        (key) =>
+          !remainingSecretKeys.has(key) && isDeletableProviderSecretKey(key),
+      );
+      pendingDeletedSecretKeysRef.current.clear();
+      if (keysToDelete.length > 0) {
+        await Promise.all(
+          keysToDelete.map((key) => deleteSecret(key).catch(() => {})),
+        );
+      }
+
+      // 4. Refresh secret key list and masked hints from DPAPI store.
+      const refreshedKeys = await listSecretKeys().catch(() => [
+        ...new Set([
+          ...configuredKeys.filter((k) => !keysToDelete.includes(k)),
+          ...savedDraftKeys,
+        ]),
+      ]);
+      onConfiguredKeysChange(refreshedKeys);
+      loadSecretHints();
+
       if (mountedRef.current) {
-        setModel(effectiveModel);
+        setKeyDrafts({});
+        setShowKey(false);
+        const savedNormalized = normalizeAiConfigForUi(nextSettings.ai);
+        setActiveProviderId(savedNormalized.activeProviderId);
+        setActiveModelId(savedNormalized.activeModelId);
+        setActiveReasoningLevel(savedNormalized.activeReasoningLevel);
+        setProviders((prev) => {
+          const prevById = new Map(prev.map((p) => [p.id, p]));
+          return savedNormalized.providers.map((savedProfile) => {
+            const oldProfile = prevById.get(savedProfile.id);
+            const oldByModelId = new Map(
+              (oldProfile?.models ?? []).map((m) => [m.id.trim(), m]),
+            );
+            return {
+              ...savedProfile,
+              models: savedProfile.models.map((savedModel) => ({
+                ...savedModel,
+                _uid: oldByModelId.get(savedModel.id)?._uid ?? nextUid("model"),
+                contextDraft: formatTokenCount(savedModel.contextWindow),
+                maxOutputDraft: formatTokenCount(savedModel.maxOutputTokens),
+              })),
+            };
+          });
+        });
         setSavedMsg(t("aiSettings.savedToast"));
       }
-      onSettingsChange(next);
+
+      onSettingsChange(nextSettings);
     } catch (err) {
       if (mountedRef.current) {
         setError(extractErrorMessage(err));
@@ -154,8 +1036,23 @@ export function AiProviderForm({
     }
   }
 
+  const invalidTokenMsg = t("aiSettings.validationInvalidToken");
+  const outputExceedsMsg = t("aiSettings.validationOutputExceedsContext");
+
   const fields = (
     <>
+      <datalist id={reasoningDatalistId}>
+        <option value="off" />
+        <option value="low" />
+        <option value="medium" />
+        <option value="high" />
+        <option value="xhigh" />
+      </datalist>
+
+      <div aria-live="polite" className="visually-hidden">
+        {reorderAnnouncement}
+      </div>
+
       {error && (
         <div
           role="alert"
@@ -167,7 +1064,7 @@ export function AiProviderForm({
           }}
         >
           <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
+          <span className="min-w-0 break-words">{error}</span>
         </div>
       )}
 
@@ -186,199 +1083,1199 @@ export function AiProviderForm({
         </div>
       )}
 
-      <fieldset className="grid gap-2.5 border-0 p-0 sm:grid-cols-3">
-        <legend className="mb-2 text-sm font-medium">
-          {t("aiSettings.providerLegend")}
-        </legend>
-        {PROVIDERS.map((item) => {
-          const active = provider === item;
-          const secretKey = AI_PROVIDER_SECRET_KEYS[item];
-          const isSet = configuredKeys.includes(secretKey);
+      {/* 1. Provider Strip */}
+      <div className="flex flex-wrap items-center gap-2">
+        {providers.map((p) => {
+          const isSelected = selectedProvider?.id === p.id;
+          const isActive = p.id === activeProviderId;
+          const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
+          const isReady =
+            isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
+            configuredKeys.includes(p.secretKeyName) ||
+            hasDraft;
+
           return (
-            <label
-              key={item}
-              className="flex cursor-pointer flex-col justify-between gap-2 rounded-xl border p-3 transition"
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => handleSelectProvider(p.id)}
+              className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                isSelected ? "" : "hover:bg-[var(--kiln-surface-muted)]"
+              }`}
+              style={
+                isSelected
+                  ? {
+                      borderColor: "var(--kiln-accent)",
+                      backgroundColor: "var(--kiln-accent-soft)",
+                      color: "var(--kiln-accent)",
+                    }
+                  : {
+                      borderColor: "var(--kiln-border)",
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-ink)",
+                    }
+              }
+            >
+              <span
+                role="img"
+                aria-label={
+                  isReady
+                    ? t("aiSettings.providerKeyReady")
+                    : t("aiSettings.providerKeyMissing")
+                }
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: isReady
+                    ? "var(--kiln-sage)"
+                    : "var(--kiln-amber)",
+                  forcedColorAdjust: "none",
+                }}
+              />
+              <span className="truncate max-w-[160px]">{p.displayName || p.id}</span>
+              {isActive && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
+                  style={{
+                    backgroundColor: "var(--kiln-accent)",
+                    color: "var(--kiln-accent-ink)",
+                  }}
+                >
+                  {t("aiSettings.activeBadge")}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        {/* + Add Provider Dropdown */}
+        <div ref={addMenuRef} className="relative">
+          <button
+            ref={addBtnRef}
+            type="button"
+            aria-expanded={addMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setAddMenuOpen((prev) => !prev)}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+            style={{
+              borderColor: "var(--kiln-border-strong)",
+              backgroundColor: "var(--kiln-surface)",
+              color: "var(--kiln-ink)",
+            }}
+          >
+            <PlusIcon className="h-3.5 w-3.5" />
+            <span>{t("aiSettings.addProvider")}</span>
+          </button>
+
+          {addMenuOpen && (
+            <div
+              role="menu"
+              aria-label={t("aiSettings.addProvider")}
+              className="kiln-overflow-panel absolute start-0 top-full z-30 mt-1.5 w-60 rounded-xl p-1.5"
+            >
+              {AI_PROVIDER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.templateId}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleAddFromTemplate(tpl.templateId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                >
+                  <span className="truncate">{tpl.displayName}</span>
+                  <span
+                    className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                    style={{
+                      backgroundColor: "var(--kiln-surface-muted)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {protocolShortBadge(tpl.protocol)}
+                  </span>
+                </button>
+              ))}
+              <div
+                className="my-1 border-t"
+                style={{ borderColor: "var(--kiln-border)" }}
+              />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={handleAddCustomProvider}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                style={{ color: "var(--kiln-accent)" }}
+              >
+                <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("aiSettings.customProvider")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {selectedProvider && (
+        <div
+          className="space-y-4 rounded-2xl border p-4 sm:p-5"
+          style={{
+            borderColor: "var(--kiln-border)",
+            backgroundColor: "var(--kiln-bg)",
+          }}
+        >
+          {/* 2. Selected Provider Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+              <h2 className="truncate text-base font-bold tracking-tight">
+                {selectedProvider.displayName || selectedProvider.id}
+              </h2>
+              <span
+                className="font-mono-tech rounded-md px-2 py-0.5 text-[11px]"
+                style={{
+                  backgroundColor: "var(--kiln-surface-muted)",
+                  color: "var(--kiln-ink-muted)",
+                }}
+              >
+                {selectedProvider.id}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {selectedProvider.id !== activeProviderId ? (
+                <button
+                  type="button"
+                  onClick={() => handleSetActiveProvider(selectedProvider)}
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+                  style={{
+                    borderColor: "var(--kiln-accent)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  <CheckIcon className="h-3.5 w-3.5" />
+                  <span>{t("aiSettings.setAsActive")}</span>
+                </button>
+              ) : (
+                <span
+                  className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--kiln-accent-soft)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  <CheckIcon className="h-3.5 w-3.5" />
+                  <span>{t("aiSettings.activeBadge")}</span>
+                </span>
+              )}
+
+              {providers.length > 1 && (
+                <button
+                  type="button"
+                  aria-label={t("aiSettings.deleteProvider")}
+                  onClick={() =>
+                    setConfirmDeleteProviderId((prev) =>
+                      prev === selectedProvider.id ? null : selectedProvider.id,
+                    )
+                  }
+                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-danger-soft)]"
+                  style={{
+                    borderColor: "var(--kiln-border)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-danger)",
+                  }}
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                  <span>{t("aiSettings.deleteProvider")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Inline Delete Confirmation */}
+          {confirmDeleteProviderId === selectedProvider.id && providers.length > 1 && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                borderColor: active ? "var(--kiln-accent)" : "var(--kiln-border)",
-                backgroundColor: active
-                  ? "var(--kiln-accent-soft)"
-                  : "var(--kiln-surface)",
+                borderColor: "var(--kiln-danger)",
+                backgroundColor: "var(--kiln-danger-soft)",
               }}
             >
-              <div>
-                <span className="flex items-start gap-2 text-xs font-semibold sm:text-sm">
-                  <input
-                    type="radio"
-                    name={`aiProvider-${apiKeyId}`}
-                    value={item}
-                    checked={active}
-                    onChange={() => handleProviderChange(item)}
-                    className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
-                  />
-                  <span>{t(`aiSettings.providers.${item}`)}</span>
-                </span>
-                <p
-                  className="mt-1 text-[11px] leading-snug"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+              <span className="min-w-0 flex-1" style={{ color: "var(--kiln-danger)" }}>
+                {t("aiSettings.deleteProviderConfirm", {
+                  name: selectedProvider.displayName || selectedProvider.id,
+                })}
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteProviderId(null)}
+                  className="min-h-8 rounded-lg border px-3 py-1 text-xs font-medium"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-ink)",
+                  }}
                 >
-                  {t(`aiSettings.providers.${item}Hint`)}
-                </p>
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmDeleteProvider(selectedProvider)}
+                  className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--kiln-danger)",
+                    color: "var(--kiln-danger-ink)",
+                  }}
+                >
+                  {t("apps.actions.confirmDelete")}
+                </button>
               </div>
+            </div>
+          )}
+
+          {/* API Key Input Block */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor={apiKeyId} className="text-xs font-semibold">
+                {t("aiSettings.apiKeyLabel")}
+              </label>
               <span
-                className="font-mono-tech self-start rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
                 style={
-                  isSet
+                  selectedKeyConfigured
                     ? {
                         backgroundColor: "var(--kiln-sage-soft)",
                         color: "var(--kiln-sage)",
                       }
-                    : {
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
-                      }
-                }
-              >
-                {secretKey}
-              </span>
-            </label>
-          );
-        })}
-      </fieldset>
-
-      {provider === "openai_compatible" && (
-        <div className="space-y-2">
-          <p className="text-xs font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
-            {t("aiSettings.presetsLabel")}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {AI_OPENAI_PRESETS.map((preset) => {
-              const active = baseUrl.trim() === preset.baseUrl;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setBaseUrl(preset.baseUrl);
-                    setModel(preset.model);
-                    setSavedMsg(null);
-                  }}
-                  className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition"
-                  style={
-                    active
+                    : selectedIsLoopback
                       ? {
-                          backgroundColor: "var(--kiln-accent)",
-                          borderColor: "var(--kiln-accent)",
-                          color: "var(--kiln-accent-ink)",
+                          backgroundColor: "var(--kiln-surface-muted)",
+                          color: "var(--kiln-ink-muted)",
                         }
                       : {
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          borderColor: "var(--kiln-border)",
-                          color: "var(--kiln-ink)",
+                          backgroundColor: "var(--kiln-amber-soft)",
+                          color: "var(--kiln-amber)",
                         }
-                  }
+                }
+              >
+                {selectedKeyConfigured && <CheckIcon className="h-3 w-3" />}
+                <span>
+                  {selectedKeyConfigured
+                    ? t("aiSettings.configuredBadge", { key: selectedSecretKey })
+                    : t("aiSettings.notConfiguredBadge", { key: selectedSecretKey })}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-stretch gap-2">
+              <input
+                id={apiKeyId}
+                type={showKey ? "text" : "password"}
+                value={selectedDraftKey}
+                autoComplete="new-password"
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="none"
+                placeholder={selectedKeyHint || t("aiSettings.keyPlaceholderEmpty")}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setKeyDrafts((prev) => ({
+                    ...prev,
+                    [selectedSecretKey]: val,
+                  }));
+                  clearFeedback();
+                }}
+                className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
+              />
+              <button
+                type="button"
+                aria-pressed={showKey}
+                aria-label={
+                  showKey
+                    ? t("aiSettings.hideDraftKey")
+                    : t("aiSettings.showDraftKey")
+                }
+                onClick={() => setShowKey((prev) => !prev)}
+                className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5 transition hover:bg-[var(--kiln-surface)]"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  backgroundColor: "var(--kiln-surface-muted)",
+                }}
+              >
+                <EyeIcon off={showKey} className="h-4 w-4" />
+              </button>
+            </div>
+
+            {selectedKeyConfigured ? (
+              <p
+                className="flex items-center gap-1.5 text-xs font-medium"
+                style={{ color: "var(--kiln-sage)" }}
+              >
+                <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("aiSettings.savedKeyHint", {
+                    hint: selectedKeyHint || selectedSecretKey,
+                  })}
+                </span>
+              </p>
+            ) : selectedIsLoopback ? (
+              <p
+                className="flex items-center gap-1.5 text-xs"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("aiSettings.loopbackNoKeyHint")}</span>
+              </p>
+            ) : (
+              <p
+                className="flex items-center gap-1.5 text-xs"
+                style={{ color: "var(--kiln-ink-muted)" }}
+              >
+                <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("aiSettings.securityNote")}{" "}
+                  <span className="font-mono-tech font-medium">{selectedSecretKey}</span>
+                </span>
+              </p>
+            )}
+          </div>
+
+          {/* 3. Collapsible Custom & Protocol Settings */}
+          <div
+            className="border-t pt-3"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <button
+              type="button"
+              aria-expanded={isCustomOpen}
+              aria-controls={customPanelId}
+              onClick={() =>
+                setCustomSettingsOpen((prev) => ({
+                  ...prev,
+                  [selectedProvider.id]: !isCustomOpen,
+                }))
+              }
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+              style={{ color: "var(--kiln-ink)" }}
+            >
+              {isCustomOpen ? (
+                <ChevronDownIcon className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronRightIcon className="h-4 w-4 shrink-0" />
+              )}
+              <span>{t("aiSettings.customSettingsToggle")}</span>
+            </button>
+
+            {isCustomOpen && (
+              <div
+                id={customPanelId}
+                className="mt-3 grid gap-3.5 sm:grid-cols-2"
+              >
+                <div>
+                  <label
+                    htmlFor={displayNameId}
+                    className="mb-1 block text-xs font-semibold"
+                  >
+                    {t("aiSettings.displayNameLabel")}
+                  </label>
+                  <input
+                    id={displayNameId}
+                    type="text"
+                    value={selectedProvider.displayName}
+                    placeholder={t("aiSettings.displayNamePlaceholder")}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      updateProvider(selectedProvider.id, (p) => ({
+                        ...p,
+                        displayName: val,
+                      }));
+                      clearFeedback();
+                    }}
+                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={protocolId}
+                    className="mb-1 block text-xs font-semibold"
+                  >
+                    {t("aiSettings.protocolLabel")}
+                  </label>
+                  <select
+                    id={protocolId}
+                    value={selectedProvider.protocol}
+                    onChange={(e) => {
+                      const val = e.target.value as AiProviderKind;
+                      updateProvider(selectedProvider.id, (p) => ({
+                        ...p,
+                        protocol: val,
+                      }));
+                      clearFeedback();
+                    }}
+                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                  >
+                    {PROTOCOLS.map((proto) => (
+                      <option key={proto} value={proto}>
+                        {t(`aiSettings.protocols.${proto}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={baseUrlId}
+                    className="mb-1 block text-xs font-semibold"
+                  >
+                    {t("aiSettings.baseUrlLabel")}
+                  </label>
+                  <input
+                    id={baseUrlId}
+                    type="url"
+                    value={selectedProvider.baseUrl ?? ""}
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[selectedProvider.protocol]}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      updateProvider(selectedProvider.id, (p) => ({
+                        ...p,
+                        baseUrl: val || null,
+                      }));
+                      clearFeedback();
+                    }}
+                    className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={retryPolicyId}
+                    className="mb-1 block text-xs font-semibold"
+                  >
+                    {t("aiSettings.retryPolicyLabel")}
+                  </label>
+                  <select
+                    id={retryPolicyId}
+                    value={selectedProvider.retryPolicy}
+                    onChange={(e) => {
+                      const val = e.target.value as AiRetryPolicy;
+                      updateProvider(selectedProvider.id, (p) => ({
+                        ...p,
+                        retryPolicy: val,
+                      }));
+                      clearFeedback();
+                    }}
+                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                  >
+                    {AI_RETRY_POLICIES.map((policy) => (
+                      <option key={policy} value={policy}>
+                        {t(`aiSettings.retryPolicies.${policy}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4. Model Catalog Section */}
+          <div
+            className="space-y-3 border-t pt-4"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold">{t("aiSettings.catalogTitle")}</h3>
+                <span
+                  className="text-xs"
+                  style={{ color: "var(--kiln-ink-muted)" }}
                 >
-                  {preset.label}
+                  {t("aiSettings.catalogCount", {
+                    count: selectedProvider.models.length,
+                  })}
+                </span>
+                {catalogCustomized && (
+                  <span className="kiln-soft-badge rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                    {t("aiSettings.catalogCustomized")}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedProvider.templateId && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreDefaultModels}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                    style={{
+                      borderColor: "var(--kiln-border)",
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-ink)",
+                    }}
+                  >
+                    <span>{t("aiSettings.restoreDefaults")}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={fetchingModels}
+                  onClick={() => void handleFetchModels()}
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-ink)",
+                  }}
+                >
+                  <RefreshIcon
+                    className={`h-3.5 w-3.5 ${fetchingModels ? "motion-safe:animate-spin" : ""}`}
+                  />
+                  <span>
+                    {fetchingModels
+                      ? t("aiSettings.fetchingModels")
+                      : t("aiSettings.fetchModels")}
+                  </span>
                 </button>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={handleAddModel}
+                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+                  style={{
+                    borderColor: "var(--kiln-accent)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  <PlusIcon className="h-3.5 w-3.5" />
+                  <span>{t("aiSettings.addModel")}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Fetched Models Picker Panel */}
+            {fetchPanelProviderId === selectedProvider.id && (
+              <div
+                className="space-y-2.5 rounded-xl border p-3"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  backgroundColor: "var(--kiln-surface)",
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    id={fetchSearchId}
+                    type="search"
+                    value={fetchSearch}
+                    aria-label={t("aiSettings.fetchModelsSearchPlaceholder")}
+                    placeholder={t("aiSettings.fetchModelsSearchPlaceholder")}
+                    onChange={(e) => setFetchSearch(e.target.value)}
+                    className="kiln-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    aria-label={t("common.close")}
+                    onClick={() => {
+                      setFetchPanelProviderId(null);
+                      setFetchError(null);
+                    }}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition hover:bg-[var(--kiln-surface-muted)]"
+                    style={{ borderColor: "var(--kiln-border)" }}
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {fetchError ? (
+                  <p
+                    role="alert"
+                    className="flex items-start gap-1.5 text-xs"
+                    style={{ color: "var(--kiln-danger)" }}
+                  >
+                    <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-words">{fetchError}</span>
+                  </p>
+                ) : fetchedModels.length === 0 ? (
+                  <p className="py-2 text-center text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                    {t("aiSettings.fetchModelsEmpty")}
+                  </p>
+                ) : (
+                  <>
+                    <div className="kiln-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
+                      {filteredFetchedModels.map((item) => {
+                        const alreadyAdded = existingModelIdSet.has(item.id);
+                        const checked = selectedFetchIds.has(item.id);
+                        return (
+                          <label
+                            key={item.id}
+                            className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs ${
+                              alreadyAdded
+                                ? "opacity-65"
+                                : "cursor-pointer hover:bg-[var(--kiln-surface-muted)]"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                disabled={alreadyAdded}
+                                checked={alreadyAdded || checked}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  setSelectedFetchIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (isChecked) next.add(item.id);
+                                    else next.delete(item.id);
+                                    return next;
+                                  });
+                                }}
+                                className="kiln-accent-check h-3.5 w-3.5 shrink-0"
+                              />
+                              <span className="min-w-0">
+                                <span className="block truncate font-medium">
+                                  {item.displayName || item.id}
+                                </span>
+                                {item.displayName && item.displayName !== item.id && (
+                                  <span
+                                    className="font-mono-tech block truncate text-[10px]"
+                                    style={{ color: "var(--kiln-ink-muted)" }}
+                                  >
+                                    {item.id}
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                            {alreadyAdded && (
+                              <span
+                                className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: "var(--kiln-surface-muted)",
+                                  color: "var(--kiln-ink-muted)",
+                                }}
+                              >
+                                {t("aiSettings.fetchModelsAlreadyAdded")}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      className="flex items-center justify-end gap-2 border-t pt-2"
+                      style={{ borderColor: "var(--kiln-border)" }}
+                    >
+                      <button
+                        type="button"
+                        disabled={selectedFetchIds.size === 0}
+                        onClick={handleImportFetchedModels}
+                        className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold transition disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--kiln-accent)",
+                          color: "var(--kiln-accent-ink)",
+                        }}
+                      >
+                        {t("aiSettings.fetchModelsImport", {
+                          count: selectedFetchIds.size,
+                        })}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Model Rows List */}
+            <div className="space-y-2">
+              {selectedProvider.models.map((model, index) => {
+                const isExpanded = Boolean(expandedModelUids[model._uid]);
+                const trimmedId = model.id.trim();
+                const isActiveModel =
+                  selectedProvider.id === activeProviderId &&
+                  trimmedId.length > 0 &&
+                  trimmedId === activeModelId;
+                const isDuplicate =
+                  trimmedId.length > 0 && duplicateModelIdsForSelected.has(trimmedId);
+                const tokenValidation = validateModelTokens(
+                  model,
+                  invalidTokenMsg,
+                  outputExceedsMsg,
+                );
+                const isDragOver =
+                  dragOverModelUid === model._uid && draggedModelUid !== model._uid;
+
+                return (
+                  <div
+                    key={model._uid}
+                    draggable={dragArmedUid === model._uid}
+                    onDragStart={(e) => handleRowDragStart(e, model._uid)}
+                    onDragOver={(e) => {
+                      if (!draggedModelUid) return;
+                      e.preventDefault();
+                      if (dragOverModelUid !== model._uid) {
+                        setDragOverModelUid(model._uid);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverModelUid === model._uid) {
+                        setDragOverModelUid(null);
+                      }
+                    }}
+                    onDrop={(e) => handleRowDrop(e, model._uid)}
+                    onDragEnd={() => {
+                      setDraggedModelUid(null);
+                      setDragOverModelUid(null);
+                      setDragArmedUid(null);
+                    }}
+                    className={`rounded-xl border transition ${
+                      draggedModelUid === model._uid ? "opacity-60" : ""
+                    }`}
+                    style={{
+                      borderColor: isDragOver
+                        ? "var(--kiln-accent)"
+                        : isActiveModel
+                          ? "var(--kiln-accent)"
+                          : "var(--kiln-border)",
+                      backgroundColor: "var(--kiln-surface)",
+                      boxShadow: isDragOver
+                        ? "0 -2px 0 0 var(--kiln-accent)"
+                        : undefined,
+                    }}
+                  >
+                    {/* Collapsed / Header Row */}
+                    <div className="flex items-center gap-1.5 p-2 sm:p-2.5">
+                      {/* Active model radio/check button */}
+                      <button
+                        type="button"
+                        aria-pressed={isActiveModel}
+                        aria-label={t("aiSettings.setActiveModel")}
+                        title={t("aiSettings.setActiveModel")}
+                        onClick={() => handleSetActiveModel(selectedProvider, model)}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition hover:bg-[var(--kiln-accent-soft)]"
+                        style={
+                          isActiveModel
+                            ? {
+                                borderColor: "var(--kiln-accent)",
+                                backgroundColor: "var(--kiln-accent)",
+                                color: "var(--kiln-accent-ink)",
+                              }
+                            : {
+                                borderColor: "var(--kiln-border-strong)",
+                                backgroundColor: "var(--kiln-surface)",
+                                color: "transparent",
+                              }
+                        }
+                      >
+                        <CheckIcon className="h-3.5 w-3.5" />
+                      </button>
+
+                      {/* Drag Handle */}
+                      <span
+                        title={t("aiSettings.dragToReorder")}
+                        onPointerDown={() => setDragArmedUid(model._uid)}
+                        onPointerUp={() => setDragArmedUid(null)}
+                        className="inline-flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded active:cursor-grabbing"
+                        style={{
+                          color: "var(--kiln-ink-muted)",
+                          touchAction: "none",
+                          userSelect: "none",
+                          WebkitUserSelect: "none",
+                        }}
+                      >
+                        <GripIcon className="h-3.5 w-3.5" />
+                      </span>
+
+                      {/* Model ID & Display Name Inputs */}
+                      <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={model.id}
+                          spellCheck={false}
+                          autoComplete="off"
+                          aria-label={t("aiSettings.modelIdPlaceholder")}
+                          aria-invalid={isDuplicate || undefined}
+                          placeholder={t("aiSettings.modelIdPlaceholder")}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const oldTrimmed = model.id.trim();
+                            updateModel(selectedProvider.id, model._uid, (m) => ({
+                              ...m,
+                              id: val,
+                            }));
+                            if (
+                              selectedProvider.id === activeProviderId &&
+                              oldTrimmed === activeModelId
+                            ) {
+                              setActiveModelId(val.trim());
+                            }
+                            clearFeedback();
+                          }}
+                          className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={model.displayName}
+                          aria-label={t("aiSettings.modelDisplayNamePlaceholder")}
+                          placeholder={t("aiSettings.modelDisplayNamePlaceholder")}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateModel(selectedProvider.id, model._uid, (m) => ({
+                              ...m,
+                              displayName: val,
+                            }));
+                            clearFeedback();
+                          }}
+                          className="kiln-input min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      {/* Accessible move up/down, expand, delete controls */}
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          ref={(el) => {
+                            const key = `${model._uid}:up`;
+                            if (el) moveBtnRefs.current.set(key, el);
+                            else moveBtnRefs.current.delete(key);
+                          }}
+                          type="button"
+                          disabled={index === 0}
+                          aria-label={t("aiSettings.moveModelUp")}
+                          title={t("aiSettings.moveModelUp")}
+                          onClick={() => handleMoveModel(index, index - 1, "up")}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-35"
+                          style={{ color: "var(--kiln-ink-muted)" }}
+                        >
+                          <ChevronUpIcon className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          ref={(el) => {
+                            const key = `${model._uid}:down`;
+                            if (el) moveBtnRefs.current.set(key, el);
+                            else moveBtnRefs.current.delete(key);
+                          }}
+                          type="button"
+                          disabled={index === selectedProvider.models.length - 1}
+                          aria-label={t("aiSettings.moveModelDown")}
+                          title={t("aiSettings.moveModelDown")}
+                          onClick={() => handleMoveModel(index, index + 1, "down")}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-35"
+                          style={{ color: "var(--kiln-ink-muted)" }}
+                        >
+                          <ChevronDownIcon className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-label={
+                            isExpanded
+                              ? t("aiSettings.collapseModelDetails")
+                              : t("aiSettings.expandModelDetails")
+                          }
+                          title={
+                            isExpanded
+                              ? t("aiSettings.collapseModelDetails")
+                              : t("aiSettings.expandModelDetails")
+                          }
+                          onClick={() =>
+                            setExpandedModelUids((prev) => ({
+                              ...prev,
+                              [model._uid]: !isExpanded,
+                            }))
+                          }
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)]"
+                          style={{ color: "var(--kiln-ink)" }}
+                        >
+                          {isExpanded ? (
+                            <ChevronUpIcon className="h-4 w-4" />
+                          ) : (
+                            <ChevronDownIcon className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedProvider.models.length <= 1}
+                          aria-label={t("aiSettings.deleteModel")}
+                          title={t("aiSettings.deleteModel")}
+                          onClick={() => handleDeleteModel(model)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)] disabled:opacity-35"
+                          style={{ color: "var(--kiln-danger)" }}
+                        >
+                          <TrashIcon className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isDuplicate && (
+                      <p
+                        role="alert"
+                        className="px-3 pb-2 text-[11px]"
+                        style={{ color: "var(--kiln-danger)" }}
+                      >
+                        {t("aiSettings.validationDuplicateModel")}
+                      </p>
+                    )}
+
+                    {/* Expanded Model Details Panel */}
+                    {isExpanded && (
+                      <div
+                        className="space-y-4 border-t px-3.5 py-3.5"
+                        style={{
+                          borderColor: "var(--kiln-border)",
+                          backgroundColor: "var(--kiln-surface-muted)",
+                        }}
+                      >
+                        {/* Context Window & Max Output Tokens */}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`${formId}-ctx-${model._uid}`}
+                              className="block text-xs font-semibold"
+                            >
+                              {t("aiSettings.contextWindowLabel")}
+                            </label>
+                            <input
+                              id={`${formId}-ctx-${model._uid}`}
+                              type="text"
+                              value={model.contextDraft}
+                              spellCheck={false}
+                              aria-invalid={Boolean(tokenValidation.contextError) || undefined}
+                              placeholder={t("aiSettings.contextWindowPlaceholder")}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateModel(selectedProvider.id, model._uid, (m) => ({
+                                  ...m,
+                                  contextDraft: val,
+                                  contextWindow: val.trim() ? parseTokenCount(val) : null,
+                                }));
+                                clearFeedback();
+                              }}
+                              className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            {tokenValidation.contextError && (
+                              <p
+                                role="alert"
+                                className="text-[11px]"
+                                style={{ color: "var(--kiln-danger)" }}
+                              >
+                                {tokenValidation.contextError}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`${formId}-out-${model._uid}`}
+                              className="block text-xs font-semibold"
+                            >
+                              {t("aiSettings.maxOutputTokensLabel")}
+                            </label>
+                            <input
+                              id={`${formId}-out-${model._uid}`}
+                              type="text"
+                              value={model.maxOutputDraft}
+                              spellCheck={false}
+                              aria-invalid={Boolean(tokenValidation.maxOutputError) || undefined}
+                              placeholder={t("aiSettings.maxOutputTokensPlaceholder")}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateModel(selectedProvider.id, model._uid, (m) => ({
+                                  ...m,
+                                  maxOutputDraft: val,
+                                  maxOutputTokens: val.trim() ? parseTokenCount(val) : null,
+                                }));
+                                clearFeedback();
+                              }}
+                              className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            {tokenValidation.maxOutputError && (
+                              <p
+                                role="alert"
+                                className="text-[11px]"
+                                style={{ color: "var(--kiln-danger)" }}
+                              >
+                                {tokenValidation.maxOutputError}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Supported Inputs */}
+                        <div className="space-y-1.5">
+                          <span className="block text-xs font-semibold">
+                            {t("aiSettings.inputTypesLabel")}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-4 text-xs">
+                            <label className="flex cursor-pointer items-center gap-2 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={model.inputs.text}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  updateModel(selectedProvider.id, model._uid, (m) => ({
+                                    ...m,
+                                    inputs: { ...m.inputs, text: checked },
+                                  }));
+                                  clearFeedback();
+                                }}
+                                className="kiln-accent-check h-4 w-4"
+                              />
+                              <span>{t("aiSettings.inputText")}</span>
+                            </label>
+
+                            <label className="flex cursor-pointer items-center gap-2 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={model.inputs.image}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  updateModel(selectedProvider.id, model._uid, (m) => ({
+                                    ...m,
+                                    inputs: { ...m.inputs, image: checked },
+                                  }));
+                                  clearFeedback();
+                                }}
+                                className="kiln-accent-check h-4 w-4"
+                              />
+                              <span>{t("aiSettings.inputImage")}</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        {/* Reasoning Tiers */}
+                        <div
+                          className="space-y-2.5 border-t pt-3"
+                          style={{ borderColor: "var(--kiln-border)" }}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <span className="block text-xs font-semibold">
+                                {t("aiSettings.reasoningLabel")}
+                              </span>
+                              <p
+                                className="mt-0.5 text-[11px]"
+                                style={{ color: "var(--kiln-ink-muted)" }}
+                              >
+                                {t("aiSettings.reasoningHint")}
+                              </p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              aria-label={t("aiSettings.reasoningLabel")}
+                              checked={model.reasoningEnabled}
+                              onChange={(e) =>
+                                handleToggleReasoning(
+                                  selectedProvider.id,
+                                  model,
+                                  e.target.checked,
+                                )
+                              }
+                              className="kiln-switch mt-0.5"
+                              {...SWITCH_ATTRS}
+                            />
+                          </div>
+
+                          {model.reasoningEnabled && (
+                            <div className="space-y-2">
+                              <div
+                                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] gap-2 px-0.5 text-[11px] font-semibold"
+                                style={{ color: "var(--kiln-ink-muted)" }}
+                              >
+                                <span>{t("aiSettings.reasoningTierCol")}</span>
+                                <span>{t("aiSettings.reasoningApiValueCol")}</span>
+                                <span />
+                              </div>
+
+                              {model.reasoningLevels.map((opt, rowIdx) => {
+                                const isOffTier =
+                                  opt.level.trim().toLowerCase() === "off";
+                                return (
+                                  <div
+                                    key={`${model._uid}-r-${rowIdx}`}
+                                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-2"
+                                  >
+                                    <input
+                                      type="text"
+                                      list={reasoningDatalistId}
+                                      value={opt.level}
+                                      spellCheck={false}
+                                      aria-label={t("aiSettings.reasoningTierCol")}
+                                      placeholder="low"
+                                      onChange={(e) =>
+                                        handleUpdateReasoningRow(
+                                          selectedProvider.id,
+                                          model._uid,
+                                          rowIdx,
+                                          { level: e.target.value },
+                                        )
+                                      }
+                                      className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={opt.apiValue}
+                                      spellCheck={false}
+                                      aria-label={t("aiSettings.reasoningApiValueCol")}
+                                      placeholder={
+                                        isOffTier
+                                          ? t("aiSettings.reasoningOffPlaceholder")
+                                          : opt.level || ""
+                                      }
+                                      onChange={(e) =>
+                                        handleUpdateReasoningRow(
+                                          selectedProvider.id,
+                                          model._uid,
+                                          rowIdx,
+                                          { apiValue: e.target.value },
+                                        )
+                                      }
+                                      className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      aria-label={t("aiSettings.removeReasoningTier")}
+                                      title={t("aiSettings.removeReasoningTier")}
+                                      onClick={() =>
+                                        handleDeleteReasoningRow(
+                                          selectedProvider.id,
+                                          model._uid,
+                                          rowIdx,
+                                        )
+                                      }
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)]"
+                                      style={{ color: "var(--kiln-danger)" }}
+                                    >
+                                      <TrashIcon className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddReasoningRow(selectedProvider.id, model._uid)
+                                }
+                                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-dashed px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface)]"
+                                style={{
+                                  borderColor: "var(--kiln-border-strong)",
+                                  color: "var(--kiln-ink)",
+                                }}
+                              >
+                                <PlusIcon className="h-3.5 w-3.5" />
+                                <span>{t("aiSettings.addReasoningTier")}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label htmlFor={baseUrlId} className="mb-1.5 block text-xs font-semibold">
-            {t("aiSettings.baseUrlLabel")}
-          </label>
-          <input
-            id={baseUrlId}
-            type="url"
-            value={baseUrl}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[provider]}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2 text-xs"
-          />
-        </div>
-
-        <div>
-          <label htmlFor={modelId} className="mb-1.5 block text-xs font-semibold">
-            {t("aiSettings.modelLabel")}
-          </label>
-          <input
-            id={modelId}
-            type="text"
-            value={model}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={getDefaultModelForProvider(provider)}
-            onChange={(e) => setModel(e.target.value)}
-            className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2 text-xs"
-          />
-        </div>
-      </div>
-
-      <div className="space-y-1.5 border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor={apiKeyId} className="text-xs font-semibold">
-            {t("aiSettings.apiKeyLabel")}
-          </label>
-          <span
-            className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-            style={
-              keyIsConfigured
-                ? {
-                    backgroundColor: "var(--kiln-sage-soft)",
-                    color: "var(--kiln-sage)",
-                  }
-                : {
-                    backgroundColor: "var(--kiln-amber-soft)",
-                    color: "var(--kiln-amber)",
-                  }
-            }
-          >
-            {keyIsConfigured && <CheckIcon className="h-3 w-3" />}
-            <span>
-              {keyIsConfigured
-                ? t("aiSettings.configuredBadge", { key: activeSecretKey })
-                : t("aiSettings.notConfiguredBadge", { key: activeSecretKey })}
-            </span>
-          </span>
-        </div>
-        <div className="flex items-stretch gap-2">
-          <input
-            id={apiKeyId}
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            autoComplete="new-password"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="none"
-            placeholder={t("aiSettings.apiKeyPlaceholder")}
-            onChange={(e) => setApiKey(e.target.value)}
-            className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-sm"
-          />
-          <button
-            type="button"
-            aria-pressed={showKey}
-            aria-label={showKey ? t("aiSettings.hideKey") : t("aiSettings.showKey")}
-            onClick={() => setShowKey((prev) => !prev)}
-            className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5"
-            style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface-muted)",
-            }}
-          >
-            <EyeIcon off={showKey} className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="flex items-center gap-1.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-          <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
-          <span>{t("aiSettings.securityNote")}</span>
-        </p>
-      </div>
     </>
   );
 

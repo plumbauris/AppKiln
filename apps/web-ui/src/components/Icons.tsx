@@ -274,6 +274,35 @@ export function ChevronDownIcon({ className = "h-4 w-4", ...props }: IconProps) 
   );
 }
 
+export function ChevronUpIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path d="M5.5 12.5L10 8l4.5 4.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path d="M7.5 5.5L12 10l-4.5 4.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function GripIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <path
+        d="M4.5 6.2h11M4.5 10h11M4.5 13.8h11"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function PinIcon({ filled = false, className = "h-4 w-4", ...props }: IconProps & { filled?: boolean }) {
   return (
     <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>

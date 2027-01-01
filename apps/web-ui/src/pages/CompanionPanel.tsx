@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -23,6 +24,11 @@ import {
 import { ScreenshotAnnotator } from "../components/ScreenshotAnnotator";
 import { SnapshotTimeline } from "../components/SnapshotTimeline";
 import {
+  buildAiConfigUpdate,
+  normalizeAiConfigForUi,
+  resolveActiveAiSelection,
+} from "../lib/aiCatalog";
+import {
   cancelCompanionTurn,
   captureAppScreenshot,
   closeCompanionWindow,
@@ -31,8 +37,11 @@ import {
   getAppBrowserErrors,
   getCompanionSession,
   getCompanionWindowState,
+  getSettings,
+  isDesktopRuntime,
   listAppSnapshots,
   respondCompanionApproval,
+  saveSettings,
   sendCompanionMessage,
   setCompanionPinned,
   setElementPickMode,
@@ -40,10 +49,12 @@ import {
   triggerAppRebuild,
 } from "../lib/kilnApi";
 import type {
+  AiConfig,
   BrowserErrorEntry,
   CompanionSessionSnapshot,
   PickedElementInfo,
   ScreenshotCaptureResult,
+  Settings,
 } from "../lib/kilnApi";
 
 type CompanionTab = "chat" | "timeline";
@@ -91,11 +102,14 @@ export function CompanionPanel({
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiConfig | undefined>(undefined);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const switchingModelRef = useRef(false);
   const activeAppIdRef = useRef(appId);
   const sessionSeqRef = useRef(0);
   const snapshotSeqRef = useRef(0);
@@ -121,6 +135,37 @@ export function CompanionPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+    };
+  }, []);
+
+  // Load AI settings and keep live-synced with Studio via `kiln://settings-updated`.
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void getSettings()
+      .then((loaded) => {
+        if (active && mountedRef.current && loaded?.ai) {
+          setAiSettings(loaded.ai);
+        }
+      })
+      .catch(() => {});
+
+    void listen<Settings>("kiln://settings-updated", (event) => {
+      if (active && mountedRef.current && event.payload?.ai) {
+        setAiSettings(event.payload.ai);
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
     };
   }, []);
 
@@ -384,7 +429,10 @@ export function CompanionPanel({
     options?: { clearComposer?: boolean },
   ) {
     const trimmed = textToSend.trim();
-    if (!trimmed || sending) return;
+    const hasAttachedShot = Boolean(annotatedBase64 || baseCapture?.png_base64);
+    const activeMod = resolveActiveAiSelection(aiSettings).model;
+    const isVisionBlocked = !activeMod.inputs.image && hasAttachedShot;
+    if (!trimmed || sending || isVisionBlocked) return;
     setActionError(null);
     setStatusNotice(null);
     setSending(true);
@@ -480,12 +528,111 @@ export function CompanionPanel({
     }
   }
 
+  async function handleModelSelectionChange(rawValue: string) {
+    if (switchingModelRef.current) return;
+    const sepIdx = rawValue.indexOf("::");
+    if (sepIdx <= 0) return;
+    const targetProviderId = rawValue.slice(0, sepIdx);
+    const targetModelId = rawValue.slice(sepIdx + 2);
+    const currentNormalized = normalizeAiConfigForUi(aiSettings);
+    const targetProvider = currentNormalized.providers.find(
+      (p) => p.id === targetProviderId,
+    );
+    const targetModel = targetProvider?.models.find(
+      (m) => m.id === targetModelId,
+    );
+    if (!targetProvider || !targetModel) return;
+
+    const nextReasoningLevel =
+      targetModel.reasoningEnabled && targetModel.reasoningLevels.length > 0
+        ? currentNormalized.activeReasoningLevel &&
+          targetModel.reasoningLevels.some(
+            (opt) =>
+              opt.level.toLowerCase() ===
+              currentNormalized.activeReasoningLevel?.toLowerCase(),
+          )
+          ? currentNormalized.activeReasoningLevel
+          : targetModel.reasoningLevels[0]?.level ?? null
+        : null;
+
+    switchingModelRef.current = true;
+    setSwitchingModel(true);
+    setActionError(null);
+    try {
+      const payload = buildAiConfigUpdate(
+        currentNormalized.providers,
+        targetProvider.id,
+        targetModel.id,
+        nextReasoningLevel,
+      );
+      const saved = await saveSettings({ ai: payload });
+      if (mountedRef.current) {
+        setAiSettings(saved.ai);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      switchingModelRef.current = false;
+      if (mountedRef.current) {
+        setSwitchingModel(false);
+      }
+    }
+  }
+
+  async function handleReasoningLevelChange(nextLevel: string) {
+    if (switchingModelRef.current) return;
+    const currentNormalized = normalizeAiConfigForUi(aiSettings);
+    switchingModelRef.current = true;
+    setSwitchingModel(true);
+    setActionError(null);
+    try {
+      const payload = buildAiConfigUpdate(
+        currentNormalized.providers,
+        currentNormalized.activeProviderId,
+        currentNormalized.activeModelId,
+        nextLevel || null,
+      );
+      const saved = await saveSettings({ ai: payload });
+      if (mountedRef.current) {
+        setAiSettings(saved.ai);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      switchingModelRef.current = false;
+      if (mountedRef.current) {
+        setSwitchingModel(false);
+      }
+    }
+  }
+
   const isBusy =
     session?.status === "running" ||
     session?.status === "awaiting_approval" ||
     session?.status === "rebuilding";
   const displayScreenshot = annotatedBase64 ?? baseCapture?.png_base64 ?? null;
   const pickDisabled = session?.kind === "native_gui" || !pickSupported;
+
+  const normalizedAi = normalizeAiConfigForUi(aiSettings);
+  const {
+    provider: activeProvider,
+    model: activeModel,
+    reasoningLevel: activeReasoningLevel,
+  } = resolveActiveAiSelection(aiSettings);
+  const hasAttachedScreenshot = Boolean(displayScreenshot);
+  const visionBlocked = !activeModel.inputs.image && hasAttachedScreenshot;
+  const activeReasoningValue =
+    activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0
+      ? activeModel.reasoningLevels.find(
+          (opt) =>
+            opt.level.toLowerCase() ===
+            (activeReasoningLevel ?? "").toLowerCase(),
+        )?.level ?? activeModel.reasoningLevels[0].level
+      : "";
 
   return (
     <div
@@ -699,7 +846,7 @@ export function CompanionPanel({
               }}
             >
               {capturing ? (
-                <RefreshIcon className="h-3 w-3 animate-spin" />
+                <RefreshIcon className="h-3 w-3 motion-safe:animate-spin" />
               ) : (
                 <CameraIcon className="h-3 w-3" />
               )}
@@ -1059,7 +1206,7 @@ export function CompanionPanel({
                   }}
                 >
                   {rebuilding ? (
-                    <RefreshIcon className="h-3 w-3 animate-spin" />
+                    <RefreshIcon className="h-3 w-3 motion-safe:animate-spin" />
                   ) : (
                     <HammerIcon className="h-3 w-3" />
                   )}
@@ -1231,7 +1378,7 @@ export function CompanionPanel({
                 className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold"
                 style={{ color: "var(--kiln-accent)" }}
               >
-                <RefreshIcon className="h-3 w-3 animate-spin" />
+                <RefreshIcon className="h-3 w-3 motion-safe:animate-spin" />
                 <span>{t("companion.chat.roleAssistant")}</span>
               </p>
               <p className="whitespace-pre-wrap break-words leading-relaxed">
@@ -1345,6 +1492,90 @@ export function CompanionPanel({
             )}
           </div>
 
+          {visionBlocked && (
+            <div
+              role="alert"
+              className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+              style={{
+                borderColor: "var(--kiln-amber)",
+                backgroundColor: "var(--kiln-amber-soft)",
+                color: "var(--kiln-amber)",
+              }}
+            >
+              <div className="flex min-w-0 items-start gap-1.5">
+                <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 break-words">
+                  {t("companion.modelSwitcher.visionDisabledHint", {
+                    model: activeModel.displayName || activeModel.id,
+                  })}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBaseCapture(null);
+                  setAnnotatedBase64(null);
+                  setAnnotatorOpen(false);
+                }}
+                className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition hover:bg-[var(--kiln-surface)]"
+                style={{
+                  borderColor: "var(--kiln-amber)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-amber)",
+                }}
+              >
+                {t("companion.modelSwitcher.removeScreenshot")}
+              </button>
+            </div>
+          )}
+
+          {/* Compact Model & Reasoning Quick Switcher */}
+          <div className="mb-2 flex min-w-0 items-center gap-1.5">
+            <select
+              aria-label={t("companion.modelSwitcher.label")}
+              disabled={isBusy || switchingModel}
+              value={`${activeProvider.id}::${activeModel.id}`}
+              onChange={(e) => void handleModelSelectionChange(e.target.value)}
+              className="kiln-input min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-[11px] font-medium disabled:opacity-60"
+              style={{
+                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--kiln-bg)",
+              }}
+            >
+              {normalizedAi.providers.map((p) => (
+                <optgroup key={p.id} label={p.displayName || p.id}>
+                  {p.models.map((m) => (
+                    <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
+                      {m.displayName || m.id}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+
+            {activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0 && (
+              <select
+                aria-label={t("companion.modelSwitcher.reasoningLabel")}
+                disabled={isBusy || switchingModel}
+                value={activeReasoningValue}
+                onChange={(e) => void handleReasoningLevelChange(e.target.value)}
+                className="kiln-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"
+                style={{
+                  borderColor: "var(--kiln-border)",
+                  backgroundColor: "var(--kiln-bg)",
+                }}
+              >
+                {activeModel.reasoningLevels.map((opt) => (
+                  <option key={opt.level} value={opt.level}>
+                    {opt.level.toLowerCase() === "off"
+                      ? t("companion.modelSwitcher.reasoningOff")
+                      : opt.level}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
           <div className="flex items-end gap-2">
             <label htmlFor={composerId} className="visually-hidden">
               {t("companion.chat.composerLabel")}
@@ -1382,7 +1613,7 @@ export function CompanionPanel({
             ) : (
               <button
                 type="submit"
-                disabled={sending || !prompt.trim()}
+                disabled={sending || !prompt.trim() || visionBlocked}
                 className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs font-semibold transition disabled:opacity-50"
                 style={{
                   backgroundColor: "var(--kiln-accent)",
@@ -1390,7 +1621,7 @@ export function CompanionPanel({
                 }}
               >
                 {sending ? (
-                  <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
+                  <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
                 ) : (
                   <SendIcon className="h-3.5 w-3.5" />
                 )}

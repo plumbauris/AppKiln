@@ -80,6 +80,7 @@ export function AiSettingsModal({
       lightDismiss
       labelledBy={titleId}
       initialFocusRef={titleRef}
+      panelStyle={{ maxWidth: "min(780px, 100%)" }}
       onClose={onClose}
     >
       <div
