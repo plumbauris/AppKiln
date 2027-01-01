@@ -94,7 +94,7 @@ export function buildDiagnosticsSummary(
 ): string {
   const appName = input.appMeta?.appName ?? "AppKiln";
   const version =
-    input.appMeta?.version ?? input.updateState?.currentVersion ?? "0.1.0";
+    input.appMeta?.version ?? input.updateState?.currentVersion ?? "0.2.0";
   const channel =
     input.updateState?.channel ?? input.settings.updateChannel ?? "stable";
   const autoUpdate =

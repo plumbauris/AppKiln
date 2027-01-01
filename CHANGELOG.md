@@ -3,6 +3,28 @@
 All notable changes to **AppKiln（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
 
+## [0.2.0] - 2027-01-01
+
+### 中文摘要
+
+AppKiln v0.2 体验升级版，落地 **M5 桌面原生融入、产品主页重设计、全局主页 AI 助手、动态多服务商 AI 目录与双渠道自动更新**：
+
+- **M5 灵动顶栏胶囊、系统托盘与壁纸动态玻璃**：新增无边框顶栏悬浮灵动胶囊（自动贴边收缩、鼠标靠近动态展开图标、全屏自动避让、窗口位置与屏幕记忆）与 Windows 系统托盘常驻托管（主页关闭最小化至托盘、支持开机自启）；新增桌面壁纸主色提取与动态玻璃主题（可在「壁纸动态玻璃」与「暖陶白」间切换）；装配完成及首次启动自动提取并缓存应用 `.kiln/icon.ico`；新增实时依赖下载/安装明细进度条与自定义独立应用下载目录及浮窗状态提醒。
+- **产品主页重设计与设置中心**：推出全新 Omni 搜索/直导命令栏、应用卡片筛选与精选工坊主视图，以及分区式设置中心（常规与环境、AI 模型、外观与胶囊、运行时与存储、高级与诊断、关于）；支持一键按键录制自定义全局呼出快捷键与 1–8 px 沙盒微框滑块自定义。
+- **全局主页 AI 助手**：主界面右上角常驻可展开的「软陶主页助手」侧栏（支持 `Ctrl+J` 快捷键与按单应用聚焦上下文），具备流式对话、运行时/磁盘/日志排查工具调用、高风险操作审批卡与失败应用一键「AI 排查」入口；同步修复 Flatnotes 配方启动入口与纯数据目录预创建。
+- **零预设多服务商 AI 模型目录与实时动态拉取**：默认零服务商、零写死模型空态，按需从 7 个常用模板（OpenAI / Anthropic / Google Gemini / DeepSeek / OpenRouter / SiliconFlow / Ollama）或自定义 OpenAI 兼容端点添加；填写 API Key 或本地回环地址后自动防抖实时拉取 `/models` 可用列表，支持搜索过滤与即勾即用，保留手动添加、思考/推理深度档位配置及兼容 WebView2 的 Pointer Events 拖拽与键盘 `↑`/`↓` 排序。
+- **设置「关于」页与双渠道自动更新**：新增基于 GitHub Releases API 的零新增依赖更新引擎，支持**正式版（Stable）**与**预览版（Preview）**双渠道切换、自动检查与跳过指定版本、ETag 缓存、镜像代理、SHA-256（含 `asset.digest` / `SHA256SUMS.txt`）与 PE 头部校验、安全拉起 NSIS 安装包及运行中应用关闭确认，并提供不含敏感信息的一键诊断摘要复制。
+
+### English Summary
+
+AppKiln v0.2 desktop experience release, adding **M5 floating pill & wallpaper glass, Studio Home redesign, Home AI Assistant, dynamic multi-provider AI catalog, and dual-channel auto-update**:
+
+- **M5 Floating Top Pill, System Tray & Wallpaper Dynamic Glass**: Frameless top-edge floating pill with auto-hide hover expansion, fullscreen auto-avoidance, and remembered window bounds; Windows system tray keep-alive (minimize Studio to tray on close, optional autostart); desktop wallpaper palette extraction with dynamic glass theme (`WallpaperDynamic` / `WarmClay`); automatic `.kiln/icon.ico` extraction on onboarding and first launch; real-time dependency install progress breakdown plus customizable per-app download folder and download toast status.
+- **Studio Home Redesign & Settings Center**: Omni command bar (search/paste URL/path), filterable My Apps grid + Curated Gallery home layout, and structured Settings Center (General, AI Models, Appearance & Pill, Runtimes & Storage, Advanced & Diagnostics, About) with interactive global hotkey recording and customizable 1–8 px sandbox border width slider.
+- **Global Home AI Assistant**: Dockable side-drawer Studio Assistant (`Ctrl+J`, optional single-app focus context) with streaming replies, runtime/storage/log diagnostic tools, high-risk approval cards, and one-click "AI Troubleshoot" entry on failed apps; fixed Flatnotes entry command and plain user-data directory initialization.
+- **Zero-Default Multi-Provider AI Catalog & Live Model Discovery**: Clean zero-provider / zero-model default onboarding with 7 quick presets (OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, SiliconFlow, Ollama) and custom OpenAI-compatible endpoints; automatic debounced `/models` discovery after entering an API key or loopback URL with searchable instant-toggle selection, manual model add, reasoning tiers, and WebView2-native Pointer Events drag + `↑`/`↓` keyboard reordering.
+- **Settings "About" Page & Dual-Channel Auto-Update**: Zero-new-dependency GitHub Releases updater supporting **Stable** and **Preview** channels, automatic background checks, skip-version tracking, ETag caching, mirror proxy support, SHA-256 (`asset.digest` / `SHA256SUMS.txt`) + PE header verification, safe NSIS installer launch with running-app confirmation, and secret-free one-click diagnostics copy.
+
 ## [0.1.0] - 2026-12-31
 
 ### 中文摘要

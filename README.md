@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Version](https://img.shields.io/badge/Release-v0.1.0-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v0.2.0-green.svg)](./CHANGELOG.md)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.1.0 已完成 M0–M4 核心链路与 NSIS 安装包构建脚本。** 仓库暂不直接托管预编译安装包，可通过 `pnpm run bundle:nsis` 在本机一键构建当前用户版 NSIS 安装包。完整功能演进见 [更新日志](./CHANGELOG.md)。
+> **AppKiln v0.2.0 已完成 M0–M5 核心链路、主页 AI 助手、多服务商动态模型目录与双渠道自动更新，并支持一键构建 NSIS 安装包。** 可通过 `pnpm run bundle:nsis` 在本机生成当前用户版 NSIS 安装包与 `SHA256SUMS.txt`。完整功能演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 AppKiln（软陶）？
 
@@ -29,7 +29,7 @@
 
 ## 快速开始（NSIS 安装包）
 
-AppKiln v0.1 使用 Tauri v2 NSIS 安装包分发（当前可通过源码执行 `pnpm run bundle:nsis` 生成 `target/release/bundle/nsis/*-setup.exe`）：
+AppKiln v0.2 使用 Tauri v2 NSIS 安装包分发（可通过源码执行 `pnpm run bundle:nsis` 生成 `target/release/bundle/nsis/*-setup.exe` 与 `SHA256SUMS.txt`）：
 
 1. **免管理员安装**：采用 `currentUser` 模式安装到当前用户目录，无需 UAC 提权。
 2. **双语向导**：安装器内置 **简体中文 / English** 语言选择对话框（`displayLanguageSelector`）。
@@ -68,11 +68,15 @@ AppKiln v0.1 使用 Tauri v2 NSIS 安装包分发（当前可通过源码执行 
 
 | 场景 | 快捷键 | 作用 |
 | :--- | :--- | :--- |
+| 全局桌面（可在设置中自定义录制） | `Alt+Shift+K`（默认） | 呼出或切换到软陶主页 |
+| 软陶主页（Studio） | `Ctrl+J`（或 `Cmd+J`） | 展开 / 收起全局「软陶主页助手」侧栏 |
+| 设置页 / 各类浮层 | `Esc` | 返回主页或关闭顶层弹窗 |
+| AI 模型目录拖拽手柄（`≡`） | `↑` / `↓`（拖拽中 `Esc` 撤销） | 调整模型排序 |
 | Web 应用窗口（`bridge_script.js`） | `Alt+K` | 唤起 / 切换磁吸伴生窗 `Kiln Companion` |
 | Web 元素点选模式 | `Esc` | 退出元素点选模式 |
 | 截屏标注画板（`ScreenshotAnnotator`） | `R` / `B` | 切换矩形框选（Box） / 自由画笔（Brush）工具 |
 | 截屏标注画板 | `Ctrl+Z`（或 `Cmd+Z`） | 撤销上一笔标注 |
-| Companion 输入框 | `Enter` / `Ctrl+Enter` | 发送消息（`Shift+Enter` 换行） |
+| 主页助手 / Companion 输入框 | `Enter`（`Shift+Enter` 换行） | 发送消息 |
 | 导入弹窗 / Companion 页签 | `←` / `→` / `Home` / `End` | 键盘切换页签 |
 
 ---
@@ -97,7 +101,9 @@ AppKiln v0.1 使用 Tauri v2 NSIS 安装包分发（当前可通过源码执行 
 | **永久稳定 Origin，本地数据不丢失** | 内置本地网关与动态 PAC，为每个 Web 应用分配永久免端口虚拟域名 `http://<app-id>.kiln.local/`，根治动态端口变化导致 `localStorage` / `IndexedDB` 重启清空的问题。 |
 | **代码与数据双轨安全回滚** | 源码由独立的 Shadow Git（`.kiln/history.git`）管理，回滚严格按变更差量清理；改造前自动对用户运行数据与 WebView2 本地存储做轻量冷备。 |
 | **确定性风控与密钥零泄露** | AI 工具调用 100% 经过 Rust 侧 **Tool Policy Gate**（写路径硬边界 + 绿/黄/红三级人话风险审批）；进程树受 **Windows Job Object** 强回收；每应用独立 **DPAPI** 密钥库 + 可选本地临时 Token BYOK 代理，日志流实时脱敏。 |
-| **开放三协议 BYOK + 本地与国内适配** | 原生流式支持 **OpenAI 兼容（含 DeepSeek、OpenRouter、本地 Ollama / LM Studio 等）/ Anthropic / Gemini**；内置中英双语 i18n、系统代理继承与镜像回退。 |
+| **灵动顶栏胶囊、托盘与动态玻璃** | 顶部无边框悬浮灵动胶囊（贴边收缩、鼠标悬停动态展开应用图标、全屏自动隐藏）、系统托盘托管与壁纸动态取色玻璃主题；支持自定义快捷键录制、1–8 px 沙盒微框及独立应用下载目录配置。 |
+| **主页 AI 助手与双渠道自动更新** | 主界面常驻「软陶主页助手」协助巡检环境、诊断失败装配并安全审批修复；设置「关于」页内置 GitHub Releases 正式版 / 预览版双渠道自动更新（含 SHA-256 校验与一键复制脱敏诊断摘要）。 |
+| **零预设多服务商动态模型目录** | 默认零服务商零模型空态，按需添加 OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter / SiliconFlow / Ollama 或自定义端点；填密后自动实时拉取可用模型并即勾即用，支持推理档位与拖拽排序。 |
 
 ---
 
@@ -111,12 +117,12 @@ AppKiln/
 │   ├── kiln-sandbox/     # SandboxDriver Trait、WinUserlandSandbox、便携运行时、Job Object
 │   ├── kiln-gateway/     # 本地反向代理、动态 PAC、固化静态托管、BYOK 临时 Token 代理
 │   ├── kiln-snapshot/    # Shadow Git 安全差量回滚 & 三桶运行数据冷备
-│   ├── kiln-agent/       # 三协议流式 LLM、Onboarding/Customizer Agent、Tool Policy Gate
-│   ├── kiln-window/      # WebView2 宿主集成、原生窗追踪（无 DLL 注入）、WGC 截屏
-│   └── kiln-host/        # 固化安装、AppUserModelID 快捷方式、一键零残留卸载与缓存回收
+│   ├── kiln-agent/       # 三协议流式 LLM、Onboarding/Customizer/Studio 主页助手、依赖实时进度与 Tool Policy Gate
+│   ├── kiln-window/      # WebView2 宿主集成、原生窗追踪（无 DLL 注入）、WGC 截屏、灵动胶囊几何与壁纸取色
+│   └── kiln-host/        # 固化安装、AppUserModelID 快捷方式、开机自启、GitHub Releases 双渠道更新与缓存回收
 ├── apps/
-│   ├── appkilnd/         # 按需启动、闲时自退的轻量守护进程（单写协调者）
-│   ├── appkiln-studio/   # Tauri v2 桌面端（主控台 Studio + 磁吸伴生窗 Companion）与 NSIS 打包配置
+│   ├── appkilnd/         # 按需启动、闲时自退的轻量守护进程（单写协调者、主页助手与更新协调器）
+│   ├── appkiln-studio/   # Tauri v2 桌面端（主页 Studio、灵动胶囊 Pill、系统托盘与伴生窗 Companion）及 NSIS 打包配置
 │   ├── appkiln-runner/   # 独立应用窗口壳（WebView2 进程 / 原生窗微框覆盖层）
 │   ├── appkiln-launcher/ # 极小 Win32 GUI 启动器（快捷方式直启、单实例聚焦、--shutdown-daemon 静默停服）
 │   └── web-ui/           # React + TypeScript + Vite + Tailwind + i18next
@@ -160,9 +166,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-nsis.ps1 -KeepStaged
 
 - **目标平台**：Windows 10 1903+ / Windows 11（x64，完整兼容家庭版，依赖系统内置或 Evergreen WebView2 Runtime）。
 - **诚实的安全边界声明**：
-  - v0.1 的 `WinUserlandSandbox` 定位为**「防宿主机污染 + 防 AI 越界误操作 + 防僵尸进程残留」**。它坚持**零内核驱动、零 DLL 注入**（避免杀毒误报与目标程序崩溃），运行中的应用仍使用当前普通用户权限令牌，因此**并非**用于对抗恶意零日攻击的强安全沙盒。
+  - 当前版本的 `WinUserlandSandbox` 定位为**「防宿主机污染 + 防 AI 越界误操作 + 防僵尸进程残留」**。它坚持**零内核驱动、零 DLL 注入**（避免杀毒误报与目标程序崩溃），运行中的应用仍使用当前普通用户权限令牌，因此**并非**用于对抗恶意零日攻击的强安全沙盒。
   - 架构层已抽象可插拔的 `SandboxDriver` Trait，后续将平滑支持 WSL2 MicroVM、云沙盒及跨平台强隔离后端。
-- **v0.1 暂不支持的项目类型**：需要本地重编译工具链的项目（C/C++、Rust、Go、C#、MSVC/CMake/`node-gyp`、`nvcc`）、强依赖 Docker / Postgres / Redis / K8s 的后端栈，以及完整 Electron 源码二次构建。
+- **当前暂不支持的项目类型**：需要本地重编译工具链的项目（C/C++、Rust、Go、C#、MSVC/CMake/`node-gyp`、`nvcc`）、强依赖 Docker / Postgres / Redis / K8s 的后端栈，以及完整 Electron 源码二次构建。
 
 ---
 

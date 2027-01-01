@@ -25,7 +25,7 @@ async fn webview2_preserves_local_storage_across_gateway_and_port_restart() {
             "--url", &GatewayServer::app_origin("persist1"),
             "--user-data-dir", &wv_data.to_string_lossy(),
             "--pac-url", &gw1.pac_url(),
-            "--smoke-script", "localStorage.setItem('kiln_k', 'clay-42'); window.ipc.postMessage(location.origin + '|' + localStorage.getItem('kiln_k'));",
+            "--smoke-script", "localStorage.setItem('kiln_k', 'clay-42'); setTimeout(function(){ window.ipc.postMessage(location.origin + '|' + localStorage.getItem('kiln_k')); }, 500);",
             "--smoke-output", &out1.to_string_lossy(),
         ])
         .status()

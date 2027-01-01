@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Version](https://img.shields.io/badge/Release-v0.1.0-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v0.2.0-green.svg)](./CHANGELOG.md)
 
 [简体中文](./README.md) | **English**
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.1.0 completes milestones M0–M4 and includes the Tauri v2 NSIS installer packaging pipeline.** Prebuilt installers are not yet hosted in this repository; run `pnpm run bundle:nsis` on Windows to build a per-user NSIS installer locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
+> **AppKiln v0.2.0 completes milestones M0–M5, Studio Home AI Assistant, zero-default multi-provider live model discovery, dual-channel auto-update, and the Tauri v2 NSIS installer pipeline.** Run `pnpm run bundle:nsis` on Windows to build a per-user NSIS installer and `SHA256SUMS.txt` locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
 
 ## What Is AppKiln?
 
@@ -29,7 +29,7 @@ Most modern software arrives like fired porcelain—frozen into whatever shape i
 
 ## Quick Start (NSIS Installer)
 
-AppKiln v0.1 packages as a Tauri v2 NSIS installer (built locally via `pnpm run bundle:nsis` into `target/release/bundle/nsis/*-setup.exe`):
+AppKiln v0.2 packages as a Tauri v2 NSIS installer (built locally via `pnpm run bundle:nsis` into `target/release/bundle/nsis/*-setup.exe` with `SHA256SUMS.txt`):
 
 1. **No-admin installation**: Uses `currentUser` install mode—no UAC elevation required.
 2. **Bilingual wizard**: Bundles **Simplified Chinese (`SimpChinese`)** and **English** with `displayLanguageSelector` enabled.
@@ -68,11 +68,15 @@ Grounded in [recipes/curated/catalog.json](./recipes/curated/catalog.json) and `
 
 | Context | Shortcut | Action |
 | :--- | :--- | :--- |
+| Global desktop (customizable in Settings) | `Alt+Shift+K` (default) | Open or focus AppKiln Studio Home |
+| Studio Home | `Ctrl+J` (or `Cmd+J`) | Toggle the Home AI Assistant side drawer |
+| Settings / Overlays | `Esc` | Return to Home or close the topmost overlay |
+| AI model catalog drag handle (`≡`) | `↑` / `↓` (`Esc` cancels active drag) | Reorder models |
 | Web app window (`bridge_script.js`) | `Alt+K` | Open / toggle magnetically docked `Kiln Companion` |
 | Web element picker mode | `Esc` | Exit element picker mode |
 | Screenshot annotator (`ScreenshotAnnotator`) | `R` / `B` | Switch between Box and Brush tools |
 | Screenshot annotator | `Ctrl+Z` (or `Cmd+Z`) | Undo last annotation stroke |
-| Companion composer | `Enter` / `Ctrl+Enter` | Send prompt (`Shift+Enter` inserts newline) |
+| Home Assistant / Companion composer | `Enter` (`Shift+Enter` for newline) | Send prompt |
 | Import modal / Companion tabs | `←` / `→` / `Home` / `End` | Navigate tabs with keyboard |
 
 ---
@@ -97,7 +101,9 @@ Grounded in [recipes/curated/catalog.json](./recipes/curated/catalog.json) and `
 | **Permanent Origin, Persistent Data** | A local gateway + dynamic PAC routes every Web app to a permanent portless origin (`http://<app-id>.kiln.local/`), eliminating port-drift resets of `localStorage` and `IndexedDB` across restarts. |
 | **Dual-Track Code & Data Rollback** | Source history lives in an isolated Shadow Git repo (`.kiln/history.git`) without polluting upstream `.git`. Rollback computes exact file deltas (never blind `git clean -fd`), while runtime user data and WebView2 storage are backed up before edits. |
 | **Deterministic Guardrails & Secret Isolation** | Every AI tool call passes through a Rust **Tool Policy Gate** (strict write-path confinement + green/yellow/red plain-language approval). App process trees are reclaimed via **Windows Job Objects**. Per-app **DPAPI** vaults + revocable local BYOK proxy tokens ensure real API keys never leak to third-party sandboxes or logs. |
-| **Open Multi-Provider BYOK & i18n** | Native streaming providers for **OpenAI-compatible (including Ollama / LM Studio), Anthropic, and Gemini** APIs, with bilingual English/Chinese UI, system proxy inheritance, and mirror fallback. |
+| **Floating Top Pill, Tray & Dynamic Glass** | Frameless top-edge floating pill (auto-hide hover expansion with app icons, fullscreen auto-avoidance), Windows system tray keep-alive, wallpaper-extracted dynamic glass theming, interactive hotkey recording, customizable 1–8 px sandbox border, and configurable app download folder. |
+| **Home AI Assistant & Dual-Channel Auto-Update** | Dockable Studio Home AI Assistant for runtime inspection, failed-onboarding diagnostics, and approval-gated repairs; Settings "About" page with Stable & Preview GitHub Releases auto-update (SHA-256 verified) and secret-free diagnostics copy. |
+| **Zero-Default Live Multi-Provider AI Catalog** | Clean zero-provider / zero-model defaults with 7 presets (OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, SiliconFlow, Ollama) and custom endpoints; automatic debounced `/models` discovery on key/loopback entry, instant-toggle checkboxes, reasoning tiers, and WebView2 Pointer Events drag reordering. |
 
 ---
 
@@ -111,12 +117,12 @@ AppKiln/
 │   ├── kiln-sandbox/     # SandboxDriver trait, WinUserlandSandbox, portable runtimes, Job Objects
 │   ├── kiln-gateway/     # Local reverse proxy, dynamic PAC, static hosting, local BYOK token proxy
 │   ├── kiln-snapshot/    # Shadow Git delta rollback & three-bucket user-data backup manager
-│   ├── kiln-agent/       # Streaming LLM providers, Onboarding/Customizer agents, Tool Policy Gate
-│   ├── kiln-window/      # WebView2 host bridge, DLL-free native window tracker, WGC capture
-│   └── kiln-host/        # Managed install, AppUserModelID shortcuts, zero-residue uninstall & Disk Saver
+│   ├── kiln-agent/       # Streaming LLM providers, Onboarding/Customizer/Studio Assistants, dep progress & Tool Policy Gate
+│   ├── kiln-window/      # WebView2 host bridge, DLL-free native tracker, WGC capture, pill geometry & wallpaper theming
+│   └── kiln-host/        # Managed install, AUMID shortcuts, autostart, GitHub Releases dual-channel updater & Disk Saver
 ├── apps/
-│   ├── appkilnd/         # On-demand lightweight daemon (auto-exits when idle, single registry writer)
-│   ├── appkiln-studio/   # Tauri v2 desktop app (Studio console + Companion window) & NSIS packaging config
+│   ├── appkilnd/         # On-demand lightweight daemon (single registry writer, Studio Assistant & update coordinator)
+│   ├── appkiln-studio/   # Tauri v2 desktop app (Studio Home, floating Pill, system tray & Companion) + NSIS packaging
 │   ├── appkiln-runner/   # Standalone app window shell (WebView2 runner / native overlay host)
 │   ├── appkiln-launcher/ # Minimal Win32 GUI launcher (direct launch, single-instance focus, --shutdown-daemon)
 │   └── web-ui/           # React + TypeScript + Vite + Tailwind + i18next
@@ -160,9 +166,9 @@ Outputs are written to `target/release/bundle/nsis/`:
 
 - **Target OS**: Windows 10 1903+ / Windows 11 (x64, Home edition compatible, Evergreen WebView2 Runtime).
 - **Honest Isolation Boundary**:
-  - v0.1 ships `WinUserlandSandbox`, designed to **prevent host pollution, constrain AI mistakes, and eliminate zombie processes**—with **zero kernel drivers and zero DLL injection** (avoiding AV false positives and app crashes). Third-party apps still execute under the current standard user token, so v0.1 is **not** a hardened sandbox for untrusted adversarial malware.
+  - Current releases ship `WinUserlandSandbox`, designed to **prevent host pollution, constrain AI mistakes, and eliminate zombie processes**—with **zero kernel drivers and zero DLL injection** (avoiding AV false positives and app crashes). Third-party apps still execute under the current standard user token, so this is **not** a hardened sandbox for untrusted adversarial malware.
   - The pluggable `SandboxDriver` trait is designed for future strong-isolation backends (such as WSL2 MicroVMs, cloud sandboxes, and cross-platform drivers).
-- **Out of Scope for v0.1**: Heavy native-compilation repos (C/C++, Rust, Go, C#, MSVC/CMake/`node-gyp`, `nvcc`), Docker/Postgres/Redis/K8s stacks, and full Electron source rebuilds.
+- **Currently Out of Scope**: Heavy native-compilation repos (C/C++, Rust, Go, C#, MSVC/CMake/`node-gyp`, `nvcc`), Docker/Postgres/Redis/K8s stacks, and full Electron source rebuilds.
 
 ---
 
