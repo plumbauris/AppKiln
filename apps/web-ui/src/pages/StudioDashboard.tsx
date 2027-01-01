@@ -42,6 +42,8 @@ import type {
 } from "../lib/homeView";
 import {
   cancelOnboarding,
+  disableWidget,
+  enableWidget,
   extractErrorMessage,
   formatBytes,
   getAppLogs,
@@ -58,8 +60,11 @@ import {
   launchApp,
   listApps,
   listRecipes,
+  listWidgets,
   openCompanionWindow,
   retryOnboarding,
+  setWidgetLayer,
+  setWidgetLocked,
   stopApp,
   takePendingStudioAction,
 } from "../lib/kilnApi";
@@ -86,6 +91,8 @@ import type {
   UninstallAppResult,
   UpdateShortcutsResult,
   UpdateStateSnapshot,
+  WidgetLayer,
+  WidgetSummary,
 } from "../lib/kilnApi";
 import { reconcileStartedJobFromAssistant } from "../lib/studioAssistant";
 import { EVENT_THEME_UPDATED } from "../lib/theme";
@@ -96,6 +103,16 @@ const APP_FILTER_ORDER: readonly AppFilterTab[] = [
   "ready",
   "pending",
 ] as const;
+
+const WIDGET_SURFACE_HINT_STORAGE_KEY = "appkiln.widgetSurfaceHintDismissed";
+
+function indexWidgetsByApp(list: readonly WidgetSummary[]): Record<string, WidgetSummary> {
+  const map: Record<string, WidgetSummary> = {};
+  for (const item of list) {
+    map[item.app_id] = item;
+  }
+  return map;
+}
 
 interface StudioDashboardProps {
   status: DaemonStatus;
@@ -183,6 +200,8 @@ export function StudioDashboard({
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
   const [iconsByApp, setIconsByApp] = useState<Record<string, string | null>>({});
+  const [widgetsByApp, setWidgetsByApp] = useState<Record<string, WidgetSummary>>({});
+  const [showWidgetSurfaceHint, setShowWidgetSurfaceHint] = useState(false);
   const [jobTracking, setJobTracking] = useState<OnboardingJobTrackingState>({
     activeJobsByApp: {},
     lastJobsByApp: {},
@@ -356,6 +375,17 @@ export function StudioDashboard({
     );
   }, []);
 
+  const refreshWidgets = useCallback(async () => {
+    try {
+      const list = await listWidgets();
+      if (mountedRef.current) {
+        setWidgetsByApp(indexWidgetsByApp(list));
+      }
+    } catch {
+      // Non-fatal: widget state refreshes on next interaction or poll.
+    }
+  }, []);
+
   const refreshApps = useCallback(async () => {
     const seq = ++appsSeqRef.current;
     try {
@@ -421,10 +451,11 @@ export function StudioDashboard({
 
   useEffect(() => {
     void refreshApps();
+    void refreshWidgets();
     void refreshSummary();
     void refreshStorage();
     void refreshRecipes();
-  }, [refreshApps, refreshSummary, refreshStorage, refreshRecipes]);
+  }, [refreshApps, refreshWidgets, refreshSummary, refreshStorage, refreshRecipes]);
 
   // Load app metadata & update state on desktop, and recapture after the daemon's 8s startup check.
   useEffect(() => {
@@ -603,8 +634,13 @@ export function StudioDashboard({
       ),
     [apps],
   );
+  const hasActiveWidget = useMemo(
+    () => Object.values(widgetsByApp).some((w) => w.active),
+    [widgetsByApp],
+  );
   const shouldPoll =
     status.running_apps.length > 0 ||
+    hasActiveWidget ||
     hasPendingAppState ||
     Object.keys(activeJobsByApp).length > 0 ||
     pillPendingApprovals.length > 0;
@@ -623,11 +659,15 @@ export function StudioDashboard({
         getDaemonStatus(),
         listApps(),
         getPillSummary(),
+        listWidgets(),
       ])
-        .then(([statusRes, appsRes, summaryRes]) => {
+        .then(([statusRes, appsRes, summaryRes, widgetsRes]) => {
           if (!active || !mountedRef.current) return;
           if (statusRes.status === "fulfilled") {
             onStatusChange(statusRes.value);
+          }
+          if (widgetsRes.status === "fulfilled") {
+            setWidgetsByApp(indexWidgetsByApp(widgetsRes.value));
           }
 
           let importingIds: Set<string> | undefined;
@@ -720,10 +760,18 @@ export function StudioDashboard({
     setActionError(null);
     onRefresh();
     void refreshApps();
+    void refreshWidgets();
     void refreshSummary();
     void refreshStorage();
     void refreshRecipes();
-  }, [onRefresh, refreshApps, refreshSummary, refreshStorage, refreshRecipes]);
+  }, [
+    onRefresh,
+    refreshApps,
+    refreshWidgets,
+    refreshSummary,
+    refreshStorage,
+    refreshRecipes,
+  ]);
 
   const handleOpenProgress = useCallback((jobId: string, appId: string) => {
     setDrawerJobId(jobId);
@@ -983,7 +1031,7 @@ export function StudioDashboard({
         if (mountedRef.current) {
           onStatusChange(nextStatus);
         }
-        await Promise.all([refreshApps(), refreshSummary()]);
+        await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
       } catch (err) {
         if (mountedRef.current) {
           setActionError(extractErrorMessage(err));
@@ -994,7 +1042,155 @@ export function StudioDashboard({
         }
       }
     },
-    [onStatusChange, refreshApps, refreshSummary],
+    [onStatusChange, refreshApps, refreshWidgets, refreshSummary],
+  );
+
+  const maybeShowWidgetSurfaceHint = useCallback(() => {
+    try {
+      if (window.localStorage.getItem(WIDGET_SURFACE_HINT_STORAGE_KEY) !== "1") {
+        setShowWidgetSurfaceHint(true);
+      }
+    } catch {
+      setShowWidgetSurfaceHint(true);
+    }
+  }, []);
+
+  const handleDismissWidgetSurfaceHint = useCallback(() => {
+    setShowWidgetSurfaceHint(false);
+    try {
+      window.localStorage.setItem(WIDGET_SURFACE_HINT_STORAGE_KEY, "1");
+    } catch {
+      // Ignore storage write failure in restricted contexts.
+    }
+  }, []);
+
+  const handleEnableWidget = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        const updated = await enableWidget(app.id);
+        if (mountedRef.current) {
+          setWidgetsByApp((prev) => ({ ...prev, [updated.app_id]: updated }));
+          maybeShowWidgetSurfaceHint();
+        }
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [
+      maybeShowWidgetSurfaceHint,
+      onStatusChange,
+      refreshApps,
+      refreshWidgets,
+      refreshSummary,
+    ],
+  );
+
+  const handleDisableWidget = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        const updated = await disableWidget(app.id);
+        if (mountedRef.current) {
+          setWidgetsByApp((prev) => ({ ...prev, [updated.app_id]: updated }));
+        }
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [onStatusChange, refreshApps, refreshWidgets, refreshSummary],
+  );
+
+  const handleToggleWidgetLayer = useCallback(
+    async (app: AppRecord, nextLayer: WidgetLayer) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        const updated = await setWidgetLayer(app.id, nextLayer);
+        if (mountedRef.current) {
+          setWidgetsByApp((prev) => ({ ...prev, [updated.app_id]: updated }));
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleToggleWidgetLocked = useCallback(
+    async (app: AppRecord, nextLocked: boolean) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        const updated = await setWidgetLocked(app.id, nextLocked);
+        if (mountedRef.current) {
+          setWidgetsByApp((prev) => ({ ...prev, [updated.app_id]: updated }));
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleSwitchWidgetToWindow = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setBusyAppId(app.id);
+      try {
+        await launchApp(app.id, true, true);
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [onStatusChange, refreshApps, refreshWidgets, refreshSummary],
   );
 
   const handleOpenCompanionById = useCallback(async (appId: string) => {
@@ -1409,6 +1605,29 @@ export function StudioDashboard({
 
           {/* 3. My Apps Section */}
           <section className="space-y-4" aria-labelledby="app-library-heading">
+            {showWidgetSurfaceHint && (
+              <div
+                role="status"
+                className="kiln-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  borderColor:
+                    "color-mix(in oklab, var(--kiln-accent) 28%, var(--kiln-border))",
+                  backgroundColor:
+                    "color-mix(in oklab, var(--kiln-accent-soft) 40%, var(--kiln-surface))",
+                }}
+              >
+                <span className="min-w-0 flex-1 leading-relaxed">
+                  {t("widgets.surfaceStorageHint")}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDismissWidgetSurfaceHint}
+                  className="kiln-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                >
+                  {t("widgets.dismissHint")}
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h1
@@ -1590,6 +1809,7 @@ export function StudioDashboard({
                       activeJobId={activeJobId}
                       viewJobId={activeJobId ?? lastJob?.jobId}
                       lastPhase={lastJob?.phase}
+                      widget={widgetsByApp[app.id] ?? null}
                       onLaunch={(target) => void handleLaunchApp(target)}
                       onStop={(target) => void handleStopApp(target)}
                       onCustomize={(target) =>
@@ -1597,6 +1817,21 @@ export function StudioDashboard({
                       }
                       onLaunchAndCustomize={(target) =>
                         void handleLaunchAndCustomize(target)
+                      }
+                      onEnableWidget={(target) =>
+                        void handleEnableWidget(target)
+                      }
+                      onDisableWidget={(target) =>
+                        void handleDisableWidget(target)
+                      }
+                      onToggleWidgetLayer={(target, nextLayer) =>
+                        void handleToggleWidgetLayer(target, nextLayer)
+                      }
+                      onToggleWidgetLocked={(target, nextLocked) =>
+                        void handleToggleWidgetLocked(target, nextLocked)
+                      }
+                      onSwitchWidgetToWindow={(target) =>
+                        void handleSwitchWidgetToWindow(target)
                       }
                       onInstall={(target) =>
                         setInstallTarget({ app: target, mode: "install" })

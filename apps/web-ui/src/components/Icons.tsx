@@ -613,3 +613,38 @@ export function ShieldCheckIcon({ className = "h-4 w-4", ...props }: IconProps) 
     </svg>
   );
 }
+
+export function LockIcon({
+  locked = true,
+  className = "h-4 w-4",
+  ...props
+}: IconProps & { locked?: boolean }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
+      <rect
+        x="4.2"
+        y="9"
+        width="11.6"
+        height="8"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.7"
+      />
+      {locked ? (
+        <path
+          d="M7 9V6.5a3 3 0 0 1 6 0V9"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+      ) : (
+        <path
+          d="M7 9V6.5a3 3 0 0 1 5.6-1.5"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}

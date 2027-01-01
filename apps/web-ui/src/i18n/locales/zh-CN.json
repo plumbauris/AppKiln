@@ -297,7 +297,8 @@
     "badges": {
       "byok": "BYOK 代理",
       "apiKeyRequired": "需 API Key",
-      "staticBuild": "静态托管"
+      "staticBuild": "静态托管",
+      "desktopWidget": "桌面小组件"
     },
     "fields": {
       "recipeLabel": "选择精选开源配方",
@@ -1160,5 +1161,24 @@
       "dataDirUnconfigured": "尚未配置",
       "openDataDir": "打开数据目录"
     }
+  },
+  "widgets": {
+    "badge": {
+      "pinnedDesktop": "贴在桌面",
+      "pinnedTop": "悬浮置顶",
+      "backendService": "含后台服务"
+    },
+    "actions": {
+      "pinToDesktop": "贴到桌面",
+      "unpinFromDesktop": "收起小组件",
+      "switchToWindow": "切为独立窗口",
+      "setTop": "悬浮置顶",
+      "setDesktop": "贴回桌面",
+      "lock": "锁定位置",
+      "unlock": "解锁位置"
+    },
+    "backendHintShort": "含后台服务，常驻会额外占用后台内存",
+    "surfaceStorageHint": "小组件模式与独立窗口共享应用 data/ 目录中的业务文件，但浏览器缓存（localStorage / IndexedDB）各自独立保存。",
+    "dismissHint": "知道了"
   }
 }

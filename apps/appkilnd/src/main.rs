@@ -4,6 +4,7 @@ mod daemon;
 mod jobs;
 mod studio_assistant;
 mod updater;
+mod widget_host;
 mod window_hub;
 
 use daemon::DaemonConfig;

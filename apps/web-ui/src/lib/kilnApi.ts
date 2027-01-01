@@ -419,6 +419,7 @@ export interface BuiltinTemplateInfo {
   description_zh: string;
   description_en: string;
   kind: AppKind;
+  is_widget?: boolean;
 }
 
 export type RecipeCategory =
@@ -728,6 +729,8 @@ export interface LaunchAppResult {
   runner_pid?: number;
   root_pid: number;
   serve_mode?: ServeMode;
+  surface?: string;
+  widget_focused?: boolean;
 }
 
 export interface AppSecretStatus {
@@ -862,8 +865,13 @@ export async function listApps(): Promise<AppRecord[]> {
 export async function launchApp(
   appId: string,
   openWindow = true,
+  switchToWindow = false,
 ): Promise<LaunchAppResult> {
-  return invoke<LaunchAppResult>("launch_app", { appId, openWindow });
+  return invoke<LaunchAppResult>("launch_app", {
+    appId,
+    openWindow,
+    switchToWindow: switchToWindow ? true : null,
+  });
 }
 
 export async function stopApp(appId: string): Promise<{ ok: boolean }> {
@@ -1565,12 +1573,49 @@ export interface PillStateSnapshot {
   backdrop_support: WindowsBackdropSupport;
 }
 
+export type WidgetLayer = "desktop" | "top";
+
+export interface WidgetSummary {
+  app_id: string;
+  app_name: string;
+  app_state: AppState;
+  enabled: boolean;
+  active: boolean;
+  x: number | null;
+  y: number | null;
+  width: number;
+  height: number;
+  min_width: number;
+  min_height: number;
+  monitor_id: string | null;
+  layer: WidgetLayer;
+  locked: boolean;
+  opacity: number;
+  transparent: boolean;
+  requires_backend: boolean;
+  has_static_build: boolean;
+  declared_widget: boolean;
+}
+
+export interface UpdateWidgetLayoutParams {
+  appId: string;
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
+  monitorId?: string | null;
+  opacity?: number | null;
+}
+
 export interface PillAppEntry {
   id: string;
   name: string;
   state: AppState;
   kind: AppKind;
   running: boolean;
+  widget_active?: boolean;
+  widget_layer?: WidgetLayer | null;
+  requires_backend?: boolean;
   icon_data_url: string | null;
 }
 
@@ -1923,4 +1968,76 @@ export async function revealUpdateInstaller(filePath: string): Promise<void> {
     throw new Error("Revealing the installer requires the desktop runtime.");
   }
   return invoke<void>("reveal_update_installer", { filePath });
+}
+
+// --- M6 Desktop Widgets RPC Bridges ---
+
+export async function listWidgets(): Promise<WidgetSummary[]> {
+  if (!isDesktopRuntime()) {
+    return [];
+  }
+  const list = await invoke<WidgetSummary[]>("list_widgets");
+  return Array.isArray(list) ? list : [];
+}
+
+export async function enableWidget(appId: string): Promise<WidgetSummary> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<WidgetSummary>("enable_widget", { appId });
+}
+
+export async function disableWidget(appId: string): Promise<WidgetSummary> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<WidgetSummary>("disable_widget", { appId });
+}
+
+export async function updateWidgetLayout(
+  params: UpdateWidgetLayoutParams,
+): Promise<WidgetSummary> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<WidgetSummary>("update_widget_layout", {
+    appId: params.appId,
+    x: params.x ?? null,
+    y: params.y ?? null,
+    width: params.width ?? null,
+    height: params.height ?? null,
+    monitorId: params.monitorId ?? null,
+    opacity: params.opacity ?? null,
+  });
+}
+
+export async function setWidgetLayer(
+  appId: string,
+  layer: WidgetLayer,
+): Promise<WidgetSummary> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<WidgetSummary>("set_widget_layer", { appId, layer });
+}
+
+export async function setWidgetLocked(
+  appId: string,
+  locked: boolean,
+): Promise<WidgetSummary> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<WidgetSummary>("set_widget_locked", { appId, locked });
+}
+
+export async function openWidgetCompanion(
+  appId: string,
+): Promise<{ ok: boolean; app_id: string }> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Desktop widgets require the desktop runtime.");
+  }
+  return invoke<{ ok: boolean; app_id: string }>("open_widget_companion", {
+    appId,
+  });
 }

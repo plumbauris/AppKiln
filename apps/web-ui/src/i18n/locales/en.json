@@ -297,7 +297,8 @@
     "badges": {
       "byok": "BYOK Proxy",
       "apiKeyRequired": "API Key",
-      "staticBuild": "Static Build"
+      "staticBuild": "Static Build",
+      "desktopWidget": "Desktop Widget"
     },
     "fields": {
       "recipeLabel": "Choose a curated open-source recipe",
@@ -1160,5 +1161,24 @@
       "dataDirUnconfigured": "Not configured",
       "openDataDir": "Open data folder"
     }
+  },
+  "widgets": {
+    "badge": {
+      "pinnedDesktop": "On Desktop",
+      "pinnedTop": "Pinned Top",
+      "backendService": "Background Service"
+    },
+    "actions": {
+      "pinToDesktop": "Pin to Desktop",
+      "unpinFromDesktop": "Hide Widget",
+      "switchToWindow": "Switch to Window",
+      "setTop": "Always on Top",
+      "setDesktop": "Send to Desktop",
+      "lock": "Lock Position",
+      "unlock": "Unlock Position"
+    },
+    "backendHintShort": "Includes a background service that uses extra resident memory",
+    "surfaceStorageHint": "Desktop widgets and standalone windows share files in the app data/ folder, while browser storage (localStorage / IndexedDB) stays separate per mode.",
+    "dismissHint": "Got it"
   }
 }

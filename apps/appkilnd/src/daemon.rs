@@ -1,6 +1,7 @@
 use crate::app_runner::{
-    is_reparse_or_symlink, is_safe_file_within, load_and_normalize_manifest,
-    redact_byok_token_patterns, GatewayHolder, ManagedAppSupervisor, RebuildOutcome, ServeMode,
+    app_requires_backend, is_reparse_or_symlink, is_safe_file_within, load_and_normalize_manifest,
+    redact_byok_token_patterns, GatewayHolder, LaunchOutcome, ManagedAppSupervisor, RebuildOutcome,
+    ServeMode,
 };
 use crate::companion::{CompanionSessionManager, StartCompanionTurnParams};
 use crate::jobs::{OnboardingJobManager, OnboardingJobSnapshot, OnReadyCallback, SettingsProvider, StartJobParams};
@@ -8,6 +9,7 @@ use crate::studio_assistant::{StartStudioTurnParams, StudioAssistantManager};
 use crate::updater::{
     resolve_default_source_config, UpdateCoordinator, UpdateCoordinatorError,
 };
+use crate::widget_host::{AddWidgetRequest, WidgetHostManager};
 use crate::window_hub::{validate_local_pipe_name, WindowHub};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -23,7 +25,7 @@ use kiln_core::{
     normalize_download_dir, normalize_skipped_update_version, AiConfig, AiProviderKind, AppKind,
     AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot, ManifestCommand, ReadinessSpec,
     RegistryDb, SecretRedactor, SecretRequirement, SecretStore, Settings, SourceMeta, ThemeMode,
-    UiLanguage, WindowSpec,
+    UiLanguage, WidgetLayer, WidgetRecord, WindowSpec,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
@@ -131,10 +133,12 @@ impl DaemonState {
             .is_some_and(|ctx| ctx.settings.tray_keep_alive)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn is_idle(
         &self,
         has_active_jobs: bool,
         has_managed_apps: bool,
+        has_active_widgets: bool,
         has_active_imports: bool,
         has_active_host_ops: bool,
         has_companion_sessions: bool,
@@ -145,6 +149,7 @@ impl DaemonState {
             && self.running_apps.is_empty()
             && !has_active_jobs
             && !has_managed_apps
+            && !has_active_widgets
             && !has_active_imports
             && !has_active_host_ops
             && !has_companion_sessions
@@ -274,12 +279,38 @@ struct ThemeTokensResponse {
 }
 
 #[derive(Clone, Debug, Serialize)]
+struct WidgetSummary {
+    app_id: String,
+    app_name: String,
+    app_state: AppState,
+    enabled: bool,
+    active: bool,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: u32,
+    height: u32,
+    min_width: u32,
+    min_height: u32,
+    monitor_id: Option<String>,
+    layer: WidgetLayer,
+    locked: bool,
+    opacity: f64,
+    transparent: bool,
+    requires_backend: bool,
+    has_static_build: bool,
+    declared_widget: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 struct PillAppEntry {
     id: String,
     name: String,
     state: AppState,
     kind: AppKind,
     running: bool,
+    widget_active: bool,
+    widget_layer: Option<WidgetLayer>,
+    requires_backend: bool,
     icon_data_url: Option<String>,
 }
 
@@ -313,6 +344,7 @@ struct HostOpGuard<'a> {
 struct DaemonHandler {
     gateway: Arc<GatewayHolder>,
     supervisor: Arc<ManagedAppSupervisor>,
+    widget_host: WidgetHostManager,
     jobs: OnboardingJobManager,
     window_hub: WindowHub,
     companion: CompanionSessionManager,
@@ -754,6 +786,7 @@ impl DaemonHandler {
         let (root, settings, _, registry, _host_guard) = self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
+        let switch_to_window = optional_bool(&params, "switch_to_window")?.unwrap_or(false);
         let app_state = {
             let guard = registry
                 .lock()
@@ -764,6 +797,53 @@ impl DaemonHandler {
             return Err(RpcError::invalid_request(format!(
                 "app '{app_id}' is being uninstalled"
             )));
+        }
+
+        // Strict single-surface mutual exclusion (Section 5.3):
+        // If the app is currently pinned as an active desktop widget:
+        // - normal launch focuses & flashes the widget instead of opening a duplicate window
+        // - explicit `switch_to_window: true` detaches the widget (keeping backend warm!) and opens standalone window.
+        if self.widget_host.is_widget_active(&app_id) {
+            if !switch_to_window && open_window {
+                let _ = self.widget_host.focus_widget(&app_id, true).await;
+                let (kind, serve_mode, origin, root_pid) = self
+                    .supervisor
+                    .app_runtime_info(&app_id)
+                    .unwrap_or((
+                        AppKind::Web,
+                        ServeMode::StaticDist,
+                        Some(GatewayServer::app_origin(&app_id)),
+                        0,
+                    ));
+                self.touch_activity().await;
+                let fallback_origin = GatewayServer::app_origin(&app_id);
+                let outcome = LaunchOutcome {
+                    app_id,
+                    kind,
+                    origin: origin.or(Some(fallback_origin)),
+                    runner_pid: None,
+                    root_pid,
+                    serve_mode,
+                    surface: Some("widget".to_string()),
+                    widget_focused: true,
+                };
+                return serde_json::to_value(outcome).map_err(|e| {
+                    RpcError::internal(format!("failed to serialize launch outcome: {e}"))
+                });
+            }
+            if switch_to_window {
+                {
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Ok(Some(mut rec)) = guard.get_widget(&app_id) {
+                        rec.enabled = false;
+                        let _ = guard.upsert_widget(&rec);
+                    }
+                }
+                let _ = self.widget_host.remove_widget(&app_id).await;
+                self.window_hub.remove_control(&app_id);
+            }
         }
 
         let outcome = self
@@ -792,6 +872,18 @@ impl DaemonHandler {
 
     async fn handle_stop_app(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        if self.widget_host.is_widget_active(&app_id) {
+            let _ = self.widget_host.remove_widget(&app_id).await;
+            if let Ok((_, _, _, registry)) = self.snapshot_context().await {
+                let guard = registry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Ok(Some(mut rec)) = guard.get_widget(&app_id) {
+                    rec.enabled = false;
+                    let _ = guard.upsert_widget(&rec);
+                }
+            }
+        }
         self.supervisor
             .stop_app(&app_id)
             .await
@@ -801,8 +893,561 @@ impl DaemonHandler {
         Ok(json!({ "ok": true }))
     }
 
+    fn build_widget_summary(
+        &self,
+        root: &KilnRoot,
+        app: &AppRecord,
+        record: Option<&WidgetRecord>,
+    ) -> WidgetSummary {
+        let sandbox_dir = root
+            .try_sandbox_dir(&app.id)
+            .unwrap_or_else(|_| app.sandbox_path.clone());
+        let manifest_opt = read_manifest_if_present(&sandbox_dir);
+        let declared_widget = manifest_opt.as_ref().is_some_and(|m| m.widget.is_some());
+        let has_static_build = manifest_opt.as_ref().is_some_and(|m| m.build.is_some());
+        let requires_backend = manifest_opt
+            .as_ref()
+            .map(|m| app_requires_backend(&sandbox_dir, m, Some(app.state)))
+            .unwrap_or(true);
+        let spec = manifest_opt
+            .as_ref()
+            .map(KilnManifest::effective_widget_spec)
+            .unwrap_or_default();
+        let active = self.widget_host.is_widget_active(&app.id);
+        let (enabled, x, y, width, height, monitor_id, layer, locked, opacity) = match record {
+            Some(rec) => (
+                rec.enabled,
+                rec.x,
+                rec.y,
+                rec.width.max(spec.min_width),
+                rec.height.max(spec.min_height),
+                rec.monitor_id.clone(),
+                rec.layer,
+                rec.locked,
+                rec.opacity.clamp(0.25, 1.0),
+            ),
+            None => (
+                false,
+                None,
+                None,
+                spec.default_width.max(spec.min_width),
+                spec.default_height.max(spec.min_height),
+                None,
+                spec.default_layer,
+                false,
+                0.92,
+            ),
+        };
+        WidgetSummary {
+            app_id: app.id.clone(),
+            app_name: app.name.clone(),
+            app_state: app.state,
+            enabled,
+            active,
+            x,
+            y,
+            width,
+            height,
+            min_width: spec.min_width,
+            min_height: spec.min_height,
+            monitor_id,
+            layer,
+            locked,
+            opacity,
+            transparent: spec.transparent,
+            requires_backend,
+            has_static_build,
+            declared_widget,
+        }
+    }
+
+    async fn resolve_current_theme_tokens(&self, mode: ThemeMode) -> WallpaperThemeTokens {
+        if mode == ThemeMode::WarmClay {
+            return warm_clay_fallback_tokens();
+        }
+        let mut cache = self.theme_tokens_cache.lock().await;
+        if let Some(cached) = cache.as_ref() {
+            return cached.clone();
+        }
+        let sampled = tokio::task::spawn_blocking(sample_system_wallpaper_theme)
+            .await
+            .unwrap_or_else(|_| warm_clay_fallback_tokens());
+        *cache = Some(sampled.clone());
+        sampled
+    }
+
+    async fn handle_list_widgets(&self) -> Result<Value, RpcError> {
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let (apps, widget_map) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let apps = guard
+                .list_apps()
+                .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?;
+            let rows = guard
+                .list_widgets()
+                .map_err(|e| RpcError::internal(format!("failed to list widgets: {e}")))?;
+            let map: HashMap<String, WidgetRecord> =
+                rows.into_iter().map(|r| (r.app_id.clone(), r)).collect();
+            (apps, map)
+        };
+        let widgets: Vec<WidgetSummary> = apps
+            .iter()
+            .filter(|a| a.kind == AppKind::Web && a.state != AppState::Uninstalling)
+            .map(|app| self.build_widget_summary(&root, app, widget_map.get(&app.id)))
+            .collect();
+        Ok(json!({ "widgets": widgets }))
+    }
+
+    async fn enable_widget_internal(
+        &self,
+        root: &KilnRoot,
+        settings: &Settings,
+        registry: &Arc<StdMutex<RegistryDb>>,
+        app_id: &str,
+    ) -> Result<WidgetSummary, RpcError> {
+        let (app, existing_widget) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let app = guard
+                .get_app(app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?;
+            let widget = guard
+                .get_widget(app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read widget record: {e}")))?;
+            (app, widget)
+        };
+
+        if app.kind != AppKind::Web {
+            return Err(RpcError::invalid_request(format!(
+                "app '{app_id}' is a native GUI app; only Web apps can be pinned as desktop widgets"
+            )));
+        }
+        match app.state {
+            AppState::Importing => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is still importing"
+                )));
+            }
+            AppState::Uninstalling => {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is being uninstalled"
+                )));
+            }
+            AppState::Draft | AppState::Installed => {}
+        }
+
+        let sandbox_dir = root
+            .try_sandbox_dir(app_id)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if !sandbox_dir.is_dir() {
+            return Err(RpcError::invalid_request(format!(
+                "sandbox not found for app '{app_id}'"
+            )));
+        }
+        let manifest =
+            load_and_normalize_manifest(&sandbox_dir, app_id).map_err(RpcError::invalid_request)?;
+        let spec = manifest.effective_widget_spec();
+
+        let was_running_before = self.supervisor.app_state_snapshot(app_id).is_some();
+
+        // Single-surface mutual exclusion: detach any open standalone window while keeping
+        // the backend process & gateway route warm.
+        self.supervisor
+            .detach_standalone_window(app_id, &self.window_hub)
+            .await;
+
+        let launch_outcome = self
+            .supervisor
+            .launch_app(
+                root,
+                settings,
+                app_id,
+                Some(app.state),
+                false,
+                false,
+                &self.window_hub,
+            )
+            .await
+            .map_err(|err| {
+                if err == "manifest start command requires re-approval" {
+                    RpcError::invalid_request(err)
+                } else {
+                    RpcError::internal(self.supervisor.redact_text(root, app_id, &err))
+                }
+            })?;
+
+        let origin = launch_outcome
+            .origin
+            .unwrap_or_else(|| GatewayServer::app_origin(app_id));
+
+        let mut record = existing_widget.unwrap_or_else(|| WidgetRecord::from_spec(app_id, &spec));
+        record.enabled = true;
+        record.width = record.width.max(spec.min_width);
+        record.height = record.height.max(spec.min_height);
+        record.opacity = record.opacity.clamp(0.25, 1.0);
+
+        let tokens = self.resolve_current_theme_tokens(settings.theme_mode).await;
+        let theme_tokens_json = serde_json::to_value(&tokens).ok();
+        let title = if app.name.trim().is_empty() {
+            manifest.name.clone()
+        } else {
+            app.name.clone()
+        };
+
+        let added = match self
+            .widget_host
+            .add_widget(
+                root,
+                AddWidgetRequest {
+                    app_id: app_id.to_string(),
+                    title,
+                    url: origin,
+                    x: record.x,
+                    y: record.y,
+                    width: record.width,
+                    height: record.height,
+                    min_width: spec.min_width,
+                    min_height: spec.min_height,
+                    transparent: spec.transparent,
+                    layer: record.layer,
+                    locked: record.locked,
+                    opacity: record.opacity,
+                    theme_tokens: theme_tokens_json,
+                },
+            )
+            .await
+        {
+            Ok(info) => info,
+            Err(err) => {
+                if !was_running_before {
+                    let _ = self.supervisor.stop_app(app_id).await;
+                }
+                return Err(RpcError::internal(err));
+            }
+        };
+
+        if let Some(bounds) = added.bounds {
+            if record.x.is_none() || record.y.is_none() {
+                record.x = Some(bounds.rect.left);
+                record.y = Some(bounds.rect.top);
+            }
+        }
+
+        self.window_hub.register_control(
+            app_id,
+            added.pid,
+            added.hwnd,
+            added.control_pipe,
+            WindowMode::Widget,
+        );
+        if let Some(bounds) = added.bounds {
+            self.window_hub.update_bounds(app_id, added.pid, bounds);
+        }
+
+        {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .upsert_widget(&record)
+                .map_err(|e| RpcError::internal(format!("failed to persist widget state: {e}")))?;
+        }
+
+        Ok(self.build_widget_summary(root, &app, Some(&record)))
+    }
+
+    async fn disable_widget_internal(
+        &self,
+        root: &KilnRoot,
+        registry: &Arc<StdMutex<RegistryDb>>,
+        app_id: &str,
+    ) -> Result<WidgetSummary, RpcError> {
+        let (app, mut record) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let app = guard
+                .get_app(app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?;
+            let existing = guard
+                .get_widget(app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read widget record: {e}")))?;
+            (app, existing)
+        };
+
+        if let Some(ref mut rec) = record {
+            rec.enabled = false;
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .upsert_widget(rec)
+                .map_err(|e| RpcError::internal(format!("failed to persist widget state: {e}")))?;
+        }
+
+        let _ = self.widget_host.remove_widget(app_id).await;
+        self.window_hub.remove_control(app_id);
+        let _ = self.supervisor.stop_app(app_id).await;
+
+        Ok(self.build_widget_summary(root, &app, record.as_ref()))
+    }
+
+    async fn handle_enable_widget(&self, params: Value) -> Result<Value, RpcError> {
+        let (root, settings, _, registry, _host_guard) = self.begin_host_op().await?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let summary = self
+            .enable_widget_internal(&root, &settings, &registry, &app_id)
+            .await?;
+        self.touch_activity().await;
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize widget summary: {e}")))
+    }
+
+    async fn handle_disable_widget(&self, params: Value) -> Result<Value, RpcError> {
+        let (root, _, _, registry, _host_guard) = self.begin_host_op().await?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let summary = self.disable_widget_internal(&root, &registry, &app_id).await?;
+        self.touch_activity().await;
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize widget summary: {e}")))
+    }
+
+    async fn handle_update_widget_layout(&self, params: Value) -> Result<Value, RpcError> {
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let x = optional_i32(&params, "x")?;
+        let y = optional_i32(&params, "y")?;
+        let width = optional_u32(&params, "width")?;
+        let height = optional_u32(&params, "height")?;
+        let monitor_id = optional_trimmed_str(&params, "monitor_id")?;
+        let opacity = optional_f64(&params, "opacity")?;
+
+        let (app, mut record) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let app = guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?;
+            if app.kind != AppKind::Web {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is not a Web app"
+                )));
+            }
+            let sandbox_dir = root
+                .try_sandbox_dir(&app_id)
+                .unwrap_or_else(|_| app.sandbox_path.clone());
+            let spec = read_manifest_if_present(&sandbox_dir)
+                .map(|m| m.effective_widget_spec())
+                .unwrap_or_default();
+            let mut rec = guard
+                .get_widget(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read widget record: {e}")))?
+                .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+            if let Some(nx) = x {
+                rec.x = Some(nx);
+            }
+            if let Some(ny) = y {
+                rec.y = Some(ny);
+            }
+            if let Some(nw) = width {
+                rec.width = nw.max(spec.min_width);
+            }
+            if let Some(nh) = height {
+                rec.height = nh.max(spec.min_height);
+            }
+            if let Some(mid) = monitor_id {
+                rec.monitor_id = Some(mid);
+            }
+            if let Some(op) = opacity {
+                rec.opacity = op.clamp(0.25, 1.0);
+            }
+            guard
+                .upsert_widget(&rec)
+                .map_err(|e| RpcError::internal(format!("failed to save widget layout: {e}")))?;
+            (app, rec)
+        };
+
+        if self.widget_host.is_widget_active(&app_id) {
+            let _ = self
+                .widget_host
+                .update_layout(
+                    &app_id,
+                    x,
+                    y,
+                    width.map(|_| record.width),
+                    height.map(|_| record.height),
+                    opacity.map(|_| record.opacity),
+                )
+                .await;
+        }
+        record.opacity = record.opacity.clamp(0.25, 1.0);
+        let summary = self.build_widget_summary(&root, &app, Some(&record));
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize widget summary: {e}")))
+    }
+
+    async fn handle_set_widget_layer(&self, params: Value) -> Result<Value, RpcError> {
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let layer = parse_widget_layer(required_non_empty_str(&params, "layer")?)?;
+
+        let (app, record) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let app = guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?;
+            if app.kind != AppKind::Web {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is not a Web app"
+                )));
+            }
+            let sandbox_dir = root
+                .try_sandbox_dir(&app_id)
+                .unwrap_or_else(|_| app.sandbox_path.clone());
+            let spec = read_manifest_if_present(&sandbox_dir)
+                .map(|m| m.effective_widget_spec())
+                .unwrap_or_default();
+            let mut rec = guard
+                .get_widget(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read widget record: {e}")))?
+                .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+            rec.layer = layer;
+            guard
+                .upsert_widget(&rec)
+                .map_err(|e| RpcError::internal(format!("failed to save widget layer: {e}")))?;
+            (app, rec)
+        };
+
+        if self.widget_host.is_widget_active(&app_id) {
+            self.widget_host
+                .set_layer(&app_id, layer)
+                .await
+                .map_err(RpcError::internal)?;
+        }
+        let summary = self.build_widget_summary(&root, &app, Some(&record));
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize widget summary: {e}")))
+    }
+
+    async fn handle_set_widget_locked(&self, params: Value) -> Result<Value, RpcError> {
+        let (root, _, _, registry) = self.snapshot_context().await?;
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let locked = optional_bool(&params, "locked")?
+            .ok_or_else(|| RpcError::invalid_params("missing boolean field 'locked'"))?;
+
+        let (app, record) = {
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let app = guard
+                .get_app(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read app record: {e}")))?
+                .ok_or_else(|| RpcError::invalid_request(format!("app '{app_id}' not found")))?;
+            if app.kind != AppKind::Web {
+                return Err(RpcError::invalid_request(format!(
+                    "app '{app_id}' is not a Web app"
+                )));
+            }
+            let sandbox_dir = root
+                .try_sandbox_dir(&app_id)
+                .unwrap_or_else(|_| app.sandbox_path.clone());
+            let spec = read_manifest_if_present(&sandbox_dir)
+                .map(|m| m.effective_widget_spec())
+                .unwrap_or_default();
+            let mut rec = guard
+                .get_widget(&app_id)
+                .map_err(|e| RpcError::internal(format!("failed to read widget record: {e}")))?
+                .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+            rec.locked = locked;
+            guard
+                .upsert_widget(&rec)
+                .map_err(|e| RpcError::internal(format!("failed to save widget lock state: {e}")))?;
+            (app, rec)
+        };
+
+        if self.widget_host.is_widget_active(&app_id) {
+            self.widget_host
+                .set_locked(&app_id, locked)
+                .await
+                .map_err(RpcError::internal)?;
+        }
+        let summary = self.build_widget_summary(&root, &app, Some(&record));
+        serde_json::to_value(summary)
+            .map_err(|e| RpcError::internal(format!("failed to serialize widget summary: {e}")))
+    }
+
+    async fn handle_open_widget_companion(&self, params: Value) -> Result<Value, RpcError> {
+        let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        self.window_hub.queue_companion_request(&app_id);
+        self.touch_activity().await;
+        Ok(json!({ "ok": true, "app_id": app_id }))
+    }
+
+    fn spawn_widget_auto_restore(self: &Arc<Self>) {
+        let handler = Arc::clone(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let ctx_opt = {
+                let state = handler.state.lock().await;
+                state.context.as_ref().map(|ctx| {
+                    (
+                        ctx.root.clone(),
+                        ctx.settings.clone(),
+                        Arc::clone(&ctx.registry),
+                    )
+                })
+            };
+            let Some((root, settings, registry)) = ctx_opt else {
+                return;
+            };
+            let enabled_ids: Vec<String> = {
+                let guard = registry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .list_enabled_widgets()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|w| w.app_id)
+                    .collect()
+            };
+            if enabled_ids.is_empty() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+            }
+            for app_id in enabled_ids {
+                if shutdown.is_cancelled() || handler.supervisor.is_shutting_down() {
+                    break;
+                }
+                if let Err(err) = handler
+                    .enable_widget_internal(&root, &settings, &registry, &app_id)
+                    .await
+                {
+                    eprintln!(
+                        "appkilnd: failed to auto-restore widget '{app_id}': {}",
+                        err.message
+                    );
+                }
+            }
+        });
+    }
+
     async fn handle_update_settings(&self, params: Value) -> Result<Value, RpcError> {
-        let (next, border_changed, download_dir_changed) = {
+        let (next, border_changed, download_dir_changed, theme_mode_changed) = {
             let mut state = self.state.lock().await;
             state.touch_activity();
             let patch = params.as_object().ok_or_else(|| {
@@ -814,6 +1459,7 @@ impl DaemonHandler {
                 ctx.settings.border_width_px,
             );
             let prev_download_dir = ctx.settings.download_dir.clone();
+            let prev_theme_mode = ctx.settings.theme_mode;
             let mut merged = serde_json::to_value(&ctx.settings)
                 .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
             let legacy_ai_patch = patch
@@ -875,8 +1521,14 @@ impl DaemonHandler {
             self.updater.on_settings_updated(&next);
             let next_border = BorderStyle::new(next.border_visible, next.border_width_px);
             let download_dir_changed = prev_download_dir != next.download_dir;
+            let theme_mode_changed = prev_theme_mode != next.theme_mode;
             state.touch_activity();
-            (next, prev_border != next_border, download_dir_changed)
+            (
+                next,
+                prev_border != next_border,
+                download_dir_changed,
+                theme_mode_changed,
+            )
         };
 
         if border_changed {
@@ -886,6 +1538,10 @@ impl DaemonHandler {
         if download_dir_changed {
             self.window_hub
                 .broadcast_download_dir(next.download_dir.clone());
+        }
+        if theme_mode_changed && self.widget_host.has_active_widgets() {
+            let tokens = self.resolve_current_theme_tokens(next.theme_mode).await;
+            self.widget_host.set_theme_tokens(&tokens).await;
         }
 
         serde_json::to_value(next)
@@ -1094,8 +1750,9 @@ impl DaemonHandler {
     }
 
     async fn complete_update_install_shutdown(&self) {
-        // Stop running managed apps WITHOUT cancelling `self.shutdown` synchronously,
+        // Stop running managed apps & widget host WITHOUT cancelling `self.shutdown` synchronously,
         // otherwise IpcServer breaks out of handle_connection before flushing the response.
+        self.widget_host.shutdown().await;
         let running_ids = self.supervisor.running_app_ids();
         for id in running_ids {
             let _ = self.supervisor.stop_app(&id).await;
@@ -1255,6 +1912,9 @@ impl DaemonHandler {
             })?;
         *cache = Some(sampled.clone());
         drop(cache);
+        if self.widget_host.has_active_widgets() && mode != ThemeMode::WarmClay {
+            self.widget_host.set_theme_tokens(&sampled).await;
+        }
         serde_json::to_value(ThemeTokensResponse {
             mode,
             tokens: sampled,
@@ -1314,21 +1974,38 @@ impl DaemonHandler {
         let (kiln_root, apps) = match ctx_info {
             Some((root, registry)) => {
                 let root_str = root.root().to_string_lossy().into_owned();
-                let records = {
+                let (records, widget_map) = {
                     let guard = registry
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard
+                    let records = guard
                         .list_apps()
-                        .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?
+                        .map_err(|e| RpcError::internal(format!("failed to list apps: {e}")))?;
+                    let widgets = guard.list_widgets().unwrap_or_default();
+                    let map: HashMap<String, WidgetRecord> =
+                        widgets.into_iter().map(|w| (w.app_id.clone(), w)).collect();
+                    (records, map)
                 };
                 let running_for_build = running_set.clone();
+                let active_widgets: HashSet<String> = self
+                    .widget_host
+                    .active_widget_ids()
+                    .into_iter()
+                    .collect();
                 let upgrade_checked = Arc::clone(&self.icon_upgrade_checked);
                 let entries = tokio::task::spawn_blocking(move || {
                     records
                         .into_iter()
                         .map(|rec| {
-                            let icon_data_url = root.try_sandbox_dir(&rec.id).ok().and_then(|sb| {
+                            let sandbox_opt = root.try_sandbox_dir(&rec.id).ok();
+                            let requires_backend = sandbox_opt
+                                .as_ref()
+                                .and_then(|sb| {
+                                    read_manifest_if_present(sb)
+                                        .map(|m| app_requires_backend(sb, &m, Some(rec.state)))
+                                })
+                                .unwrap_or(rec.kind != AppKind::Web);
+                            let icon_data_url = sandbox_opt.and_then(|sb| {
                                 let can_extract =
                                     matches!(rec.state, AppState::Draft | AppState::Installed);
                                 if can_extract {
@@ -1351,12 +2028,17 @@ impl DaemonHandler {
                                 read_safe_icon_data_url(&sb)
                             });
                             let running = running_for_build.contains(&rec.id);
+                            let widget_active = active_widgets.contains(&rec.id);
+                            let widget_layer = widget_map.get(&rec.id).map(|w| w.layer);
                             PillAppEntry {
                                 id: rec.id,
                                 name: rec.name,
                                 state: rec.state,
                                 kind: rec.kind,
                                 running,
+                                widget_active,
+                                widget_layer,
+                                requires_backend,
                                 icon_data_url,
                             }
                         })
@@ -1508,7 +2190,10 @@ impl DaemonHandler {
         Ok(json!({ "ok": true }))
     }
 
-    async fn handle_report_runner_event(&self, params: Value) -> Result<Value, RpcError> {
+    async fn handle_report_runner_event(
+        self: &Arc<Self>,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let pid = required_pid(&params, "pid")?;
         let event_val = params
@@ -1518,12 +2203,16 @@ impl DaemonHandler {
         let event: RunnerEventPayload = serde_json::from_value(event_val)
             .map_err(|e| RpcError::invalid_params(format!("invalid runner event payload: {e}")))?;
 
-        let root_opt = {
+        let ctx_opt = {
             let mut state = self.state.lock().await;
             state.touch_activity();
-            state.context.as_ref().map(|c| c.root.clone())
+            state
+                .context
+                .as_ref()
+                .map(|c| (c.root.clone(), Arc::clone(&c.registry)))
         };
-        let redact = |text: &str| match root_opt.as_ref() {
+        let root_opt = ctx_opt.as_ref().map(|(r, _)| r);
+        let redact = |text: &str| match root_opt {
             Some(root) => self.supervisor.redact_text(root, &app_id, text),
             None => redact_byok_token_patterns(text),
         };
@@ -1547,6 +2236,99 @@ impl DaemonHandler {
             }
             RunnerEventPayload::WindowClosed => {
                 self.window_hub.unregister_control(&app_id, pid);
+                self.widget_host.mark_widget_closed(&app_id, pid).await;
+            }
+            RunnerEventPayload::WidgetLayoutChanged {
+                x,
+                y,
+                width,
+                height,
+                monitor_id,
+            } => {
+                if let Some((root, registry)) = ctx_opt.as_ref() {
+                    let sandbox_dir = root.try_sandbox_dir(&app_id).ok();
+                    let spec = sandbox_dir
+                        .as_deref()
+                        .and_then(read_manifest_if_present)
+                        .map(|m| m.effective_widget_spec())
+                        .unwrap_or_default();
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.get_app(&app_id).ok().flatten().is_some() {
+                        let mut rec = guard
+                            .get_widget(&app_id)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+                        rec.x = Some(x);
+                        rec.y = Some(y);
+                        rec.width = width.max(spec.min_width);
+                        rec.height = height.max(spec.min_height);
+                        if monitor_id.is_some() {
+                            rec.monitor_id = monitor_id;
+                        }
+                        let _ = guard.upsert_widget(&rec);
+                    }
+                }
+            }
+            RunnerEventPayload::WidgetLayerToggled => {
+                if let Some((root, registry)) = ctx_opt.as_ref() {
+                    let sandbox_dir = root.try_sandbox_dir(&app_id).ok();
+                    let spec = sandbox_dir
+                        .as_deref()
+                        .and_then(read_manifest_if_present)
+                        .map(|m| m.effective_widget_spec())
+                        .unwrap_or_default();
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.get_app(&app_id).ok().flatten().is_some() {
+                        let mut rec = guard
+                            .get_widget(&app_id)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+                        rec.layer = match rec.layer {
+                            WidgetLayer::Desktop => WidgetLayer::Top,
+                            WidgetLayer::Top => WidgetLayer::Desktop,
+                        };
+                        let _ = guard.upsert_widget(&rec);
+                    }
+                }
+            }
+            RunnerEventPayload::WidgetLockToggled => {
+                if let Some((root, registry)) = ctx_opt.as_ref() {
+                    let sandbox_dir = root.try_sandbox_dir(&app_id).ok();
+                    let spec = sandbox_dir
+                        .as_deref()
+                        .and_then(read_manifest_if_present)
+                        .map(|m| m.effective_widget_spec())
+                        .unwrap_or_default();
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.get_app(&app_id).ok().flatten().is_some() {
+                        let mut rec = guard
+                            .get_widget(&app_id)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| WidgetRecord::from_spec(&app_id, &spec));
+                        rec.locked = !rec.locked;
+                        let _ = guard.upsert_widget(&rec);
+                    }
+                }
+            }
+            RunnerEventPayload::WidgetHideRequested => {
+                if let Some((root, registry)) = ctx_opt {
+                    let handler = Arc::clone(self);
+                    let target_id = app_id.clone();
+                    tokio::spawn(async move {
+                        let _ = handler
+                            .disable_widget_internal(&root, &registry, &target_id)
+                            .await;
+                    });
+                }
             }
         }
         Ok(json!({ "ok": true }))
@@ -2192,11 +2974,15 @@ impl DaemonHandler {
             ));
         }
         let running_snapshot = self.supervisor.app_state_snapshot(&app_id);
-        let was_running = running_snapshot.is_some();
+        let was_widget = self.widget_host.is_widget_active(&app_id);
+        let was_running = running_snapshot.is_some() || was_widget;
         let was_window_open = running_snapshot.is_some_and(|(_, win)| win);
         let uncommitted_paths = self.companion.get_uncommitted_paths(&app_id);
 
-        // Step 2: stop the app to release all file, SQLite, and WebView2 handles.
+        // Step 2: detach widget if active, then stop the app to release all file, SQLite, and WebView2 handles.
+        if was_widget {
+            let _ = self.widget_host.remove_widget(&app_id).await;
+        }
         self.supervisor
             .stop_app(&app_id)
             .await
@@ -2280,7 +3066,7 @@ impl DaemonHandler {
                     &settings,
                     &app_id,
                     app_state,
-                    was_window_open,
+                    was_window_open && !was_widget,
                     force_dev,
                     &self.window_hub,
                 )
@@ -2288,6 +3074,11 @@ impl DaemonHandler {
                 .map_err(|err| {
                     RpcError::internal(self.supervisor.redact_text(&root, &app_id, &err))
                 })?;
+            if was_widget {
+                let _ = self
+                    .enable_widget_internal(&root, &settings, &registry, &app_id)
+                    .await;
+            }
             self.companion.set_serve_mode(&app_id, launched.serve_mode);
             self.companion
                 .set_rebuild_warning(&app_id, rebuild_warning.clone());
@@ -3033,6 +3824,11 @@ impl DaemonHandler {
             }
         };
 
+        // Purge per-origin storage from shared widget-host WebView2 before tearing down
+        // the app backend/sandbox so deleted apps never leave cookies/localStorage/IndexedDB behind.
+        self.widget_host
+            .purge_origin_and_remove(&app_id, &GatewayServer::app_origin(&app_id))
+            .await;
         self.supervisor
             .stop_app_locked(&app_id)
             .await
@@ -3084,13 +3880,26 @@ impl DaemonHandler {
             }
         };
 
-        {
+        let remaining_widgets_empty = {
             let guard = registry
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard
                 .delete_app(&app_id)
                 .map_err(|e| RpcError::internal(format!("failed to delete app record: {e}")))?;
+            guard
+                .list_widgets()
+                .map(|rows| rows.is_empty())
+                .unwrap_or(false)
+        };
+        if remaining_widgets_empty && !self.widget_host.has_active_widgets() {
+            let widget_wv2_dir = root.widget_host_webview2_dir();
+            if widget_wv2_dir.exists() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = remove_dir_all_with_retry(&widget_wv2_dir);
+                })
+                .await;
+            }
         }
         {
             let mut state = self.state.lock().await;
@@ -3162,6 +3971,7 @@ impl DaemonHandler {
             "set_kiln_root" => {
                 if self.jobs.has_active_jobs()
                     || self.supervisor.has_running_apps()
+                    || self.widget_host.has_active_widgets()
                     || self.has_active_imports()
                     || self.has_active_host_ops()
                     || self.companion.has_active_sessions()
@@ -3771,12 +4581,20 @@ impl DaemonHandler {
             "trigger_app_rebuild" => self.handle_trigger_app_rebuild(params).await,
             "list_app_snapshots" => self.handle_list_app_snapshots(params).await,
             "rollback_app_snapshot" => self.handle_rollback_app_snapshot(params).await,
+            "list_widgets" => self.handle_list_widgets().await,
+            "enable_widget" => self.handle_enable_widget(params).await,
+            "disable_widget" => self.handle_disable_widget(params).await,
+            "update_widget_layout" => self.handle_update_widget_layout(params).await,
+            "set_widget_layer" => self.handle_set_widget_layer(params).await,
+            "set_widget_locked" => self.handle_set_widget_locked(params).await,
+            "open_widget_companion" => self.handle_open_widget_companion(params).await,
             _ => {
                 let mut state = self.state.lock().await;
                 let res = self.handle_locked(&mut state, method, params);
                 if method == "set_kiln_root" && res.is_ok() {
                     drop(state);
                     self.ensure_auto_check_scheduler();
+                    self.spawn_widget_auto_restore();
                 }
                 res
             }
@@ -3818,6 +4636,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         config.pipe_name.clone(),
         shutdown.clone(),
     ));
+    let widget_host = WidgetHostManager::new(
+        config.pipe_name.clone(),
+        gateway.pac_url().to_string(),
+    );
     let jobs = OnboardingJobManager::new();
     let window_hub = WindowHub::new();
     let companion = CompanionSessionManager::new();
@@ -3834,6 +4656,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let handler = Arc::new(DaemonHandler {
         gateway: Arc::clone(&gateway),
         supervisor: Arc::clone(&supervisor),
+        widget_host: widget_host.clone(),
         jobs: jobs.clone(),
         window_hub: window_hub.clone(),
         companion: companion.clone(),
@@ -3866,6 +4689,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
 
     if has_initial_context {
         handler.ensure_auto_check_scheduler();
+        handler.spawn_widget_auto_restore();
     }
 
     let watchdog_handler = Arc::clone(&handler);
@@ -3880,6 +4704,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                     let mut state = watchdog_handler.state.lock().await;
                     let has_jobs = watchdog_handler.jobs.has_active_jobs();
                     let has_managed = watchdog_handler.supervisor.has_running_apps();
+                    let has_widgets = watchdog_handler.widget_host.has_active_widgets();
                     let has_imports = watchdog_handler.has_active_imports();
                     let has_host_ops = watchdog_handler.has_active_host_ops();
                     let has_companion = watchdog_handler.companion.has_active_sessions();
@@ -3889,6 +4714,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                     if !state.is_idle(
                         has_jobs,
                         has_managed,
+                        has_widgets,
                         has_imports,
                         has_host_ops,
                         has_companion,
@@ -3928,6 +4754,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     studio_assistant
         .cancel_and_wait(SHUTDOWN_STUDIO_ASSISTANT_WAIT_TIMEOUT)
         .await;
+    widget_host.shutdown().await;
     supervisor.shutdown_all().await;
     window_hub.clear_all();
 
@@ -4171,8 +4998,19 @@ fn parse_window_mode(raw: &str) -> Result<WindowMode, RpcError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "web" => Ok(WindowMode::Web),
         "overlay" => Ok(WindowMode::Overlay),
+        "widget" => Ok(WindowMode::Widget),
         other => Err(RpcError::invalid_params(format!(
-            "unsupported window mode '{other}'; expected 'web' or 'overlay'"
+            "unsupported window mode '{other}'; expected 'web', 'overlay', or 'widget'"
+        ))),
+    }
+}
+
+fn parse_widget_layer(raw: &str) -> Result<WidgetLayer, RpcError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "desktop" => Ok(WidgetLayer::Desktop),
+        "top" => Ok(WidgetLayer::Top),
+        other => Err(RpcError::invalid_params(format!(
+            "unsupported widget layer '{other}'; expected 'desktop' or 'top'"
         ))),
     }
 }
@@ -4645,6 +5483,48 @@ fn optional_usize(params: &Value, field: &str) -> Result<Option<usize>, RpcError
     }
 }
 
+fn optional_i32(params: &Value, field: &str) -> Result<Option<i32>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a 32-bit integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a 32-bit integer"
+        ))),
+    }
+}
+
+fn optional_u32(params: &Value, field: &str) -> Result<Option<u32>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a non-negative integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn optional_f64(params: &Value, field: &str) -> Result<Option<f64>, RpcError> {
+    match params.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("field '{field}' must be a finite number"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "field '{field}' must be a finite number"
+        ))),
+    }
+}
+
 fn parse_string_map(params: &Value, field: &str) -> Result<HashMap<String, String>, RpcError> {
     let Some(val) = params.get(field) else {
         return Ok(HashMap::new());
@@ -4875,6 +5755,10 @@ mod tests {
         let handler = Arc::new(DaemonHandler {
             gateway: Arc::clone(&gateway),
             supervisor: Arc::clone(&supervisor),
+            widget_host: WidgetHostManager::new(
+                r"\\.\pipe\appkilnd-ds-unit".into(),
+                gateway.pac_url().to_string(),
+            ),
             jobs: OnboardingJobManager::new(),
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
@@ -5060,6 +5944,10 @@ mod tests {
         let handler = Arc::new(DaemonHandler {
             gateway: Arc::clone(&gateway),
             supervisor: Arc::clone(&supervisor),
+            widget_host: WidgetHostManager::new(
+                r"\\.\pipe\appkilnd-studio-redact-unit".into(),
+                gateway.pac_url().to_string(),
+            ),
             jobs: OnboardingJobManager::new(),
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
@@ -5205,6 +6093,10 @@ mod tests {
         let handler = Arc::new(DaemonHandler {
             gateway: Arc::clone(&gateway),
             supervisor: Arc::clone(&supervisor),
+            widget_host: WidgetHostManager::new(
+                pipe_name.into(),
+                gateway.pac_url().to_string(),
+            ),
             jobs: OnboardingJobManager::new(),
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
@@ -5564,7 +6456,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_state_is_idle_respects_active_update_download() {
+    fn daemon_state_is_idle_respects_active_update_download_and_widgets() {
         let state = DaemonState {
             context: None,
             explicit_root: true,
@@ -5574,7 +6466,179 @@ mod tests {
             running_apps: HashMap::new(),
             last_activity: Instant::now(),
         };
-        assert!(state.is_idle(false, false, false, false, false, false, false));
-        assert!(!state.is_idle(false, false, false, false, false, false, true));
+        assert!(state.is_idle(false, false, false, false, false, false, false, false));
+        assert!(!state.is_idle(false, false, true, false, false, false, false, false));
+        assert!(!state.is_idle(false, false, false, false, false, false, false, true));
+    }
+
+    #[tokio::test]
+    async fn widget_rpcs_persist_layout_layer_lock_companion_and_reject_native_gui() {
+        let (_tmp, handler, root) =
+            build_test_handler_with_ready_update(r"\\.\pipe\appkilnd-widget-unit", false).await;
+
+        let web_sb = root.try_sandbox_dir("desk-note").unwrap();
+        fs::create_dir_all(web_sb.join("workspace").join("dist")).unwrap();
+        fs::write(web_sb.join("workspace").join("dist").join("index.html"), "<h1>Note</h1>")
+            .unwrap();
+        let mut web_manifest = KilnManifest::sample_web("desk-note", "Desk Note");
+        web_manifest.widget = Some(kiln_core::WidgetSpec {
+            min_width: 240,
+            min_height: 160,
+            default_width: 300,
+            default_height: 220,
+            transparent: true,
+            default_layer: WidgetLayer::Desktop,
+        });
+        web_manifest
+            .save(&web_sb.join("kiln.manifest.json"))
+            .unwrap();
+
+        let gui_sb = root.try_sandbox_dir("native-tool").unwrap();
+        fs::create_dir_all(gui_sb.join("workspace")).unwrap();
+
+        {
+            let state = handler.state.lock().await;
+            let ctx = state.context.as_ref().unwrap();
+            let guard = ctx.registry.lock().unwrap();
+            let now = current_utc_rfc3339();
+            guard
+                .upsert_app(&AppRecord {
+                    id: "desk-note".into(),
+                    name: "Desk Note".into(),
+                    state: AppState::Installed,
+                    kind: AppKind::Web,
+                    sandbox_path: web_sb,
+                    shortcut_paths: vec![],
+                    installed_tag: Some("v1".into()),
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                })
+                .unwrap();
+            guard
+                .upsert_app(&AppRecord {
+                    id: "native-tool".into(),
+                    name: "Native Tool".into(),
+                    state: AppState::Installed,
+                    kind: AppKind::NativeGui,
+                    sandbox_path: gui_sb,
+                    shortcut_paths: vec![],
+                    installed_tag: Some("v1".into()),
+                    created_at: now.clone(),
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+
+        // 1. list_widgets returns only Web apps with accurate static/backend & manifest metadata.
+        let listed = handler.dispatch("list_widgets", json!({})).await.unwrap();
+        let items = listed["widgets"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["app_id"], "desk-note");
+        assert_eq!(items[0]["width"], 300);
+        assert_eq!(items[0]["height"], 220);
+        assert_eq!(items[0]["declared_widget"], true);
+        assert_eq!(items[0]["requires_backend"], false);
+        assert_eq!(items[0]["enabled"], false);
+        assert_eq!(items[0]["active"], false);
+
+        // 2. Native GUI app is rejected by widget mutation RPCs.
+        let native_err = handler
+            .dispatch("enable_widget", json!({ "app_id": "native-tool" }))
+            .await
+            .unwrap_err();
+        assert_eq!(native_err.code, -32600);
+        assert!(native_err.message.contains("native GUI"), "unexpected: {native_err}");
+
+        // 3. update_widget_layout clamps to minWidth/minHeight & opacity [0.25, 1.0].
+        let updated = handler
+            .dispatch(
+                "update_widget_layout",
+                json!({
+                    "app_id": "desk-note",
+                    "x": 120,
+                    "y": 80,
+                    "width": 100,
+                    "height": 90,
+                    "monitor_id": "\\\\.\\DISPLAY1",
+                    "opacity": 0.1,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["x"], 120);
+        assert_eq!(updated["y"], 80);
+        assert_eq!(updated["width"], 240);
+        assert_eq!(updated["height"], 160);
+        assert_eq!(updated["monitor_id"], "\\\\.\\DISPLAY1");
+        assert!((updated["opacity"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+
+        // 4. set_widget_layer and set_widget_locked persist.
+        let layered = handler
+            .dispatch(
+                "set_widget_layer",
+                json!({ "app_id": "desk-note", "layer": "top" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(layered["layer"], "top");
+
+        let locked = handler
+            .dispatch(
+                "set_widget_locked",
+                json!({ "app_id": "desk-note", "locked": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(locked["locked"], true);
+
+        // 5. Runner widget toggle/layout events update registry.db.
+        handler
+            .dispatch(
+                "report_runner_event",
+                json!({
+                    "app_id": "desk-note",
+                    "pid": 1234,
+                    "event": { "event": "widget_layer_toggled" }
+                }),
+            )
+            .await
+            .unwrap();
+        handler
+            .dispatch(
+                "report_runner_event",
+                json!({
+                    "app_id": "desk-note",
+                    "pid": 1234,
+                    "event": { "event": "widget_lock_toggled" }
+                }),
+            )
+            .await
+            .unwrap();
+        let after_events = handler.dispatch("list_widgets", json!({})).await.unwrap();
+        assert_eq!(after_events["widgets"][0]["layer"], "desktop");
+        assert_eq!(after_events["widgets"][0]["locked"], false);
+
+        // 6. open_widget_companion queues companion open request.
+        handler
+            .dispatch("open_widget_companion", json!({ "app_id": "desk-note" }))
+            .await
+            .unwrap();
+        let polled = handler
+            .dispatch("poll_companion_requests", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(polled["requests"][0]["app_id"], "desk-note");
+
+        // 7. disable_widget succeeds cleanly even when widget-host isn't running.
+        let disabled = handler
+            .dispatch("disable_widget", json!({ "app_id": "desk-note" }))
+            .await
+            .unwrap();
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["active"], false);
+
+        if let Some(server) = handler.gateway.take() {
+            server.shutdown().await;
+        }
     }
 }

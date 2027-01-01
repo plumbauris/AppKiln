@@ -8,6 +8,7 @@ import {
   CloseIcon,
   KilnMark,
   LaunchIcon,
+  PinIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
@@ -15,6 +16,8 @@ import {
   StopIcon,
 } from "../components/Icons";
 import {
+  disableWidget,
+  enableWidget,
   extractErrorMessage,
   getPillState,
   getPillSummary,
@@ -435,6 +438,24 @@ export function PillView() {
     setBusyAppId(app.id);
     try {
       await stopApp(app.id);
+      await refreshSummary();
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setBusyAppId(null);
+    }
+  }
+
+  async function handleToggleWidget(app: PillAppEntry) {
+    if (!inDesktop || app.kind !== "web") return;
+    setActionError(null);
+    setBusyAppId(app.id);
+    try {
+      if (app.widget_active) {
+        await disableWidget(app.id);
+      } else {
+        await enableWidget(app.id);
+      }
       await refreshSummary();
     } catch (err) {
       if (mountedRef.current) setActionError(extractErrorMessage(err));
@@ -1218,11 +1239,13 @@ export function PillView() {
                               className="mt-0.5 flex items-center gap-1 truncate text-[10.5px]"
                               style={{
                                 color:
-                                  app.running && isReady
-                                    ? "var(--kiln-sage)"
-                                    : isIncomplete
-                                      ? "var(--kiln-amber)"
-                                      : "var(--kiln-ink-muted)",
+                                  app.widget_active && isReady
+                                    ? "var(--kiln-accent)"
+                                    : app.running && isReady
+                                      ? "var(--kiln-sage)"
+                                      : isIncomplete
+                                        ? "var(--kiln-amber)"
+                                        : "var(--kiln-ink-muted)",
                               }}
                             >
                               <span>
@@ -1232,9 +1255,13 @@ export function PillView() {
                                     ? t("apps.state.importing")
                                     : isIncomplete
                                       ? t("pill.apps.incomplete")
-                                      : app.running
-                                        ? t("pill.apps.running")
-                                        : t(`apps.kind.${app.kind}`)}
+                                      : app.widget_active
+                                        ? app.widget_layer === "top"
+                                          ? t("widgets.badge.pinnedTop")
+                                          : t("widgets.badge.pinnedDesktop")
+                                        : app.running
+                                          ? t("pill.apps.running")
+                                          : t(`apps.kind.${app.kind}`)}
                               </span>
                             </p>
                           </div>
@@ -1272,8 +1299,36 @@ export function PillView() {
                                 {busy ? t("pill.apps.retrying") : t("pill.apps.retry")}
                               </span>
                             </button>
-                          ) : app.running ? (
+                          ) : app.running || app.widget_active ? (
                             <>
+                              {app.kind === "web" && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={
+                                    app.widget_active
+                                      ? t("widgets.actions.unpinFromDesktop")
+                                      : t("widgets.actions.pinToDesktop")
+                                  }
+                                  title={
+                                    app.widget_active
+                                      ? t("widgets.actions.unpinFromDesktop")
+                                      : t("widgets.actions.pinToDesktop")
+                                  }
+                                  onClick={() => void handleToggleWidget(app)}
+                                  className="kiln-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
+                                  style={
+                                    app.widget_active
+                                      ? { color: "var(--kiln-accent)" }
+                                      : { color: "var(--kiln-ink-muted)" }
+                                  }
+                                >
+                                  <PinIcon
+                                    filled={Boolean(app.widget_active)}
+                                    className="h-3 w-3"
+                                  />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1295,15 +1350,30 @@ export function PillView() {
                               </button>
                             </>
                           ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleLaunchOrFocus(app)}
-                              className="kiln-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
-                            >
-                              <PlayIcon className="h-2.5 w-2.5 shrink-0" />
-                              <span>{t("pill.apps.launch")}</span>
-                            </button>
+                            <>
+                              {app.kind === "web" && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={t("widgets.actions.pinToDesktop")}
+                                  title={t("widgets.actions.pinToDesktop")}
+                                  onClick={() => void handleToggleWidget(app)}
+                                  className="kiln-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
+                                  style={{ color: "var(--kiln-accent)" }}
+                                >
+                                  <PinIcon className="h-3 w-3" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleLaunchOrFocus(app)}
+                                className="kiln-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
+                              >
+                                <PlayIcon className="h-2.5 w-2.5 shrink-0" />
+                                <span>{t("pill.apps.launch")}</span>
+                              </button>
+                            </>
                           )}
                         </div>
                       </article>

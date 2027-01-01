@@ -210,9 +210,9 @@ impl WindowHub {
         &self,
         app_id: &str,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<Value, String> {
-        let (pid, control_pipe) = {
+        let (pid, control_pipe, mode) = {
             let inner = self
                 .inner
                 .lock()
@@ -221,8 +221,15 @@ impl WindowHub {
                 .controls
                 .get(app_id)
                 .ok_or_else(|| format!("no active runner control pipe for app '{app_id}'"))?;
-            (entry.pid, entry.control_pipe.clone())
+            (entry.pid, entry.control_pipe.clone(), entry.mode)
         };
+
+        if mode == WindowMode::Widget {
+            if let Some(obj) = params.as_object_mut() {
+                obj.entry("app_id")
+                    .or_insert_with(|| Value::String(app_id.to_string()));
+            }
+        }
 
         let result = tokio::time::timeout(RUNNER_RPC_TIMEOUT, async move {
             let mut client = IpcClient::connect_once(&control_pipe).await?;
@@ -257,6 +264,7 @@ impl WindowHub {
             inner
                 .controls
                 .iter()
+                .filter(|(_, entry)| entry.mode != WindowMode::Widget)
                 .map(|(app_id, entry)| (app_id.clone(), entry.pid, entry.control_pipe.clone()))
                 .collect()
         };
@@ -322,30 +330,38 @@ impl WindowHub {
     }
 
     pub async fn reload_page(&self, app_id: &str) {
-        let is_web = {
+        let is_web_or_widget = {
             let inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            matches!(inner.controls.get(app_id), Some(e) if e.mode == WindowMode::Web)
+            matches!(
+                inner.controls.get(app_id),
+                Some(e) if matches!(e.mode, WindowMode::Web | WindowMode::Widget)
+            )
         };
-        if is_web {
+        if is_web_or_widget {
             let _ = self.call_runner_control(app_id, "reload_page", json!({})).await;
         }
     }
 
     pub async fn focus_window(&self, app_id: &str) -> Result<bool, String> {
-        let Some((expected_pid, control_hwnd)) = ({
+        let Some((expected_pid, control_hwnd, mode)) = ({
             let inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.controls.get(app_id).map(|e| (e.pid, e.hwnd))
+            inner.controls.get(app_id).map(|e| (e.pid, e.hwnd, e.mode))
         }) else {
             return Ok(false);
         };
 
-        match self.call_runner_control(app_id, "focus_window", json!({})).await {
+        let params = if mode == WindowMode::Widget {
+            json!({ "flash": true })
+        } else {
+            json!({})
+        };
+        match self.call_runner_control(app_id, "focus_window", params).await {
             Ok(_) => Ok(true),
             Err(rpc_err) => {
                 if control_hwnd != 0 && expected_pid != 0 {
@@ -372,7 +388,7 @@ impl WindowHub {
         };
         match mode {
             None | Some(WindowMode::Overlay) => Ok(false),
-            Some(WindowMode::Web) => {
+            Some(WindowMode::Web | WindowMode::Widget) => {
                 self.call_runner_control(app_id, "set_pick_mode", json!({ "enabled": enabled }))
                     .await?;
                 Ok(true)
@@ -452,7 +468,7 @@ impl WindowHub {
             inner.controls.get(app_id).map(|e| (e.mode, e.hwnd))
         };
 
-        if let Some((WindowMode::Web, _)) = control_info {
+        if let Some((WindowMode::Web | WindowMode::Widget, _)) = control_info {
             if let Ok(val) = self
                 .call_runner_control(app_id, "capture_preview", json!({}))
                 .await
@@ -509,6 +525,7 @@ pub fn validate_local_pipe_name(raw: &str) -> Result<String, String> {
     }
     const PREFIX: &str = r"\\.\pipe\";
     const RUNNER_PREFIX: &str = "appkiln-runner-";
+    const WIDGET_HOST_PREFIX: &str = "appkiln-widget-host-";
     if !trimmed
         .get(..PREFIX.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
@@ -516,8 +533,12 @@ pub fn validate_local_pipe_name(raw: &str) -> Result<String, String> {
         return Err(r"control_pipe must start with \\.\pipe\".into());
     }
     let tail = &trimmed[PREFIX.len()..];
-    if !tail.starts_with(RUNNER_PREFIX) || tail.len() <= RUNNER_PREFIX.len() {
-        return Err("control_pipe must target an appkiln-runner-* pipe".into());
+    let valid_runner =
+        tail.starts_with(RUNNER_PREFIX) && tail.len() > RUNNER_PREFIX.len();
+    let valid_widget_host =
+        tail.starts_with(WIDGET_HOST_PREFIX) && tail.len() > WIDGET_HOST_PREFIX.len();
+    if !valid_runner && !valid_widget_host {
+        return Err("control_pipe must target an appkiln-runner-* or appkiln-widget-host-* pipe".into());
     }
     if tail.contains("..")
         || !tail

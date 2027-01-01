@@ -252,6 +252,10 @@ pub struct LaunchOutcome {
     pub runner_pid: Option<u32>,
     pub root_pid: u32,
     pub serve_mode: ServeMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    #[serde(default)]
+    pub widget_focused: bool,
 }
 
 struct ManagedAppEntry {
@@ -416,6 +420,16 @@ impl ManagedAppSupervisor {
         guard
             .get(app_id)
             .map(|e| (e.serve_mode, e.runner_pid.is_some() || e.overlay_pid.is_some()))
+    }
+
+    pub fn app_runtime_info(&self, app_id: &str) -> Option<(AppKind, ServeMode, Option<String>, u32)> {
+        let guard = self
+            .apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(app_id)
+            .map(|e| (e.kind, e.serve_mode, e.origin.clone(), e.root_pid))
     }
 
     pub fn current_serve_mode(&self, app_id: &str) -> Option<ServeMode> {
@@ -856,6 +870,8 @@ impl ManagedAppSupervisor {
                     runner_pid,
                     root_pid: 0,
                     serve_mode: ServeMode::StaticDist,
+                    surface: None,
+                    widget_focused: false,
                 });
             }
 
@@ -958,6 +974,8 @@ impl ManagedAppSupervisor {
                     runner_pid,
                     root_pid: snap.root_pid,
                     serve_mode: snap.serve_mode,
+                    surface: None,
+                    widget_focused: false,
                 });
             }
 
@@ -1054,6 +1072,8 @@ impl ManagedAppSupervisor {
                                 runner_pid,
                                 root_pid: 0,
                                 serve_mode: ServeMode::StaticDist,
+                                surface: None,
+                                widget_focused: false,
                             })
                         }
                         Err((stop_tok, task)) => {
@@ -1200,6 +1220,8 @@ impl ManagedAppSupervisor {
                     runner_pid,
                     root_pid: handle.root_pid,
                     serve_mode,
+                    surface: None,
+                    widget_focused: false,
                 })
             }
             Err((stop_tok, task, ov_stop, ov_task)) => {
@@ -1939,6 +1961,45 @@ impl ManagedAppSupervisor {
         Ok((handle, cancel))
     }
 
+    /// Detaches and terminates ONLY the standalone WebView2 runner window for `app_id`,
+    /// preserving any running backend process (Job Object) and gateway route so the app
+    /// can transition seamlessly into Desktop Widget mode without cold-restarting.
+    pub async fn detach_standalone_window(&self, app_id: &str, window_hub: &WindowHub) -> bool {
+        let launch_lock = self.app_launch_lock(app_id);
+        let _guard = launch_lock.lock().await;
+
+        let detached = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = apps.get_mut(app_id) {
+                if entry.runner_pid.is_some() {
+                    entry.runner_pid = None;
+                    let stop = entry.runner_stop.take();
+                    let task = entry.runner_task.take();
+                    Some((stop, task))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let Some((stop_tok, task)) = detached else {
+            return false;
+        };
+        if let Some(tok) = stop_tok {
+            tok.cancel();
+        }
+        if let Some(task) = task {
+            let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
+        }
+        window_hub.remove_control(app_id);
+        true
+    }
+
     pub async fn stop_app(&self, app_id: &str) -> Result<(), String> {
         // Cancel any in-flight readiness wait first so acquiring `launch_lock` is immediate.
         self.cancel_in_flight_launch(app_id);
@@ -2363,6 +2424,24 @@ fn validate_static_dist_target_lexical(
         return Err("build.staticDist must point to a subdirectory inside workspace".into());
     }
     Ok(sandbox_dir.join("workspace").join(clean))
+}
+
+pub(crate) fn app_requires_backend(
+    sandbox_dir: &Path,
+    manifest: &KilnManifest,
+    app_state: Option<AppState>,
+) -> bool {
+    if manifest.kind != AppKind::Web {
+        return true;
+    }
+    if app_state == Some(AppState::Installed) {
+        if let Some(build) = manifest.build.as_ref() {
+            if resolve_safe_static_dist(sandbox_dir, &build.static_dist).is_ok() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(crate) fn resolve_safe_static_dist(

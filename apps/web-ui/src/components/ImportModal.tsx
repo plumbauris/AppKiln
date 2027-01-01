@@ -834,15 +834,30 @@ export function ImportModal({
                             />
                             <span>{isEn ? tpl.name_en : tpl.name_zh}</span>
                           </span>
-                          <span
-                            className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                            style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
-                            }}
-                          >
-                            {t(`apps.kind.${tpl.kind}`)}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {tpl.is_widget && (
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: selected
+                                    ? "var(--kiln-surface)"
+                                    : "var(--kiln-accent-soft)",
+                                  color: "var(--kiln-accent)",
+                                }}
+                              >
+                                {t("import.badges.desktopWidget")}
+                              </span>
+                            )}
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                backgroundColor: "var(--kiln-surface-muted)",
+                                color: "var(--kiln-ink-muted)",
+                              }}
+                            >
+                              {t(`apps.kind.${tpl.kind}`)}
+                            </span>
+                          </div>
                         </div>
                         <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
                           {isEn ? tpl.description_en : tpl.description_zh}

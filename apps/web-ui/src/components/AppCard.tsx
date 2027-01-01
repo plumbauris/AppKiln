@@ -4,8 +4,10 @@ import {
   CheckIcon,
   CopyIcon,
   LaunchIcon,
+  LockIcon,
   MoreHorizontalIcon,
   PackageIcon,
+  PinIcon,
   PlayIcon,
   RefreshIcon,
   ShieldKeyIcon,
@@ -16,7 +18,12 @@ import {
   TrashIcon,
 } from "./Icons";
 import { formatBytes } from "../lib/kilnApi";
-import type { AppRecord, OnboardingPhase } from "../lib/kilnApi";
+import type {
+  AppRecord,
+  OnboardingPhase,
+  WidgetLayer,
+  WidgetSummary,
+} from "../lib/kilnApi";
 
 export interface AppCardProps {
   app: AppRecord;
@@ -28,12 +35,18 @@ export interface AppCardProps {
   activeJobId?: string;
   viewJobId?: string;
   lastPhase?: OnboardingPhase["phase"];
+  widget?: WidgetSummary | null;
   onLaunch: (app: AppRecord) => void;
   onStop: (app: AppRecord) => void;
   onCustomize: (app: AppRecord) => void;
   onLaunchAndCustomize: (app: AppRecord) => void;
   onInstall: (app: AppRecord) => void;
   onManageShortcuts: (app: AppRecord) => void;
+  onEnableWidget?: (app: AppRecord) => void;
+  onDisableWidget?: (app: AppRecord) => void;
+  onToggleWidgetLayer?: (app: AppRecord, nextLayer: WidgetLayer) => void;
+  onToggleWidgetLocked?: (app: AppRecord, nextLocked: boolean) => void;
+  onSwitchWidgetToWindow?: (app: AppRecord) => void;
   onOpenProgress: (jobId: string, appId: string) => void;
   onRetryOnboarding: (appId: string) => void;
   onTroubleshootWithAi?: (
@@ -55,12 +68,18 @@ export function AppCard({
   activeJobId,
   viewJobId,
   lastPhase,
+  widget,
   onLaunch,
   onStop,
   onCustomize,
   onLaunchAndCustomize,
   onInstall,
   onManageShortcuts,
+  onEnableWidget,
+  onDisableWidget,
+  onToggleWidgetLayer,
+  onToggleWidgetLocked,
+  onSwitchWidgetToWindow,
   onOpenProgress,
   onRetryOnboarding,
   onTroubleshootWithAi,
@@ -84,6 +103,10 @@ export function AppCard({
   }, []);
 
   const isUninstalling = app.state === "uninstalling";
+  const isWebPinnable =
+    app.kind === "web" &&
+    (app.state === "draft" || app.state === "installed");
+  const isWidgetActive = Boolean(isWebPinnable && widget?.active);
   const showImageIcon = Boolean(iconDataUrl && failedIconUrl !== iconDataUrl);
   const initialGlyph = app.name.trim().charAt(0).toUpperCase() || "?";
   const formattedSize =
@@ -104,24 +127,38 @@ export function AppCard({
 
   const statusLabel = isUninstalling
     ? t("apps.state.uninstalling")
-    : isRunning
-      ? t("apps.status.running")
-      : app.state === "installed"
-        ? app.installedTag
-          ? `${t("apps.state.installed")} · ${app.installedTag}`
-          : t("apps.state.installed")
-        : app.state === "importing"
-          ? importingBadgeKey === "importing"
-            ? t("apps.state.importing")
-            : t(`apps.status.${importingBadgeKey}`)
-          : t("apps.state.draft");
+    : isWidgetActive
+      ? widget?.layer === "top"
+        ? t("widgets.badge.pinnedTop")
+        : t("widgets.badge.pinnedDesktop")
+      : isRunning
+        ? t("apps.status.running")
+        : app.state === "installed"
+          ? app.installedTag
+            ? `${t("apps.state.installed")} · ${app.installedTag}`
+            : t("apps.state.installed")
+          : app.state === "importing"
+            ? importingBadgeKey === "importing"
+              ? t("apps.state.importing")
+              : t(`apps.status.${importingBadgeKey}`)
+            : t("apps.state.draft");
 
   const statusStyle = isUninstalling
     ? {
         backgroundColor: "var(--kiln-amber-soft)",
         color: "var(--kiln-amber)",
       }
-    : isRunning || app.state === "installed"
+    : isWidgetActive
+      ? widget?.layer === "top"
+        ? {
+            backgroundColor: "var(--kiln-accent-soft)",
+            color: "var(--kiln-accent)",
+          }
+        : {
+            backgroundColor: "var(--kiln-sage-soft)",
+            color: "var(--kiln-sage)",
+          }
+      : isRunning || app.state === "installed"
       ? {
           backgroundColor: "var(--kiln-sage-soft)",
           color: "var(--kiln-sage)",
@@ -251,6 +288,18 @@ export function AppCard({
               </span>
             )}
 
+            {isWidgetActive && widget?.requires_backend && (
+              <span
+                className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: "var(--kiln-amber-soft)",
+                  color: "var(--kiln-amber)",
+                }}
+              >
+                {t("widgets.badge.backendService")}
+              </span>
+            )}
+
             {formattedSize && (
               <span
                 className="font-mono-tech inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
@@ -298,8 +347,57 @@ export function AppCard({
             popover="auto"
             className="kiln-overflow-panel min-w-[200px] rounded-2xl p-1.5"
           >
+            {isWebPinnable && !isWidgetActive && onEnableWidget && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  closePopover();
+                  onEnableWidget(app);
+                }}
+                className={`${menuItemClass} flex-col items-start gap-0.5`}
+                style={{ color: "var(--kiln-ink)" }}
+              >
+                <span className="flex items-center gap-2.5">
+                  <PinIcon
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: "var(--kiln-accent)" }}
+                  />
+                  <span>{t("widgets.actions.pinToDesktop")}</span>
+                </span>
+                {widget?.requires_backend && (
+                  <span
+                    className="ps-6 text-[10px] font-normal leading-snug"
+                    style={{ color: "var(--kiln-amber)" }}
+                  >
+                    {t("widgets.backendHintShort")}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {isWidgetActive && onSwitchWidgetToWindow && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  closePopover();
+                  onSwitchWidgetToWindow(app);
+                }}
+                className={menuItemClass}
+                style={{ color: "var(--kiln-ink)" }}
+              >
+                <LaunchIcon
+                  className="h-4 w-4 shrink-0"
+                  style={{ color: "var(--kiln-accent)" }}
+                />
+                <span>{t("widgets.actions.switchToWindow")}</span>
+              </button>
+            )}
+
             {(app.state === "draft" || app.state === "installed") &&
-              !isRunning && (
+              !isRunning &&
+              !isWidgetActive && (
                 <button
                   type="button"
                   disabled={isBusy}
@@ -478,6 +576,106 @@ export function AppCard({
             <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
             <span>{t("home.card.uninstalling")}</span>
           </button>
+        ) : isWidgetActive ? (
+          <>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onCustomize(app)}
+              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+              style={{
+                backgroundColor: "var(--kiln-accent)",
+                color: "var(--kiln-accent-ink)",
+              }}
+            >
+              <SparkIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("apps.actions.customize")}</span>
+            </button>
+
+            {onToggleWidgetLayer && (
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-pressed={widget?.layer === "top"}
+                aria-label={
+                  widget?.layer === "top"
+                    ? t("widgets.actions.setDesktop")
+                    : t("widgets.actions.setTop")
+                }
+                title={
+                  widget?.layer === "top"
+                    ? t("widgets.actions.setDesktop")
+                    : t("widgets.actions.setTop")
+                }
+                onClick={() =>
+                  onToggleWidgetLayer(
+                    app,
+                    widget?.layer === "top" ? "desktop" : "top",
+                  )
+                }
+                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                style={
+                  widget?.layer === "top"
+                    ? {
+                        backgroundColor: "var(--kiln-accent-soft)",
+                        color: "var(--kiln-accent)",
+                      }
+                    : undefined
+                }
+              >
+                <PinIcon filled={widget?.layer === "top"} className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {onToggleWidgetLocked && (
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-pressed={Boolean(widget?.locked)}
+                aria-label={
+                  widget?.locked
+                    ? t("widgets.actions.unlock")
+                    : t("widgets.actions.lock")
+                }
+                title={
+                  widget?.locked
+                    ? t("widgets.actions.unlock")
+                    : t("widgets.actions.lock")
+                }
+                onClick={() => onToggleWidgetLocked(app, !widget?.locked)}
+                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                style={
+                  widget?.locked
+                    ? {
+                        backgroundColor: "var(--kiln-amber-soft)",
+                        color: "var(--kiln-amber)",
+                      }
+                    : undefined
+                }
+              >
+                <LockIcon locked={Boolean(widget?.locked)} className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {onDisableWidget && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => onDisableWidget(app)}
+                aria-label={t("widgets.actions.unpinFromDesktop")}
+                title={t("widgets.actions.unpinFromDesktop")}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-55"
+                style={{
+                  borderColor:
+                    "color-mix(in oklab, var(--kiln-danger) 42%, transparent)",
+                  backgroundColor: "var(--kiln-danger-soft)",
+                  color: "var(--kiln-danger)",
+                }}
+              >
+                <StopIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </>
         ) : isRunning ? (
           <>
             <button
@@ -526,19 +724,37 @@ export function AppCard({
             </button>
           </>
         ) : app.state === "installed" ? (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onLaunch(app)}
-            className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
-            style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
-            }}
-          >
-            <PlayIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{t("apps.actions.launch")}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onLaunch(app)}
+              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+              style={{
+                backgroundColor: "var(--kiln-accent)",
+                color: "var(--kiln-accent-ink)",
+              }}
+            >
+              <PlayIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("apps.actions.launch")}</span>
+            </button>
+            {isWebPinnable && onEnableWidget && (
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-label={t("widgets.actions.pinToDesktop")}
+                title={
+                  widget?.requires_backend
+                    ? `${t("widgets.actions.pinToDesktop")} · ${t("widgets.backendHintShort")}`
+                    : t("widgets.actions.pinToDesktop")
+                }
+                onClick={() => onEnableWidget(app)}
+                className="kiln-glass-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+              >
+                <PinIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </>
         ) : app.state === "draft" ? (
           <>
             <button
@@ -564,6 +780,24 @@ export function AppCard({
               <PackageIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{t("apps.actions.install")}</span>
             </button>
+
+            {isWebPinnable && onEnableWidget && (
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-label={t("widgets.actions.pinToDesktop")}
+                title={
+                  widget?.requires_backend
+                    ? `${t("widgets.actions.pinToDesktop")} · ${t("widgets.backendHintShort")}`
+                    : t("widgets.actions.pinToDesktop")
+                }
+                onClick={() => onEnableWidget(app)}
+                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                style={{ color: "var(--kiln-accent)" }}
+              >
+                <PinIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
           </>
         ) : activeJobId ? (
           <button

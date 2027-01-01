@@ -1064,17 +1064,16 @@ pub async fn launch_app(
     state: State<'_, StudioState>,
     app_id: String,
     open_window: Option<bool>,
+    switch_to_window: Option<bool>,
 ) -> Result<Value, String> {
     let id = require_non_empty(&app_id, "app_id")?;
-    rpc_call(
-        &state,
-        "launch_app",
-        json!({
-            "app_id": id,
-            "open_window": open_window.unwrap_or(true),
-        }),
-    )
-    .await
+    let mut params = serde_json::Map::new();
+    params.insert("app_id".into(), json!(id));
+    params.insert("open_window".into(), json!(open_window.unwrap_or(true)));
+    if let Some(switch) = switch_to_window {
+        params.insert("switch_to_window".into(), json!(switch));
+    }
+    rpc_call(&state, "launch_app", Value::Object(params)).await
 }
 
 #[tauri::command]
@@ -1582,6 +1581,104 @@ pub(crate) async fn refresh_effective_theme_tokens(
     }
 
     Ok(refreshed)
+}
+
+#[tauri::command]
+pub async fn list_widgets(state: State<'_, StudioState>) -> Result<Value, String> {
+    let val = rpc_call(&state, "list_widgets", json!({})).await?;
+    val.get("widgets")
+        .cloned()
+        .ok_or_else(|| "missing 'widgets' field in list_widgets response".to_string())
+}
+
+#[tauri::command]
+pub async fn enable_widget(state: State<'_, StudioState>, app_id: String) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "enable_widget", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn disable_widget(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "disable_widget", json!({ "app_id": id })).await
+}
+
+#[tauri::command]
+pub async fn update_widget_layout(
+    state: State<'_, StudioState>,
+    app_id: String,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    monitor_id: Option<String>,
+    opacity: Option<f64>,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    let mut params = serde_json::Map::new();
+    params.insert("app_id".into(), json!(id));
+    if let Some(v) = x {
+        params.insert("x".into(), json!(v));
+    }
+    if let Some(v) = y {
+        params.insert("y".into(), json!(v));
+    }
+    if let Some(v) = width {
+        params.insert("width".into(), json!(v));
+    }
+    if let Some(v) = height {
+        params.insert("height".into(), json!(v));
+    }
+    if let Some(v) = monitor_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("monitor_id".into(), json!(v));
+    }
+    if let Some(v) = opacity {
+        params.insert("opacity".into(), json!(v));
+    }
+    rpc_call(&state, "update_widget_layout", Value::Object(params)).await
+}
+
+#[tauri::command]
+pub async fn set_widget_layer(
+    state: State<'_, StudioState>,
+    app_id: String,
+    layer: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    let trimmed = require_non_empty(&layer, "layer")?;
+    rpc_call(
+        &state,
+        "set_widget_layer",
+        json!({ "app_id": id, "layer": trimmed }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_widget_locked(
+    state: State<'_, StudioState>,
+    app_id: String,
+    locked: bool,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(
+        &state,
+        "set_widget_locked",
+        json!({ "app_id": id, "locked": locked }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn open_widget_companion(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let id = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "open_widget_companion", json!({ "app_id": id })).await
 }
 
 #[tauri::command]

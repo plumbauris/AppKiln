@@ -405,6 +405,7 @@ impl CompanionWindowController {
                 let gap = scaled_companion_gap(bounds.dpi);
                 if pinned
                     && auto_tile_enabled
+                    && bounds.mode != kiln_window::WindowMode::Widget
                     && bounds.visible
                     && !bounds.minimized
                     && bounds.hwnd != 0
