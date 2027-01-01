@@ -412,6 +412,24 @@ fn validate_milestone_tag(tag: &str) -> Result<&str, SnapshotError> {
     Ok(trimmed)
 }
 
+pub(crate) fn upstream_rev(engine: &SnapshotEngine) -> Option<String> {
+    engine.git().resolve_commit_optional(crate::UPSTREAM_REF)
+}
+
+pub(crate) fn pin_upstream_ref(
+    engine: &SnapshotEngine,
+    rev: Option<&str>,
+) -> Result<String, SnapshotError> {
+    let runner = engine.git();
+    if let Some(existing) = runner.resolve_commit_optional(crate::UPSTREAM_REF) {
+        return Ok(existing);
+    }
+    let target = rev.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("HEAD");
+    let commit_sha = runner.resolve_commit(target)?;
+    runner.update_ref(crate::UPSTREAM_REF, &commit_sha)?;
+    Ok(commit_sha)
+}
+
 pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {
     let trimmed = validate_milestone_tag(tag)?;
     let runner = engine.git();

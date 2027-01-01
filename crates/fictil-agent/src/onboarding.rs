@@ -402,6 +402,10 @@ impl OnboardingOrchestrator {
         let snapshot_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
         let snapshot = SnapshotEngine::new(imported.sandbox_dir.clone(), self.deps.git_exe.clone());
         commit_snapshot_blocking(snapshot.clone(), snapshot_manifest, "Imported source").await?;
+        {
+            let snap_pin = snapshot.clone();
+            let _ = tokio::task::spawn_blocking(move || snap_pin.pin_upstream_ref(None)).await;
+        }
 
         ensure_not_cancelled(&cancel)?;
 

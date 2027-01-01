@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 pub const HISTORY_DIR_REL: &str = ".fictil/history.git";
+pub const UPSTREAM_REF: &str = "refs/fictil/upstream";
 pub const DATA_BACKUPS_DIR_REL: &str = ".fictil/data-backups";
 pub const PRESERVED_UNTRACKED_REL: &str = ".fictil/preserved-untracked.json";
 pub const WORKSPACE_DIR_REL: &str = "workspace";
@@ -112,6 +113,17 @@ impl SnapshotEngine {
     /// Returns `Ok(true)` when created, or `Ok(false)` when preserved unchanged.
     pub fn ensure_milestone_tag(&self, tag: &str) -> Result<bool, SnapshotError> {
         git::ensure_milestone_tag(self, tag)
+    }
+
+    /// Anchors `refs/fictil/upstream` to `rev` (or `HEAD` when omitted) if not
+    /// already pinned, returning the pinned commit SHA idempotently.
+    pub fn pin_upstream_ref(&self, rev: Option<&str>) -> Result<String, SnapshotError> {
+        git::pin_upstream_ref(self, rev)
+    }
+
+    /// Returns the commit SHA anchored at `refs/fictil/upstream`, if present.
+    pub fn upstream_rev(&self) -> Option<String> {
+        git::upstream_rev(self)
     }
 
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotInfo>, SnapshotError> {

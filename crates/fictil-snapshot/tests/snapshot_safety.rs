@@ -917,3 +917,41 @@ fn commit_if_dirty_commits_unborn_and_dirty_trees_and_skips_clean_head() {
     assert_ne!(rev1, rev2);
     assert_eq!(engine.list_snapshots().unwrap().len(), 2);
 }
+
+#[test]
+fn pin_upstream_ref_anchors_initial_commit_idempotently_across_edits_and_rollbacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = tmp.path().join("sb");
+    let ws = sandbox.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("app.js"), "console.log('upstream-v1');").unwrap();
+
+    let manifest = FictilManifest::sample_web("upstr123", "UpstreamApp");
+    let engine = SnapshotEngine::new(sandbox.clone(), PathBuf::from("git"));
+    assert_eq!(engine.upstream_rev(), None);
+
+    engine.init_or_sync(&manifest).unwrap();
+    let snap1 = engine.commit_snapshot("Imported source").unwrap();
+    let pinned1 = engine.pin_upstream_ref(None).unwrap();
+    assert_eq!(pinned1, snap1.rev);
+    assert_eq!(engine.upstream_rev().as_deref(), Some(snap1.rev.as_str()));
+    assert_eq!(fictil_snapshot::UPSTREAM_REF, "refs/fictil/upstream");
+
+    // Subsequent user/AI edits and re-pinning must never drift refs/fictil/upstream.
+    std::fs::write(ws.join("app.js"), "console.log('custom-v2');").unwrap();
+    let snap2 = engine.commit_snapshot("AI tweak").unwrap();
+    assert_ne!(snap2.rev, snap1.rev);
+    let pinned2 = engine.pin_upstream_ref(None).unwrap();
+    assert_eq!(pinned2, snap1.rev);
+    assert_eq!(engine.upstream_rev().as_deref(), Some(snap1.rev.as_str()));
+
+    // list_snapshots and rollback remain unaffected by the extra ref.
+    let snaps = engine.list_snapshots().unwrap();
+    assert_eq!(snaps.len(), 2);
+    engine.rollback(&snap1.rev, &manifest, false, &[]).unwrap();
+    assert_eq!(engine.upstream_rev().as_deref(), Some(snap1.rev.as_str()));
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.js")).unwrap(),
+        "console.log('upstream-v1');"
+    );
+}
