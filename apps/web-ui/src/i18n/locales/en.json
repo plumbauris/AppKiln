@@ -1180,5 +1180,93 @@
     "backendHintShort": "Includes a background service that uses extra resident memory",
     "surfaceStorageHint": "Desktop widgets and standalone windows share files in the app data/ folder, while browser storage (localStorage / IndexedDB) stays separate per mode.",
     "dismissHint": "Got it"
+  },
+  "security": {
+    "menuAction": "Permissions & Security",
+    "modal": {
+      "title": "App Permissions & Security",
+      "subtitle": "Changes apply immediately without restarting the running app.",
+      "loading": "Loading app permissions…",
+      "isolationSection": "Isolation Level",
+      "isolation": {
+        "appcontainer": "Strong Isolation (Windows AppContainer)",
+        "appcontainerDesc": "Windows kernel blocks access to host files, cookies, and registry outside this app's sandbox and explicitly granted folders.",
+        "userland_compat": "Compatibility Sandbox (Userland)",
+        "userland_compatDesc": "Isolates app data via environment redirection and gateway routing. Used for compatibility or web apps when FictilGuard is not installed.",
+        "host_user": "Host User Access",
+        "host_admin": "Host Administrator Access"
+      },
+      "degradedBanner": "FictilGuard network shield is not installed, so this web app runs in Compatibility Sandbox + Gateway/WebView2 filtering. Enable the optional shield for kernel-enforced AppContainer isolation.",
+      "filesSection": "File Access",
+      "filesHint": "By default this app can only access its own sandbox folder and cannot see your Desktop, Documents, browser cookies, or other drives.",
+      "addFolder": "Grant Folder…",
+      "addFolderModeLabel": "Access mode",
+      "folderMode": {
+        "read_only": "Read-only",
+        "read_write": "Read & Write"
+      },
+      "folderEmpty": "No host folders have been granted to this app.",
+      "revokeFolder": "Revoke",
+      "networkSection": "Network Access",
+      "networkHint": "Switch policy or edit domains anytime; updates push live to the gateway and app window with zero restart.",
+      "networkPolicy": {
+        "offline": "Offline Only",
+        "offlineDesc": "Blocks all external connections; only the local app interface can run.",
+        "allowlist": "Allowlist Only",
+        "allowlistDesc": "Allows only the listed domains below and blocks other outbound or telemetry requests.",
+        "full": "Full Internet",
+        "fullDesc": "Allows outbound connections except domains you permanently blocked."
+      },
+      "domainPlaceholder": "Enter a domain or wildcard, e.g. api.openai.com or *.github.com",
+      "addDomain": "Add Domain",
+      "invalidDomain": "Enter a valid hostname without http://, paths, or ports (e.g. api.openai.com or *.example.com).",
+      "allowedDomainsTitle": "Allowed Domains",
+      "allowedDomainsEmpty": "No allowed domains configured.",
+      "sessionDomainsTitle": "Allowed for This Session",
+      "blockedDomainsTitle": "Permanently Blocked Domains",
+      "removeDomain": "Remove",
+      "auditSection": "Static Security Checkup",
+      "runAudit": "Re-run Checkup",
+      "runningAudit": "Scanning…",
+      "auditEmpty": "No security checkup has been run for this app yet.",
+      "auditRisk": {
+        "green": "Low Risk · Passed",
+        "yellow": "Advisory",
+        "red": "High Risk"
+      },
+      "auditScannedFiles": "Scanned {{count}} file(s)",
+      "auditRequiresAdmin": "An executable manifest declares requireAdministrator. Fictil runs apps unprivileged and never elevates silently.",
+      "auditLogSection": "Recent Outbound Audit Log",
+      "auditLogEmpty": "No outbound network events recorded yet.",
+      "decision": {
+        "allowed": "Allowed",
+        "blocked": "Blocked"
+      },
+      "guardSection": "System Network Shield (FictilGuard)"
+    },
+    "guard": {
+      "title": "FictilGuard Network Shield",
+      "subtitle": "Optional pure user-mode Windows WFP service (zero kernel drivers, zero DLL injection). Enables kernel-enforced loopback & egress confinement for AppContainer web apps and auto-cleans all rules when stopped or uninstalled.",
+      "statusRunning": "Shield Active",
+      "statusInstalledStopped": "Installed (Stopped)",
+      "statusNotInstalled": "Not Installed (Admin-Free Mode)",
+      "activeSummary": "Protecting {{apps}} app(s) · {{filters}} dynamic filter(s)",
+      "install": "Enable Shield (One-Time UAC)",
+      "installing": "Enabling Shield…",
+      "uninstall": "Uninstall Shield",
+      "uninstalling": "Removing Shield…",
+      "refresh": "Refresh Status"
+    },
+    "alert": {
+      "regionLabel": "Blocked outbound connection alerts",
+      "title": "Blocked {{app}} from connecting",
+      "hostLine": "Destination: {{host}}",
+      "hitCount": "Blocked {{count}}×",
+      "allowOnce": "Allow Once",
+      "allowAlways": "Allow Always",
+      "blockAlways": "Block Always",
+      "dismiss": "Dismiss",
+      "actionsAvailableAnnouncement": "Blocked {{app}} from connecting to {{host}}. Actions available."
+    }
   }
 }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 import { AiSettingsModal } from "../components/AiSettingsModal";
 import { AppCard } from "../components/AppCard";
+import { AppPermissionsModal } from "../components/AppPermissionsModal";
 import { AppSecretsModal } from "../components/AppSecretsModal";
 import { CuratedGallery } from "../components/CuratedGallery";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../components/Icons";
 import { ImportModal } from "../components/ImportModal";
 import { InstallAppModal } from "../components/InstallAppModal";
+import { NetworkAlertToast } from "../components/NetworkAlertToast";
 import { OmniCommandBar } from "../components/OmniCommandBar";
 import { OnboardingDrawer } from "../components/OnboardingDrawer";
 import { SettingsView } from "../components/SettingsView";
@@ -250,6 +252,7 @@ export function StudioDashboard({
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
   const [drawerAppId, setDrawerAppId] = useState<string | null>(null);
   const [secretsTarget, setSecretsTarget] = useState<SecretsModalTarget | null>(null);
+  const [permissionsTarget, setPermissionsTarget] = useState<AppRecord | null>(null);
   const [installTarget, setInstallTarget] = useState<InstallModalTarget | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<AppRecord | null>(null);
   const [troubleshootTrigger, setTroubleshootTrigger] =
@@ -1853,6 +1856,7 @@ export function StudioDashboard({
                           appName: target.name,
                         })
                       }
+                      onOpenPermissions={(target) => setPermissionsTarget(target)}
                       onUninstall={(target) => setUninstallTarget(target)}
                     />
                   );
@@ -1966,6 +1970,28 @@ export function StudioDashboard({
           }
         />
       )}
+
+      {permissionsTarget && (
+        <AppPermissionsModal
+          open={Boolean(permissionsTarget)}
+          appId={permissionsTarget.id}
+          appName={permissionsTarget.name}
+          onClose={() => setPermissionsTarget(null)}
+        />
+      )}
+
+      <NetworkAlertToast
+        suppressed={Boolean(
+          importOpen ||
+            drawerOpen ||
+            aiSettingsOpen ||
+            secretsTarget ||
+            permissionsTarget ||
+            installTarget ||
+            uninstallTarget ||
+            logsTarget,
+        )}
+      />
 
       <AiSettingsModal
         open={aiSettingsOpen}

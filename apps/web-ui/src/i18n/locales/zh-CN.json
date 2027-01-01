@@ -1180,5 +1180,93 @@
     "backendHintShort": "含后台服务，常驻会额外占用后台内存",
     "surfaceStorageHint": "小组件模式与独立窗口共享应用 data/ 目录中的业务文件，但浏览器缓存（localStorage / IndexedDB）各自独立保存。",
     "dismissHint": "知道了"
+  },
+  "security": {
+    "menuAction": "权限与安全",
+    "modal": {
+      "title": "应用权限与安全",
+      "subtitle": "所有限制均即时生效，无需重启正在运行的应用。",
+      "loading": "正在读取应用权限状态…",
+      "isolationSection": "隔离强度",
+      "isolation": {
+        "appcontainer": "强隔离（Windows AppContainer）",
+        "appcontainerDesc": "系统内核阻断宿主机文件、剪贴板与注册表越界访问，仅能读写自身沙盒与你明确授权的文件夹。",
+        "userland_compat": "兼容沙盒（用户态重定向）",
+        "userland_compatDesc": "通过环境变量与网关隔离数据目录，适合需要兼容旧工具或暂未启用系统护盾的 Web 应用。",
+        "host_user": "宿主机标准权限",
+        "host_admin": "宿主机管理员权限"
+      },
+      "degradedBanner": "当前未启用系统级网络护盾，该 Web 应用已自动降级为「兼容沙盒 + 网关/WebView2 域名过滤」。启用可选护盾后可解锁内核级强隔离。",
+      "filesSection": "能看哪些文件",
+      "filesHint": "默认只能读写应用自己的沙盒目录，看不到你的桌面、文档、浏览器 Cookie 或其他盘符文件。",
+      "addFolder": "授权文件夹…",
+      "addFolderModeLabel": "授权方式",
+      "folderMode": {
+        "read_only": "只读",
+        "read_write": "可读写"
+      },
+      "folderEmpty": "尚未向此应用开放任何宿主机文件夹。",
+      "revokeFolder": "撤销授权",
+      "networkSection": "能连哪些网站",
+      "networkHint": "支持随时切换策略或增删域名，更改会立即推送给网关与窗口（零重启）。",
+      "networkPolicy": {
+        "offline": "纯离线",
+        "offlineDesc": "屏蔽一切外网连接，只允许应用自身本地界面运行。",
+        "allowlist": "仅允许白名单",
+        "allowlistDesc": "只放行下方列出的域名，自动拦截其他外联与遥测上报。",
+        "full": "完全联网",
+        "fullDesc": "允许访问外网（仍会拦截你永久拉黑的域名）。"
+      },
+      "domainPlaceholder": "输入域名或通配符，例如 api.openai.com 或 *.github.com",
+      "addDomain": "添加域名",
+      "invalidDomain": "请输入合法域名（不含 http://、路径或端口号），例如 api.openai.com 或 *.example.com。",
+      "allowedDomainsTitle": "永久白名单域名",
+      "allowedDomainsEmpty": "暂无白名单域名。",
+      "sessionDomainsTitle": "本次会话临时放行",
+      "blockedDomainsTitle": "已永久拦截的域名",
+      "removeDomain": "移除",
+      "auditSection": "静态安全体检",
+      "runAudit": "重新体检",
+      "runningAudit": "体检中…",
+      "auditEmpty": "尚未对此应用运行静态安全体检。",
+      "auditRisk": {
+        "green": "低风险 · 通过",
+        "yellow": "常规注意",
+        "red": "高风险警示"
+      },
+      "auditScannedFiles": "已扫描 {{count}} 个文件",
+      "auditRequiresAdmin": "检测到可执行文件内置 requireAdministrator 提权声明，软陶默认不静默提权。",
+      "auditLogSection": "最近外联审计记录",
+      "auditLogEmpty": "暂无外联请求记录。",
+      "decision": {
+        "allowed": "已放行",
+        "blocked": "已拦截"
+      },
+      "guardSection": "系统级网络护盾（FictilGuard）"
+    },
+    "guard": {
+      "title": "FictilGuard 系统级网络护盾",
+      "subtitle": "可选的纯用户态 Windows WFP 防火墙伴生服务（零内核驱动、零 DLL 注入）。用于给需要本地端口的 AppContainer 应用放行专属回环并阻断直连绕过；停止或卸载软陶时自动清空全部规则。",
+      "statusRunning": "护盾运行中",
+      "statusInstalledStopped": "已安装（未运行）",
+      "statusNotInstalled": "未安装（默认免管理员模式）",
+      "activeSummary": "当前守护 {{apps}} 个应用 · {{filters}} 条动态规则",
+      "install": "一键启用护盾（需一次 UAC 授权）",
+      "installing": "正在启用护盾…",
+      "uninstall": "卸载并移除护盾",
+      "uninstalling": "正在移除护盾…",
+      "refresh": "刷新护盾状态"
+    },
+    "alert": {
+      "regionLabel": "应用外联拦截提醒",
+      "title": "已拦截 {{app}} 尝试联网",
+      "hostLine": "目标域名：{{host}}",
+      "hitCount": "已拦截 {{count}} 次",
+      "allowOnce": "本次放行",
+      "allowAlways": "加入白名单",
+      "blockAlways": "永久拦截",
+      "dismiss": "忽略",
+      "actionsAvailableAnnouncement": "已拦截 {{app}} 连接 {{host}}。提供快捷处理操作。"
+    }
   }
 }

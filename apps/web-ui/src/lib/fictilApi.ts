@@ -2041,3 +2041,271 @@ export async function openWidgetCompanion(
     appId,
   });
 }
+
+// --- M8-B AppContainer Isolation, Folder Grants, Network Audit & FictilGuard ---
+
+export type IsolationLevel =
+  | "appcontainer"
+  | "userland_compat"
+  | "host_user"
+  | "host_admin";
+
+export type NetworkPolicy = "offline" | "allowlist" | "full";
+
+export type FolderAccessMode = "read_only" | "read_write";
+
+export interface GrantedFolder {
+  path: string;
+  mode: FolderAccessMode;
+}
+
+export interface CapabilitySet {
+  gpu: boolean;
+  audio: boolean;
+  camera: boolean;
+  microphone: boolean;
+  clipboard: boolean;
+  interAppScopes?: string[];
+}
+
+export type AuditRiskLevel = "green" | "yellow" | "red";
+
+export type DomainClassification =
+  | "api"
+  | "auth"
+  | "cdn"
+  | "telemetry"
+  | "unknown";
+
+export interface DetectedDomain {
+  domain: string;
+  classification: DomainClassification;
+  sourceFile: string;
+  recommendedAllow: boolean;
+}
+
+export interface AuditFinding {
+  id: string;
+  severity: AuditRiskLevel;
+  category: string;
+  titleZh: string;
+  titleEn: string;
+  detailZh: string;
+  detailEn: string;
+  file?: string | null;
+  evidence?: string | null;
+}
+
+export interface DeclaredPermissions {
+  isolationLevel: IsolationLevel;
+  networkPolicy: NetworkPolicy;
+  allowedDomains?: string[];
+  capabilities?: CapabilitySet;
+  fileAssociations?: string[];
+  oauthSchemes?: string[];
+}
+
+export interface SecurityAuditReport {
+  riskLevel: AuditRiskLevel;
+  summaryZh: string;
+  summaryEn: string;
+  findings: AuditFinding[];
+  detectedDomains: DetectedDomain[];
+  recommendedPermissions: DeclaredPermissions;
+  requiresAdminManifest: boolean;
+  scannedFiles: number;
+}
+
+export interface AppPermissionsView {
+  appId: string;
+  isolationLevel: IsolationLevel;
+  effectiveIsolation: IsolationLevel;
+  degradedReason?: string | null;
+  networkPolicy: NetworkPolicy;
+  allowedDomains: string[];
+  sessionAllowedDomains: string[];
+  blockedDomains: string[];
+  grantedFolders: GrantedFolder[];
+  capabilities: CapabilitySet;
+  appcontainerSid?: string | null;
+  securityAudit?: SecurityAuditReport | null;
+  guardRunning: boolean;
+  updatedAt: string;
+}
+
+export type NetworkAuditDecision = "blocked" | "allowed";
+
+export interface NetworkAuditEvent {
+  id: number;
+  appId: string;
+  timestamp: string;
+  host: string;
+  port?: number | null;
+  decision: NetworkAuditDecision;
+  reason?: string | null;
+}
+
+export interface PendingNetworkAlert {
+  id: string;
+  appId: string;
+  appName: string;
+  host: string;
+  port?: number | null;
+  reason: string;
+  timestamp: string;
+  count: number;
+}
+
+export type NetworkAlertAction =
+  | "allow_once"
+  | "allow_always"
+  | "block_always"
+  | "dismiss";
+
+export interface GuardStatus {
+  installed: boolean;
+  running: boolean;
+  pipeReachable: boolean;
+  serviceState: string;
+  mode?: string | null;
+  activeApps: number;
+  activeFilters: number;
+  binaryPath?: string | null;
+}
+
+export interface UpdateAppPermissionsInput {
+  appId: string;
+  isolationLevel?: IsolationLevel;
+  networkPolicy?: NetworkPolicy;
+  allowedDomains?: string[];
+  blockedDomains?: string[];
+  capabilities?: CapabilitySet;
+}
+
+const DOMAIN_PATTERN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+/**
+ * Validates and normalizes a domain allowlist/blocklist entry on the client before RPC submission.
+ * Accepts exact domains (`api.openai.com`) and wildcard subdomains (`*.github.com`), rejecting
+ * schemes, ports, paths, and whitespace.
+ */
+export function normalizeDomainPatternInput(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\.+$/, "").toLowerCase();
+  if (!trimmed || trimmed.length > 253) return null;
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes(":")) {
+    return null;
+  }
+  return DOMAIN_PATTERN_RE.test(trimmed) ? trimmed : null;
+}
+
+export async function getAppPermissions(appId: string): Promise<AppPermissionsView> {
+  return invoke<AppPermissionsView>("get_app_permissions", { appId });
+}
+
+export async function updateAppPermissions(
+  input: UpdateAppPermissionsInput,
+): Promise<AppPermissionsView> {
+  return invoke<AppPermissionsView>("update_app_permissions", {
+    appId: input.appId,
+    isolationLevel: input.isolationLevel ?? null,
+    networkPolicy: input.networkPolicy ?? null,
+    allowedDomains: input.allowedDomains ?? null,
+    blockedDomains: input.blockedDomains ?? null,
+    capabilities: input.capabilities ?? null,
+  });
+}
+
+export async function grantAppFolder(
+  appId: string,
+  path: string,
+  mode: FolderAccessMode,
+): Promise<AppPermissionsView> {
+  return invoke<AppPermissionsView>("grant_app_folder", { appId, path, mode });
+}
+
+export async function revokeAppFolder(
+  appId: string,
+  path: string,
+): Promise<AppPermissionsView> {
+  return invoke<AppPermissionsView>("revoke_app_folder", { appId, path });
+}
+
+export async function listNetworkAuditEvents(
+  appId: string,
+  limit = 50,
+): Promise<NetworkAuditEvent[]> {
+  if (!isDesktopRuntime()) return [];
+  const res = await invoke<{ events: NetworkAuditEvent[] }>(
+    "list_network_audit_events",
+    { appId, limit },
+  );
+  return Array.isArray(res?.events) ? res.events : [];
+}
+
+export async function pollNetworkAlerts(
+  appId?: string,
+): Promise<PendingNetworkAlert[]> {
+  if (!isDesktopRuntime()) return [];
+  const res = await invoke<{ alerts: PendingNetworkAlert[] }>(
+    "poll_network_alerts",
+    { appId: appId ?? null },
+  );
+  return Array.isArray(res?.alerts) ? res.alerts : [];
+}
+
+export async function resolveNetworkAlert(params: {
+  alertId?: string | null;
+  appId: string;
+  host: string;
+  action: NetworkAlertAction;
+}): Promise<{ ok: boolean; permissions: AppPermissionsView }> {
+  return invoke<{ ok: boolean; permissions: AppPermissionsView }>(
+    "resolve_network_alert",
+    {
+      alertId: params.alertId ?? null,
+      appId: params.appId,
+      host: params.host,
+      action: params.action,
+    },
+  );
+}
+
+export async function runSecurityAudit(
+  appId: string,
+): Promise<SecurityAuditReport> {
+  const res = await invoke<{ report: SecurityAuditReport }>(
+    "run_security_audit",
+    { appId },
+  );
+  return res.report;
+}
+
+export async function getGuardStatus(): Promise<GuardStatus> {
+  if (!isDesktopRuntime()) {
+    return {
+      installed: false,
+      running: false,
+      pipeReachable: false,
+      serviceState: "not_installed",
+      mode: null,
+      activeApps: 0,
+      activeFilters: 0,
+      binaryPath: null,
+    };
+  }
+  return invoke<GuardStatus>("get_guard_status");
+}
+
+export async function installFictilGuard(): Promise<GuardStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Installing FictilGuard requires the desktop runtime.");
+  }
+  return invoke<GuardStatus>("install_fictil_guard");
+}
+
+export async function uninstallFictilGuard(): Promise<GuardStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Uninstalling FictilGuard requires the desktop runtime.");
+  }
+  return invoke<GuardStatus>("uninstall_fictil_guard");
+}

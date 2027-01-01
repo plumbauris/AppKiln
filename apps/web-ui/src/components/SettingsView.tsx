@@ -19,6 +19,7 @@ import {
   LaunchIcon,
   PaletteIcon,
   RefreshIcon,
+  ShieldKeyIcon,
   SlidersIcon,
   SparkIcon,
 } from "./Icons";
@@ -29,16 +30,20 @@ import type { SettingsSection } from "../lib/homeView";
 import {
   ensureRuntime,
   extractErrorMessage,
+  getGuardStatus,
   getThemeTokens,
+  installFictilGuard,
   launchM0DemoWindow,
   pickFolder,
   refreshWallpaperTheme,
   saveSettings,
   setAutostart,
+  uninstallFictilGuard,
 } from "../lib/fictilApi";
 import type {
   AppMeta,
   DaemonStatus,
+  GuardStatus,
   LaunchDemoResult,
   MirrorPreset,
   PillStateSnapshot,
@@ -149,6 +154,38 @@ export function SettingsView({
   const [launchingDemo, setLaunchingDemo] = useState(false);
   const [launchDemoResult, setLaunchDemoResult] = useState<LaunchDemoResult | null>(null);
   const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
+  const [guardStatus, setGuardStatus] = useState<GuardStatus | null>(null);
+  const [guardBusy, setGuardBusy] = useState(false);
+
+  const refreshGuardStatus = useCallback(async () => {
+    try {
+      const next = await getGuardStatus();
+      if (mountedRef.current) setGuardStatus(next);
+    } catch {
+      // Ignore probe error in browser preview.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === "advanced") {
+      void refreshGuardStatus();
+    }
+  }, [activeSection, refreshGuardStatus]);
+
+  const handleToggleGuard = useCallback(async (install: boolean) => {
+    setActionError(null);
+    setGuardBusy(true);
+    try {
+      const next = install
+        ? await installFictilGuard()
+        : await uninstallFictilGuard();
+      if (mountedRef.current) setGuardStatus(next);
+    } catch (err) {
+      if (mountedRef.current) setActionError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setGuardBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1635,6 +1672,106 @@ export function SettingsView({
                   </p>
                 </section>
               </div>
+
+              {/* Optional FictilGuard System Network Shield Card */}
+              <section className="fictil-surface-elevated rounded-2xl p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="max-w-2xl">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldKeyIcon
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--fictil-accent)" }}
+                      />
+                      <h2 className="text-sm font-semibold">
+                        {t("security.guard.title")}
+                      </h2>
+                      <span
+                        className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                        style={
+                          guardStatus?.pipeReachable
+                            ? {
+                                backgroundColor: "var(--fictil-sage-soft)",
+                                color: "var(--fictil-sage)",
+                              }
+                            : {
+                                backgroundColor: "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
+                              }
+                        }
+                      >
+                        {guardStatus?.pipeReachable
+                          ? t("security.guard.statusRunning")
+                          : guardStatus?.installed
+                            ? t("security.guard.statusInstalledStopped")
+                            : t("security.guard.statusNotInstalled")}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-1.5 text-xs leading-relaxed"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("security.guard.subtitle")}
+                    </p>
+                    {guardStatus?.pipeReachable && (
+                      <p
+                        className="font-mono-tech mt-1.5 text-[11px]"
+                        style={{ color: "var(--fictil-sage)" }}
+                      >
+                        {t("security.guard.activeSummary", {
+                          apps: guardStatus.activeApps,
+                          filters: guardStatus.activeFilters,
+                        })}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={guardBusy}
+                      aria-label={t("security.guard.refresh")}
+                      onClick={() => void refreshGuardStatus()}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl border disabled:opacity-60"
+                      style={{
+                        borderColor: "var(--fictil-border-strong)",
+                        backgroundColor: "var(--fictil-surface)",
+                      }}
+                    >
+                      <RefreshIcon className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={guardBusy}
+                      onClick={() =>
+                        void handleToggleGuard(!guardStatus?.installed)
+                      }
+                      className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
+                      style={
+                        guardStatus?.installed
+                          ? {
+                              border: "1px solid var(--fictil-border-strong)",
+                              backgroundColor: "var(--fictil-surface)",
+                              color: "var(--fictil-danger)",
+                            }
+                          : {
+                              backgroundColor: "var(--fictil-accent)",
+                              color: "var(--fictil-accent-ink)",
+                            }
+                      }
+                    >
+                      <span>
+                        {guardBusy
+                          ? guardStatus?.installed
+                            ? t("security.guard.uninstalling")
+                            : t("security.guard.installing")
+                          : guardStatus?.installed
+                            ? t("security.guard.uninstall")
+                            : t("security.guard.install")}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </section>
 
               {/* Sandbox Self-Check Card */}
               <section

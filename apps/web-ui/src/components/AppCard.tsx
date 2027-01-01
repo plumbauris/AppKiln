@@ -55,6 +55,7 @@ export interface AppCardProps {
   ) => void;
   onOpenLogs: (app: AppRecord) => void;
   onOpenSecrets: (app: AppRecord) => void;
+  onOpenPermissions?: (app: AppRecord) => void;
   onUninstall: (app: AppRecord) => void;
 }
 
@@ -85,6 +86,7 @@ export function AppCard({
   onTroubleshootWithAi,
   onOpenLogs,
   onOpenSecrets,
+  onOpenPermissions,
   onUninstall,
 }: AppCardProps) {
   const { t } = useTranslation();
@@ -505,6 +507,24 @@ export function AppCard({
                   />
                   <span>{t("apps.actions.secrets")}</span>
                 </button>
+
+                {onOpenPermissions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closePopover();
+                      onOpenPermissions(app);
+                    }}
+                    className={menuItemClass}
+                    style={{ color: "var(--fictil-ink)" }}
+                  >
+                    <LockIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--fictil-accent)" }}
+                    />
+                    <span>{t("security.menuAction")}</span>
+                  </button>
+                )}
               </>
             )}
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ApprovalCard } from "../components/ApprovalCard";
+import { NetworkAlertToast } from "../components/NetworkAlertToast";
 import {
   AlertIcon,
   CloseIcon,
@@ -1407,6 +1408,8 @@ export function PillView() {
             </section>
           )}
         </div>
+
+        <NetworkAlertToast compact />
 
         {/* Bottom Quick Action Bar */}
         <footer

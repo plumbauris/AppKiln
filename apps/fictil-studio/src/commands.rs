@@ -2316,6 +2316,160 @@ pub async fn reveal_update_installer(
 }
 
 #[tauri::command]
+pub async fn get_app_permissions(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "get_app_permissions", json!({ "app_id": aid })).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn update_app_permissions(
+    state: State<'_, StudioState>,
+    app_id: String,
+    isolation_level: Option<String>,
+    network_policy: Option<String>,
+    allowed_domains: Option<Vec<String>>,
+    blocked_domains: Option<Vec<String>>,
+    capabilities: Option<Value>,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let mut map = serde_json::Map::new();
+    map.insert("appId".into(), json!(aid));
+    if let Some(level) = isolation_level {
+        map.insert("isolationLevel".into(), json!(level));
+    }
+    if let Some(policy) = network_policy {
+        map.insert("networkPolicy".into(), json!(policy));
+    }
+    if let Some(domains) = allowed_domains {
+        map.insert("allowedDomains".into(), json!(domains));
+    }
+    if let Some(blocked) = blocked_domains {
+        map.insert("blockedDomains".into(), json!(blocked));
+    }
+    if let Some(caps) = capabilities {
+        map.insert("capabilities".into(), caps);
+    }
+    rpc_call(&state, "update_app_permissions", Value::Object(map)).await
+}
+
+#[tauri::command]
+pub async fn grant_app_folder(
+    state: State<'_, StudioState>,
+    app_id: String,
+    path: String,
+    mode: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let trimmed_path = require_non_empty(&path, "path")?;
+    let trimmed_mode = require_non_empty(&mode, "mode")?;
+    rpc_call(
+        &state,
+        "grant_app_folder",
+        json!({ "appId": aid, "path": trimmed_path, "mode": trimmed_mode }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn revoke_app_folder(
+    state: State<'_, StudioState>,
+    app_id: String,
+    path: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let trimmed_path = require_non_empty(&path, "path")?;
+    rpc_call(
+        &state,
+        "revoke_app_folder",
+        json!({ "appId": aid, "path": trimmed_path }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_network_audit_events(
+    state: State<'_, StudioState>,
+    app_id: String,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    rpc_call(
+        &state,
+        "list_network_audit_events",
+        json!({ "appId": aid, "limit": limit.unwrap_or(50) }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn poll_network_alerts(
+    state: State<'_, StudioState>,
+    app_id: Option<String>,
+) -> Result<Value, String> {
+    let mut map = serde_json::Map::new();
+    if let Some(raw) = app_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("appId".into(), json!(require_valid_app_id(raw)?));
+    }
+    rpc_call_no_spawn(&state, "poll_network_alerts", Value::Object(map))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_network_alert(
+    state: State<'_, StudioState>,
+    alert_id: Option<String>,
+    app_id: String,
+    host: String,
+    action: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let trimmed_host = require_non_empty(&host, "host")?;
+    let trimmed_action = require_non_empty(&action, "action")?;
+    rpc_call(
+        &state,
+        "resolve_network_alert",
+        json!({
+            "alertId": alert_id,
+            "appId": aid,
+            "host": trimmed_host,
+            "action": trimmed_action,
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn run_security_audit(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "run_security_audit", json!({ "appId": aid })).await
+}
+
+#[tauri::command]
+pub async fn get_guard_status(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call_no_spawn(&state, "get_guard_status", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_fictil_guard(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "install_fictil_guard", json!({})).await
+}
+
+#[tauri::command]
+pub async fn uninstall_fictil_guard(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "uninstall_fictil_guard", json!({})).await
+}
+
+#[tauri::command]
 pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
     state.set_explicit_quit(true);
     app_handle.exit(0);
