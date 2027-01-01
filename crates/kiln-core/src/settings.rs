@@ -627,6 +627,7 @@ impl AiConfig {
         let models = &self.providers[active_idx].models;
         if models.is_empty() {
             self.active_model_id.clear();
+            self.active_reasoning_level = None;
             return;
         }
         let trimmed_model = self.active_model_id.trim().to_string();
@@ -660,6 +661,7 @@ impl AiConfig {
                 self.model = active_model.id.clone();
             } else {
                 self.model.clear();
+                self.active_reasoning_level = None;
             }
         } else {
             self.active_provider_id.clear();
@@ -1037,7 +1039,7 @@ mod tests {
             base_url: None,
             active_provider_id: "openai".into(),
             active_model_id: "stale-model".into(),
-            active_reasoning_level: None,
+            active_reasoning_level: Some("high".into()),
             providers: vec![AiProviderProfile {
                 id: "openai".into(),
                 display_name: "OpenAI".into(),
@@ -1056,6 +1058,7 @@ mod tests {
         assert_eq!(cfg.active_provider_id, "openai");
         assert_eq!(cfg.active_model_id, "");
         assert_eq!(cfg.model, "");
+        assert_eq!(cfg.active_reasoning_level, None);
         assert_eq!(cfg.resolve_active().model_id, "");
 
         let dir = tempdir().unwrap();
@@ -1075,6 +1078,7 @@ mod tests {
             assert!(loaded.ai.providers[0].models.is_empty());
             assert_eq!(loaded.ai.active_model_id, "");
             assert_eq!(loaded.ai.model, "");
+            assert_eq!(loaded.ai.active_reasoning_level, None);
             assert_eq!(loaded.ai.resolve_active().model_id, "");
         }
     }

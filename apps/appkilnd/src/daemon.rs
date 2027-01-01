@@ -2312,7 +2312,8 @@ impl DaemonHandler {
         let configured_keys = SecretStore::list_keys(&secrets_path)
             .map_err(|e| RpcError::internal(format!("failed to list app secrets: {e}")))?;
         let byok_proxy_enabled = self.supervisor.is_byok_enabled(&root, &app_id);
-        let byok_supported = settings.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible;
+        let byok_supported = !settings.ai.providers.is_empty()
+            && settings.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible;
 
         let mut required: Vec<SecretRequirement> = read_manifest_if_present(&sandbox_dir)
             .map(|m| m.required_secrets)
@@ -3109,7 +3110,8 @@ impl DaemonHandler {
                     other => RpcError::internal(format!("failed to save secret: {other}")),
                 })?;
                 let active = ctx.settings.ai.resolve_active();
-                if active.protocol == AiProviderKind::OpenAiCompatible
+                if !ctx.settings.ai.providers.is_empty()
+                    && active.protocol == AiProviderKind::OpenAiCompatible
                     && (matches!(
                         key.to_ascii_uppercase().as_str(),
                         "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" | "GEMINI_API_KEY"

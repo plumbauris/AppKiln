@@ -1570,11 +1570,12 @@ export function CompanionPanel({
                 backgroundColor: "var(--kiln-bg)",
               }}
             >
-              {!hasSelectableModels ? (
-                <option value="">
+              {(!activeProvider || !activeModel) && (
+                <option value="" disabled={hasSelectableModels}>
                   {t("companion.modelSwitcher.emptyOption")}
                 </option>
-              ) : (
+              )}
+              {hasSelectableModels &&
                 providersWithModels.map((p) => (
                   <optgroup key={p.id} label={p.displayName || p.id}>
                     {p.models.map((m) => (
@@ -1583,33 +1584,32 @@ export function CompanionPanel({
                       </option>
                     ))}
                   </optgroup>
-                ))
-              )}
+                ))}
             </select>
 
             {activeModel &&
               activeModel.reasoningEnabled &&
               activeModel.reasoningLevels.length > 0 && (
-              <select
-                aria-label={t("companion.modelSwitcher.reasoningLabel")}
-                disabled={isBusy || switchingModel || !aiSettings}
-                value={activeReasoningValue}
-                onChange={(e) => void handleReasoningLevelChange(e.target.value)}
-                className="kiln-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"
-                style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-bg)",
-                }}
-              >
-                {activeModel.reasoningLevels.map((opt) => (
-                  <option key={opt.level} value={opt.level}>
-                    {opt.level.toLowerCase() === "off"
-                      ? t("companion.modelSwitcher.reasoningOff")
-                      : opt.level}
-                  </option>
-                ))}
-              </select>
-            )}
+                <select
+                  aria-label={t("companion.modelSwitcher.reasoningLabel")}
+                  disabled={isBusy || switchingModel || !aiSettings}
+                  value={activeReasoningValue}
+                  onChange={(e) => void handleReasoningLevelChange(e.target.value)}
+                  className="kiln-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--kiln-border)",
+                    backgroundColor: "var(--kiln-bg)",
+                  }}
+                >
+                  {activeModel.reasoningLevels.map((opt) => (
+                    <option key={opt.level} value={opt.level}>
+                      {opt.level.toLowerCase() === "off"
+                        ? t("companion.modelSwitcher.reasoningOff")
+                        : opt.level}
+                    </option>
+                  ))}
+                </select>
+              )}
           </div>
 
           <div className="flex items-end gap-2">

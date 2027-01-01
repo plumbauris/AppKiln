@@ -904,11 +904,12 @@ export function StudioAssistantPanel({
               backgroundColor: "var(--kiln-bg)",
             }}
           >
-            {!hasSelectableModels ? (
-              <option value="">
+            {(!activeProvider || !activeModel) && (
+              <option value="" disabled={hasSelectableModels}>
                 {t("studioAssistant.modelSwitcher.emptyOption")}
               </option>
-            ) : (
+            )}
+            {hasSelectableModels &&
               providersWithModels.map((provider) => (
                 <optgroup
                   key={provider.id}
@@ -923,8 +924,7 @@ export function StudioAssistantPanel({
                     </option>
                   ))}
                 </optgroup>
-              ))
-            )}
+              ))}
           </select>
 
           {activeModel &&

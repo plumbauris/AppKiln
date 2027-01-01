@@ -635,6 +635,56 @@ async fn update_settings_supports_legacy_flat_patch_and_protects_running_byok_on
         .iter()
         .any(|(k, v)| k == "authorization" && v == "Bearer sk-key-one-111111"));
 
+    // Clearing providers[] flips byok_supported=false and prevents set_secret from
+    // syncing live BYOK upstreams with a phantom default OpenAI config.
+    let cleared = client
+        .call(
+            "update_settings",
+            json!({
+                "ai": {
+                    "providers": [],
+                    "activeProviderId": "",
+                    "activeModelId": ""
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared["ai"]["providers"], json!([]));
+
+    let sec_status_empty = client
+        .call("get_app_secret_status", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(sec_status_empty["byok_supported"], false);
+
+    seen_2.lock().unwrap().clear();
+    client
+        .call(
+            "set_secret",
+            json!({ "key": "OPENAI_API_KEY", "value": "sk-phantom-should-not-sync" }),
+        )
+        .await
+        .unwrap();
+    let p4: Value = http.get(&origin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        p4["status"], 200,
+        "set_secret with empty providers must not overwrite live BYOK upstream: {p4}"
+    );
+    let captured_after_empty = seen_2.lock().unwrap().clone();
+    assert!(
+        captured_after_empty
+            .iter()
+            .any(|(k, v)| k == "authorization" && v == "Bearer sk-key-one-111111"),
+        "expected existing BYOK key to remain active, got: {captured_after_empty:?}"
+    );
+    assert!(
+        !captured_after_empty
+            .iter()
+            .any(|(_, v)| v.contains("sk-phantom-should-not-sync")),
+        "phantom secret leaked into BYOK upstream sync: {captured_after_empty:?}"
+    );
+
     client
         .call("delete_app", json!({ "app_id": app_id }))
         .await
