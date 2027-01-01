@@ -360,8 +360,13 @@ impl DaemonHandler {
             RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
         })?;
         let mut state = self.state.lock().await;
-        if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
+        if self.supervisor.is_shutting_down() {
             return Err(RpcError::invalid_request("daemon is shutting down"));
+        }
+        if self.update_installing.load(Ordering::SeqCst) {
+            return Err(RpcError::invalid_request(
+                "an update installation is currently in progress",
+            ));
         }
         state.touch_activity();
         let ctx = require_context(&state)?;
@@ -728,17 +733,9 @@ impl DaemonHandler {
     }
 
     async fn handle_launch_app(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
-        if self.update_installing.load(Ordering::SeqCst) {
-            return Err(RpcError::invalid_request(
-                "an update installation is currently in progress",
-            ));
-        }
+        let (root, settings, _, registry, _host_guard) = self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
-        let (root, settings, _, registry) = self.snapshot_context().await?;
         let app_state = {
             let guard = registry
                 .lock()
@@ -5192,9 +5189,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, -32600);
         assert!(err.message.contains("already in progress"), "unexpected: {err}");
-        // Host ops must also be blocked while update installation is active.
+        // Host ops and app launches must also be blocked atomically while update installation is active.
         let host_err = handler.begin_host_op().await.err().unwrap();
         assert_eq!(host_err.code, -32600);
+        assert!(
+            host_err.message.contains("update installation"),
+            "unexpected: {host_err}"
+        );
+        let launch_err = handler
+            .dispatch("launch_app", json!({ "app_id": "demo" }))
+            .await
+            .unwrap_err();
+        assert_eq!(launch_err.code, -32600);
+        assert!(
+            launch_err.message.contains("update installation"),
+            "unexpected: {launch_err}"
+        );
+        assert_eq!(handler.in_flight_host_ops.load(Ordering::SeqCst), 0);
         handler.update_installing.store(false, Ordering::SeqCst);
 
         if let Some(server) = handler.gateway.take() {
