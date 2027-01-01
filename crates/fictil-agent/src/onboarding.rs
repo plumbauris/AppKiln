@@ -7,6 +7,7 @@ use crate::provider::{
     ToolResult,
 };
 use crate::scanner::{scan_workspace, CompatibilityVerdict, ScanReport};
+use crate::security_audit::{audit_workspace, SecurityAuditReport};
 use crate::tools::WorkspaceToolbox;
 use async_trait::async_trait;
 use fictil_core::{
@@ -173,6 +174,9 @@ pub enum OnboardingEvent {
     },
     CompatibilityVerdict {
         report: ScanReport,
+    },
+    SecurityAuditCompleted {
+        report: SecurityAuditReport,
     },
     LogLine {
         source: String,
@@ -356,6 +360,17 @@ impl OnboardingOrchestrator {
             report: report.clone(),
         });
 
+        let ws_for_audit = imported.workspace_dir.clone();
+        let audit_report = tokio::task::spawn_blocking(move || audit_workspace(&ws_for_audit))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        if let Some(ref sec_report) = audit_report {
+            self.emit(OnboardingEvent::SecurityAuditCompleted {
+                report: sec_report.clone(),
+            });
+        }
+
         let suggested_kind = match &report.verdict {
             CompatibilityVerdict::Unsupported {
                 reason_zh,
@@ -398,7 +413,10 @@ impl OnboardingOrchestrator {
             self.emit_log("manifest", redactor, err_msg);
         }
         let mut current_manifest = manifest_opt.0.take();
-        let bootstrap = bootstrap_manifest(&imported, suggested_kind);
+        let mut bootstrap = bootstrap_manifest(&imported, suggested_kind);
+        if let Some(ref sec_report) = audit_report {
+            bootstrap.declared_permissions = Some(sec_report.recommended_permissions.clone());
+        }
         let snapshot_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
         let snapshot = SnapshotEngine::new(imported.sandbox_dir.clone(), self.deps.git_exe.clone());
         commit_snapshot_blocking(snapshot.clone(), snapshot_manifest, "Imported source").await?;

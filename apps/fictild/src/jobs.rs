@@ -4,6 +4,7 @@ use fictil_agent::{
     AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest, ByokProxyProvisioner,
     DepProgressSnapshot, OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
     OnboardingOrchestrator, OnboardingPhase, ScanReport, SecretPrompter, SecretSubmission,
+    SecurityAuditReport,
 };
 use fictil_core::{FictilManifest, FictilRoot, SecretRequirement, Settings};
 use fictil_sandbox::WinUserlandSandbox;
@@ -28,6 +29,8 @@ pub struct OnboardingJobSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<ScanReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_audit: Option<SecurityAuditReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<ApprovalRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_secrets: Option<Vec<SecretRequirement>>,
@@ -45,6 +48,7 @@ struct JobEntry {
     phase: OnboardingPhase,
     logs: VecDeque<String>,
     compatibility: Option<ScanReport>,
+    security_audit: Option<SecurityAuditReport>,
     pending_approval: Option<ApprovalRequest>,
     approval_tx: Option<oneshot::Sender<ApprovalDecision>>,
     pending_secrets: Option<Vec<SecretRequirement>>,
@@ -68,6 +72,7 @@ impl JobEntry {
             phase: self.phase.clone(),
             logs: self.logs.iter().cloned().collect(),
             compatibility: self.compatibility.clone(),
+            security_audit: self.security_audit.clone(),
             pending_approval: self.pending_approval.clone(),
             pending_secrets: self.pending_secrets.clone(),
             dep_progress: self.dep_progress.clone(),
@@ -273,6 +278,7 @@ impl OnboardingJobManager {
                     phase: OnboardingPhase::Scanning,
                     logs: VecDeque::new(),
                     compatibility: None,
+                    security_audit: None,
                     pending_approval: None,
                     approval_tx: None,
                     pending_secrets: None,
@@ -707,6 +713,9 @@ fn handle_onboarding_event(
         OnboardingEvent::CompatibilityVerdict { report } => {
             entry.compatibility = Some(report);
         }
+        OnboardingEvent::SecurityAuditCompleted { report } => {
+            entry.security_audit = Some(report);
+        }
         OnboardingEvent::LogLine { source, line } => {
             let safe = supervisor.redact_text(root, app_id, &line);
             let formatted = format!("[{source}] {safe}");
@@ -927,6 +936,7 @@ mod tests {
                     phase: OnboardingPhase::Scanning,
                     logs: VecDeque::new(),
                     compatibility: None,
+                    security_audit: None,
                     pending_approval: None,
                     approval_tx: None,
                     pending_secrets: None,
