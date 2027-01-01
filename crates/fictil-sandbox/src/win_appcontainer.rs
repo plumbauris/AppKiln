@@ -11,6 +11,7 @@ use crate::job::{
 use crate::port::PortBroker;
 use crate::registry::DRIVER_ID_WIN_APPCONTAINER;
 use crate::runtime::{RuntimeCatalog, RuntimeKind, RuntimeManager};
+use crate::toolchain_manager::resolve_internal_toolchain_program;
 use crate::win_userland::{strip_ansi_escapes, WinUserlandSandbox};
 use async_trait::async_trait;
 use fictil_core::{
@@ -623,6 +624,9 @@ impl WinAppContainerSandbox {
                 if let Some(resolved) = self.runtime_manager.resolve_installed(kind) {
                     return resolved;
                 }
+            }
+            if let Some(resolved) = resolve_internal_toolchain_program(&self.root, &stem) {
+                return resolved;
             }
         }
         program.to_path_buf()

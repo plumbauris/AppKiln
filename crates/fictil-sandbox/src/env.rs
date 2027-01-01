@@ -1,6 +1,7 @@
+use crate::toolchain_manager::MsvcEnvManifest;
 use fictil_core::{FictilRoot, MirrorPreset, Settings};
 use std::collections::HashMap;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows::Win32::Networking::WinHttp::{
@@ -105,15 +106,79 @@ impl EnvBuilder {
         env.insert("NPM_CONFIG_CACHE".into(), path_str(&store.join("npm-cache")));
         env.insert("PIP_CACHE_DIR".into(), path_str(&store.join("pip-cache")));
 
-        // Build isolated PATH: portable runtimes first, minimal Windows system dirs only.
+        // Isolate Go, Rust, C/C++, MSVC, sccache, and .NET 100% under `<FictilRoot>`
+        // so host profiles (`%USERPROFILE%\.cargo`, `.rustup`, `go`, `C:\Program Files`)
+        // remain completely untouched.
         let runtimes = root.runtimes_dir();
+        let go_store = store.join("go");
+        env.insert("GOROOT".into(), path_str(&runtimes.join("go")));
+        env.insert("GOPATH".into(), path_str(&go_store.join("gopath")));
+        env.insert("GOMODCACHE".into(), path_str(&go_store.join("pkg").join("mod")));
+        env.insert("GOCACHE".into(), path_str(&go_store.join("build-cache")));
+        env.insert("GOTOOLCHAIN".into(), "local".into());
+        if !runtimes.join("llvm-mingw").join("bin").join("gcc.exe").is_file()
+            && !runtimes.join("msvc").join("vc").is_dir()
+        {
+            env.insert("CGO_ENABLED".into(), "0".into());
+        }
+
+        env.insert("RUSTUP_HOME".into(), path_str(&runtimes.join("rust").join("rustup")));
+        env.insert("CARGO_HOME".into(), path_str(&store.join("cargo")));
+        env.insert("CARGO_TARGET_DIR".into(), path_str(&temp.join("cargo-target")));
+        env.insert("CMAKE_GENERATOR".into(), "Ninja".into());
+
+        let sccache_bin = runtimes.join("sccache").join("sccache.exe");
+        if sccache_bin.is_file() {
+            env.insert("RUSTC_WRAPPER".into(), path_str(&sccache_bin));
+            env.insert("SCCACHE_DIR".into(), path_str(&store.join("sccache")));
+        }
+
+        env.insert("DOTNET_ROOT".into(), path_str(&runtimes.join("dotnet")));
+        env.insert("DOTNET_CLI_HOME".into(), path_str(&store.join("dotnet-home")));
+        env.insert("NUGET_PACKAGES".into(), path_str(&store.join("nuget")));
+        env.insert("DOTNET_CLI_TELEMETRY_OPTOUT".into(), "1".into());
+
+        // Build isolated PATH: portable runtimes & internal compiler toolchains first,
+        // minimal Windows system dirs only.
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let sys_path = Path::new(&system_root);
-        let path_entries = [
+        let mut path_entries = vec![
             runtimes.join("uv"),
             runtimes.join("node"),
             runtimes.join("pnpm"),
             runtimes.join("git").join("cmd"),
+            runtimes.join("go").join("bin"),
+            runtimes.join("cmake").join("bin"),
+            runtimes.join("ninja"),
+            runtimes.join("llvm-mingw").join("bin"),
+            runtimes.join("rust").join("bin"),
+            runtimes.join("rust").join("cargo").join("bin"),
+            store.join("cargo").join("bin"),
+            runtimes.join("sccache"),
+            runtimes.join("dotnet"),
+        ];
+
+        // If user-accepted portable MSVC + Windows SDK is unpacked inside `<FictilRoot>/runtimes/msvc`,
+        // inject its `env.json` compiler/header/lib paths purely in userland (zero registry).
+        if let Some(msvc_env) = MsvcEnvManifest::load_if_present(&runtimes.join("msvc")) {
+            for bin_dir in &msvc_env.bin_dirs {
+                path_entries.push(PathBuf::from(bin_dir));
+            }
+            if !msvc_env.vc_install_dir.is_empty() {
+                env.insert("VCINSTALLDIR".into(), msvc_env.vc_install_dir);
+            }
+            if !msvc_env.windows_sdk_dir.is_empty() {
+                env.insert("WindowsSdkDir".into(), msvc_env.windows_sdk_dir);
+            }
+            if !msvc_env.include_dirs.is_empty() {
+                env.insert("INCLUDE".into(), msvc_env.include_dirs.join(";"));
+            }
+            if !msvc_env.lib_dirs.is_empty() {
+                env.insert("LIB".into(), msvc_env.lib_dirs.join(";"));
+            }
+        }
+
+        path_entries.extend([
             sys_path.join("System32"),
             sys_path.to_path_buf(),
             sys_path.join("System32").join("Wbem"),
@@ -121,7 +186,7 @@ impl EnvBuilder {
                 .join("System32")
                 .join("WindowsPowerShell")
                 .join("v1.0"),
-        ];
+        ]);
         env.insert(
             "PATH".into(),
             path_entries
@@ -226,6 +291,18 @@ fn apply_mirrors(env: &mut HashMap<String, String>, settings: &Settings) {
             env.insert("UV_PYTHON_INSTALL_MIRROR".into(), uv_python.into());
             env.insert("NPM_CONFIG_REGISTRY".into(), npm.into());
             env.insert("pnpm_config_registry".into(), npm.into());
+            env.insert("GOPROXY".into(), "https://goproxy.cn,direct".into());
+            env.insert("RUSTUP_DIST_SERVER".into(), "https://rsproxy.cn".into());
+            env.insert("RUSTUP_UPDATE_ROOT".into(), "https://rsproxy.cn/rustup".into());
+            env.insert("CARGO_REGISTRIES_CRATES_IO_PROTOCOL".into(), "sparse".into());
+            env.insert(
+                "CARGO_SOURCE_CRATES_IO_REPLACE_WITH".into(),
+                "rsproxy-sparse".into(),
+            );
+            env.insert(
+                "CARGO_REGISTRIES_RSPROXY_SPARSE_INDEX".into(),
+                "sparse+https://rsproxy.cn/index/".into(),
+            );
         }
         MirrorPreset::Custom => {
             if let Some(pypi) = non_empty(&cfg.pypi_index_url) {

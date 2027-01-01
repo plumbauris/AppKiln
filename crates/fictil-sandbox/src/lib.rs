@@ -6,6 +6,7 @@ pub mod port;
 pub mod registry;
 pub mod runtime;
 pub mod toolchain;
+pub mod toolchain_manager;
 pub mod win_appcontainer;
 pub mod win_userland;
 
@@ -32,7 +33,11 @@ pub use runtime::{
     RuntimeManager, RuntimeStatus,
 };
 pub use toolchain::{
-    TargetTriple, ToolchainCatalog, ToolchainDescriptor, ToolchainId, ToolchainInstallerKind,
+    TargetTriple, ToolchainCatalog, ToolchainCategory, ToolchainDescriptor, ToolchainId,
+    ToolchainInstallerKind,
+};
+pub use toolchain_manager::{
+    resolve_internal_toolchain_program, MsvcEnvManifest, ToolchainManager, ToolchainStatus,
 };
 pub use win_appcontainer::{
     appcontainer_profile_name, delete_appcontainer_profile, derive_appcontainer_sid_string,

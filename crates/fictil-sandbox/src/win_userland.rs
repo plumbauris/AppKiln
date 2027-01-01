@@ -7,6 +7,7 @@ use crate::env::EnvBuilder;
 use crate::job::JobObjectGuard;
 use crate::port::PortBroker;
 use crate::runtime::{RuntimeCatalog, RuntimeKind, RuntimeManager};
+use crate::toolchain_manager::{resolve_internal_toolchain_program, ToolchainManager};
 use async_trait::async_trait;
 use fictil_core::{FictilRoot, RuntimeSpec, Settings};
 use std::collections::HashMap;
@@ -99,6 +100,9 @@ impl WinUserlandSandbox {
                 if let Some(managed) = find_managed_python_in_store(&self.root, None, exe_name) {
                     return managed;
                 }
+            }
+            if let Some(resolved) = resolve_internal_toolchain_program(&self.root, &stem) {
+                return resolved;
             }
         }
         program.to_path_buf()
@@ -289,7 +293,31 @@ impl SandboxDriver for WinUserlandSandbox {
                         mirror,
                         mirror_config,
                         inherit_proxy,
-                        progress,
+                        progress.clone(),
+                    )
+                    .await?;
+            }
+        }
+        // Provision any additional data-driven toolchains declared under `spec.toolchains`
+        // (e.g. `go`, `rust`, `cmake`, `ninja`, `llvm-mingw`, `sccache`, `dotnet`).
+        let extra_toolchains = spec.effective_toolchains();
+        if extra_toolchains
+            .keys()
+            .any(|k| !matches!(k.as_str(), "node" | "python" | "uv" | "pnpm" | "git"))
+        {
+            let tc_mgr = ToolchainManager::default_windows_x64(self.root.clone());
+            for id in extra_toolchains.keys() {
+                if matches!(id.as_str(), "node" | "python" | "uv" | "pnpm" | "git") {
+                    continue;
+                }
+                tc_mgr
+                    .ensure_toolchain(
+                        id,
+                        mirror,
+                        mirror_config,
+                        inherit_proxy,
+                        false,
+                        progress.clone(),
                     )
                     .await?;
             }

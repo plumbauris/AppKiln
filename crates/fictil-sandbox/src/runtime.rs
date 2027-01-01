@@ -456,15 +456,15 @@ pub fn verify_same_volume_hardlink(
     Ok(())
 }
 
-struct TempDirGuard(PathBuf);
+pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    fn create(path: PathBuf) -> Result<Self, io::Error> {
+    pub(crate) fn create(path: PathBuf) -> Result<Self, io::Error> {
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -504,7 +504,7 @@ fn emit_progress(
     }
 }
 
-fn read_version_marker(target_dir: &Path) -> Option<String> {
+pub(crate) fn read_version_marker(target_dir: &Path) -> Option<String> {
     let raw = fs::read_to_string(target_dir.join(VERSION_MARKER_FILE)).ok()?;
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -576,7 +576,7 @@ fn validate_sha256_hex(raw: &str, kind: RuntimeKind) -> Result<&str, SandboxErro
     Ok(trimmed)
 }
 
-fn validate_safe_rel_path(raw: &str) -> Result<PathBuf, SandboxError> {
+pub(crate) fn validate_safe_rel_path(raw: &str) -> Result<PathBuf, SandboxError> {
     if raw.trim().is_empty() || raw.contains('\0') {
         return Err(SandboxError::InvalidConfig(format!(
             "invalid runtime binary_rel_path: {raw:?}"
@@ -650,7 +650,7 @@ async fn download_and_hash(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn move_file(src: &Path, dst: &Path) -> Result<(), SandboxError> {
+pub(crate) fn move_file(src: &Path, dst: &Path) -> Result<(), SandboxError> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
@@ -659,7 +659,7 @@ fn move_file(src: &Path, dst: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
-fn extract_zip_safely(zip_path: &Path, out_dir: &Path) -> Result<(), SandboxError> {
+pub(crate) fn extract_zip_safely(zip_path: &Path, out_dir: &Path) -> Result<(), SandboxError> {
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| SandboxError::Runtime(format!("failed to open zip archive: {e}")))?;
@@ -695,7 +695,7 @@ fn extract_zip_safely(zip_path: &Path, out_dir: &Path) -> Result<(), SandboxErro
     Ok(())
 }
 
-fn promote_single_top_dir_if_needed(
+pub(crate) fn promote_single_top_dir_if_needed(
     install_stage: &Path,
     stage_root: &Path,
     binary_rel: &Path,
