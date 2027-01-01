@@ -1,12 +1,13 @@
 use crate::error::AgentError;
 use crate::provider::{
     build_http_client, build_redactor, check_embedded_error, collect_system_texts,
-    is_loopback_url, parse_base_url, parse_json_payload, send_and_check, stream_sse_events,
+    default_target_for_legacy, is_loopback_url, merge_max_tokens, normalize_reasoning_param,
+    parse_base_url, parse_json_payload, send_and_check_with_retry, stream_sse_events,
     validate_model_non_empty, ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent,
-    Role, StreamSink, TokenUsage, ToolCall,
+    Role, StreamSink, TokenUsage, ToolCall, DEFAULT_OPENAI_BASE_URL,
 };
 use async_trait::async_trait;
-use kiln_core::{AiProviderKind, SecretRedactor};
+use kiln_core::{AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -14,13 +15,16 @@ use std::fmt;
 use tokio_util::sync::CancellationToken;
 
 const PROVIDER_NAME: &str = "openai_compatible";
-const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub struct OpenAiProvider {
     client: reqwest::Client,
     endpoint: Url,
+    is_official_openai: bool,
     model: String,
     api_key: String,
+    retry_policy: AiRetryPolicy,
+    max_output_tokens: Option<u32>,
+    resolved_reasoning_param: Option<String>,
     redactor: SecretRedactor,
 }
 
@@ -57,8 +61,17 @@ impl OpenAiProvider {
         api_key: String,
         inherit_system_proxy: bool,
     ) -> Result<Self, AgentError> {
-        let model = validate_model_non_empty(model)?;
-        let parsed_base = parse_base_url(base_url, DEFAULT_OPENAI_BASE_URL)?;
+        let target = default_target_for_legacy(AiProviderKind::OpenAiCompatible, base_url, model);
+        Self::new_from_target(&target, api_key, inherit_system_proxy)
+    }
+
+    pub fn new_from_target(
+        target: &ResolvedAiTarget,
+        api_key: String,
+        inherit_system_proxy: bool,
+    ) -> Result<Self, AgentError> {
+        let model = validate_model_non_empty(&target.model_id)?;
+        let parsed_base = parse_base_url(target.base_url.as_deref(), DEFAULT_OPENAI_BASE_URL)?;
         let api_key = api_key.trim().to_string();
         if api_key.is_empty() && !is_loopback_url(&parsed_base) {
             return Err(AgentError::InvalidConfig(
@@ -66,6 +79,9 @@ impl OpenAiProvider {
             ));
         }
 
+        let is_official_openai = parsed_base
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("api.openai.com"));
         let endpoint = build_endpoint(&parsed_base)?;
         let redactor = build_redactor(&api_key);
         let client = build_http_client(inherit_system_proxy)?;
@@ -73,8 +89,14 @@ impl OpenAiProvider {
         Ok(Self {
             client,
             endpoint,
+            is_official_openai,
             model,
             api_key,
+            retry_policy: target.retry_policy,
+            max_output_tokens: target.max_output_tokens,
+            resolved_reasoning_param: normalize_reasoning_param(
+                target.resolved_reasoning_param.as_deref(),
+            ),
             redactor,
         })
     }
@@ -210,11 +232,23 @@ impl OpenAiProvider {
             body["tools"] = Value::Array(tools);
         }
 
-        if let Some(max_tokens) = req.max_tokens {
-            body["max_tokens"] = json!(max_tokens);
-        }
-        if let Some(temperature) = req.temperature {
-            body["temperature"] = json!(temperature);
+        let effective_max_tokens = merge_max_tokens(req.max_tokens, self.max_output_tokens);
+        if let Some(reasoning_val) = self.resolved_reasoning_param.as_deref() {
+            body["reasoning_effort"] = json!(reasoning_val);
+            if let Some(max_tokens) = effective_max_tokens {
+                if self.is_official_openai {
+                    body["max_completion_tokens"] = json!(max_tokens);
+                } else {
+                    body["max_tokens"] = json!(max_tokens);
+                }
+            }
+        } else {
+            if let Some(max_tokens) = effective_max_tokens {
+                body["max_tokens"] = json!(max_tokens);
+            }
+            if let Some(temperature) = req.temperature {
+                body["temperature"] = json!(temperature);
+            }
         }
 
         body
@@ -234,12 +268,20 @@ impl LlmProvider for OpenAiProvider {
         cancel: CancellationToken,
     ) -> Result<LlmResponse, AgentError> {
         let payload = self.build_payload(&req);
-        let mut builder = self.client.post(self.endpoint.clone()).json(&payload);
-        if !self.api_key.is_empty() {
-            builder = builder.bearer_auth(&self.api_key);
-        }
-
-        let resp = send_and_check(PROVIDER_NAME, builder, &self.redactor, &cancel).await?;
+        let resp = send_and_check_with_retry(
+            PROVIDER_NAME,
+            self.retry_policy,
+            || {
+                let mut builder = self.client.post(self.endpoint.clone()).json(&payload);
+                if !self.api_key.is_empty() {
+                    builder = builder.bearer_auth(&self.api_key);
+                }
+                builder
+            },
+            &self.redactor,
+            &cancel,
+        )
+        .await?;
 
         let mut full_text = String::new();
         let mut pending_calls: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
@@ -365,4 +407,75 @@ fn build_endpoint(base: &Url) -> Result<Url, AgentError> {
         format!("{trimmed}/chat/completions")
     };
     Url::parse(&full).map_err(|err| AgentError::InvalidConfig(format!("invalid endpoint URL: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::{AiModelInputs, AiRetryPolicy, ResolvedAiTarget};
+
+    fn make_target(base_url: Option<&str>, model_id: &str, max_output_tokens: Option<u32>, reasoning: Option<&str>) -> ResolvedAiTarget {
+        ResolvedAiTarget {
+            provider_id: "test".into(),
+            protocol: AiProviderKind::OpenAiCompatible,
+            base_url: base_url.map(str::to_string),
+            secret_key_name: "OPENAI_API_KEY".into(),
+            retry_policy: AiRetryPolicy::DefaultTransient,
+            model_id: model_id.into(),
+            context_window: Some(128_000),
+            max_output_tokens,
+            inputs: AiModelInputs::default(),
+            reasoning_enabled: reasoning.is_some(),
+            active_reasoning_level: reasoning.map(str::to_string),
+            resolved_reasoning_param: reasoning.map(str::to_string),
+        }
+    }
+
+    fn base_req(max_tokens: Option<u32>, temperature: Option<f32>) -> LlmRequest {
+        LlmRequest {
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_tokens,
+            temperature,
+        }
+    }
+
+    #[test]
+    fn openai_reasoning_payload_official_vs_third_party_and_off() {
+        let official = OpenAiProvider::new_from_target(
+            &make_target(Some("https://api.openai.com/v1"), "o3-mini", Some(16_384), Some("high")),
+            "sk-test-key".into(),
+            false,
+        )
+        .unwrap();
+        let official_body = official.build_payload(&base_req(None, Some(0.0)));
+        assert_eq!(official_body["reasoning_effort"], "high");
+        assert_eq!(official_body["max_completion_tokens"], 16_384);
+        assert!(official_body.get("max_tokens").is_none());
+        assert!(official_body.get("temperature").is_none());
+
+        let third_party = OpenAiProvider::new_from_target(
+            &make_target(Some("https://api.deepseek.com/v1"), "deepseek-reasoner", Some(8_192), Some("medium")),
+            "sk-test-key".into(),
+            false,
+        )
+        .unwrap();
+        let third_party_body = third_party.build_payload(&base_req(None, Some(0.0)));
+        assert_eq!(third_party_body["reasoning_effort"], "medium");
+        assert_eq!(third_party_body["max_tokens"], 8_192);
+        assert!(third_party_body.get("max_completion_tokens").is_none());
+        assert!(third_party_body.get("temperature").is_none());
+
+        let off = OpenAiProvider::new_from_target(
+            &make_target(Some("https://api.openai.com/v1"), "gpt-4o-mini", Some(4_096), None),
+            "sk-test-key".into(),
+            false,
+        )
+        .unwrap();
+        let off_body = off.build_payload(&base_req(Some(2_048), Some(0.0)));
+        assert!(off_body.get("reasoning_effort").is_none());
+        assert_eq!(off_body["max_tokens"], 2_048);
+        assert_eq!(off_body["temperature"], 0.0);
+    }
 }

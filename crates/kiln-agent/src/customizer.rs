@@ -166,6 +166,24 @@ impl CustomizerOrchestrator {
             });
         }
 
+        if req
+            .screenshot_png_base64
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && !self.deps.settings.ai.resolve_active().inputs.image
+        {
+            let err = AgentError::InvalidConfig(
+                "Active AI model does not accept image inputs; remove the screenshot or enable image input for this model in Settings."
+                    .into(),
+            );
+            self.emit_error(redactor, &err);
+            return Err(CustomizerTurnError {
+                error: err,
+                created_paths: Vec::new(),
+                has_written_files: false,
+            });
+        }
+
         let validated_png = match req.screenshot_png_base64.as_deref() {
             Some(raw) => match validate_screenshot_png_base64(raw) {
                 Ok(b64) => Some(b64),
@@ -735,5 +753,139 @@ mod tests {
         assert!(!summary.contains("first-line-secret"));
         assert!(!summary.contains("second-line-secret"));
         assert_eq!(summary, "[REDACTED_SECRET]");
+    }
+
+    struct UnusedDriver;
+
+    #[async_trait]
+    impl SandboxDriver for UnusedDriver {
+        fn id(&self) -> &'static str {
+            "unused"
+        }
+        fn capabilities(&self) -> kiln_sandbox::SandboxCapabilities {
+            kiln_sandbox::SandboxCapabilities {
+                supports_hardlinks: false,
+                supports_job_objects: false,
+                supports_loopback_isolation: false,
+                supports_gui_windows: false,
+            }
+        }
+        async fn ensure_runtimes(
+            &self,
+            _spec: &kiln_core::RuntimeSpec,
+            _progress: Option<kiln_sandbox::ProgressSink>,
+        ) -> Result<(), kiln_sandbox::SandboxError> {
+            Ok(())
+        }
+        async fn exec_command(
+            &self,
+            _ctx: &SandboxContext,
+            _cmd: kiln_sandbox::CommandSpec,
+        ) -> Result<kiln_sandbox::CommandOutput, kiln_sandbox::SandboxError> {
+            panic!("should not execute command")
+        }
+        async fn launch_app(
+            &self,
+            _ctx: &SandboxContext,
+            _launch_spec: &kiln_sandbox::LaunchSpec,
+        ) -> Result<kiln_sandbox::RunningSandboxHandle, kiln_sandbox::SandboxError> {
+            panic!("should not launch app")
+        }
+        async fn list_pids(
+            &self,
+            _handle_id: &kiln_sandbox::SandboxHandleId,
+        ) -> Result<Vec<u32>, kiln_sandbox::SandboxError> {
+            Ok(Vec::new())
+        }
+        async fn terminate_tree(
+            &self,
+            _handle_id: &kiln_sandbox::SandboxHandleId,
+        ) -> Result<(), kiln_sandbox::SandboxError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailIfCalledProvider;
+
+    #[async_trait]
+    impl LlmProvider for FailIfCalledProvider {
+        fn provider_kind(&self) -> kiln_core::AiProviderKind {
+            kiln_core::AiProviderKind::OpenAiCompatible
+        }
+        async fn stream_chat(
+            &self,
+            _req: LlmRequest,
+            _sink: StreamSink,
+            _cancel: CancellationToken,
+        ) -> Result<crate::provider::LlmResponse, AgentError> {
+            panic!("LLM must not be called when image input is disabled")
+        }
+    }
+
+    struct UnusedPrompter;
+
+    #[async_trait]
+    impl ApprovalPrompter for UnusedPrompter {
+        async fn request_approval(
+            &self,
+            _req: ApprovalRequest,
+        ) -> Result<ApprovalDecision, AgentError> {
+            Ok(ApprovalDecision::Deny)
+        }
+    }
+
+    #[tokio::test]
+    async fn run_turn_rejects_screenshot_when_active_model_disables_image_input() {
+        let mut settings = Settings::default();
+        let active_provider = settings
+            .ai
+            .providers
+            .iter_mut()
+            .find(|p| p.id == settings.ai.active_provider_id)
+            .unwrap();
+        let active_model = active_provider
+            .models
+            .iter_mut()
+            .find(|m| m.id == settings.ai.active_model_id)
+            .unwrap();
+        active_model.inputs.image = false;
+
+        let minimal_png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        ];
+        let orchestrator = CustomizerOrchestrator::new(CustomizerDeps {
+            app_id: "vision01".into(),
+            sandbox_dir: PathBuf::from("nonexistent-sandbox"),
+            manifest: KilnManifest::sample_web("vision01", "VisionDemo"),
+            settings,
+            extra_env: HashMap::new(),
+            driver: Arc::new(UnusedDriver),
+            git_exe: PathBuf::from("git"),
+            provider: Arc::new(FailIfCalledProvider),
+            approval_prompter: Arc::new(UnusedPrompter),
+            redactor: SecretRedactor::default(),
+            config: CustomizerConfig::default(),
+            event_sink: None,
+        });
+
+        let req = CustomizationTurnRequest {
+            user_prompt: "Inspect screenshot".into(),
+            screenshot_png_base64: Some(BASE64_STANDARD.encode(minimal_png)),
+            picked_element: None,
+            recent_backend_logs: Vec::new(),
+            recent_browser_errors: Vec::new(),
+            conversation_history: Vec::new(),
+            ui_language: "en".into(),
+        };
+        let err = orchestrator
+            .run_turn(req, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err.error, AgentError::InvalidConfig(_)));
+        assert!(err.error.to_string().contains("image inputs"));
+        assert!(!err.has_written_files);
+        assert!(err.created_paths.is_empty());
     }
 }

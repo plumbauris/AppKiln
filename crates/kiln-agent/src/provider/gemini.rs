@@ -1,24 +1,28 @@
 use crate::error::AgentError;
 use crate::provider::{
-    build_http_client, build_redactor, check_embedded_error, collect_system_texts, parse_base_url,
-    parse_json_payload, send_and_check, stream_sse_events, validate_model_non_empty, ContentPart,
-    LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall,
+    build_http_client, build_redactor, check_embedded_error, collect_system_texts,
+    default_target_for_legacy, merge_max_tokens, normalize_reasoning_param, parse_base_url,
+    parse_json_payload, send_and_check_with_retry, stream_sse_events, validate_model_non_empty,
+    ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink,
+    TokenUsage, ToolCall, DEFAULT_GEMINI_BASE_URL,
 };
 use async_trait::async_trait;
-use kiln_core::{AiProviderKind, SecretRedactor};
+use kiln_core::{AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::fmt;
 use tokio_util::sync::CancellationToken;
 
 const PROVIDER_NAME: &str = "gemini";
-const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
 pub struct GeminiProvider {
     client: reqwest::Client,
     endpoint: Url,
     model: String,
     api_key: String,
+    retry_policy: AiRetryPolicy,
+    max_output_tokens: Option<u32>,
+    resolved_reasoning_param: Option<String>,
     redactor: SecretRedactor,
 }
 
@@ -43,7 +47,16 @@ impl GeminiProvider {
         api_key: String,
         inherit_system_proxy: bool,
     ) -> Result<Self, AgentError> {
-        let model = validate_model_non_empty(model)?;
+        let target = default_target_for_legacy(AiProviderKind::Gemini, base_url, model);
+        Self::new_from_target(&target, api_key, inherit_system_proxy)
+    }
+
+    pub fn new_from_target(
+        target: &ResolvedAiTarget,
+        api_key: String,
+        inherit_system_proxy: bool,
+    ) -> Result<Self, AgentError> {
+        let model = validate_model_non_empty(&target.model_id)?;
         validate_gemini_model(&model)?;
 
         let api_key = api_key.trim().to_string();
@@ -53,7 +66,7 @@ impl GeminiProvider {
             ));
         }
 
-        let parsed_base = parse_base_url(base_url, DEFAULT_GEMINI_BASE_URL)?;
+        let parsed_base = parse_base_url(target.base_url.as_deref(), DEFAULT_GEMINI_BASE_URL)?;
         let endpoint = build_endpoint(&parsed_base, &model)?;
         let redactor = build_redactor(&api_key);
         let client = build_http_client(inherit_system_proxy)?;
@@ -63,6 +76,11 @@ impl GeminiProvider {
             endpoint,
             model,
             api_key,
+            retry_policy: target.retry_policy,
+            max_output_tokens: target.max_output_tokens,
+            resolved_reasoning_param: normalize_reasoning_param(
+                target.resolved_reasoning_param.as_deref(),
+            ),
             redactor,
         })
     }
@@ -169,11 +187,22 @@ impl GeminiProvider {
         }
 
         let mut gen_cfg = serde_json::Map::new();
-        if let Some(max_tokens) = req.max_tokens {
+        if let Some(max_tokens) = merge_max_tokens(req.max_tokens, self.max_output_tokens) {
             gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
         }
         if let Some(temperature) = req.temperature {
             gen_cfg.insert("temperature".into(), json!(temperature));
+        }
+        if let Some(raw_reasoning) = self.resolved_reasoning_param.as_deref() {
+            let lower = raw_reasoning.to_ascii_lowercase();
+            let thinking_cfg = if let Ok(budget) = lower.parse::<u32>() {
+                json!({ "thinkingBudget": budget })
+            } else if matches!(lower.as_str(), "none" | "off") {
+                json!({ "thinkingBudget": 0 })
+            } else {
+                json!({ "thinkingLevel": raw_reasoning.to_uppercase() })
+            };
+            gen_cfg.insert("thinkingConfig".into(), thinking_cfg);
         }
         if !gen_cfg.is_empty() {
             body["generationConfig"] = Value::Object(gen_cfg);
@@ -196,13 +225,19 @@ impl LlmProvider for GeminiProvider {
         cancel: CancellationToken,
     ) -> Result<LlmResponse, AgentError> {
         let payload = self.build_payload(&req);
-        let builder = self
-            .client
-            .post(self.endpoint.clone())
-            .header("x-goog-api-key", &self.api_key)
-            .json(&payload);
-
-        let resp = send_and_check(PROVIDER_NAME, builder, &self.redactor, &cancel).await?;
+        let resp = send_and_check_with_retry(
+            PROVIDER_NAME,
+            self.retry_policy,
+            || {
+                self.client
+                    .post(self.endpoint.clone())
+                    .header("x-goog-api-key", &self.api_key)
+                    .json(&payload)
+            },
+            &self.redactor,
+            &cancel,
+        )
+        .await?;
 
         let mut full_text = String::new();
         let mut tool_calls = Vec::new();
@@ -332,4 +367,87 @@ fn build_endpoint(base: &Url, model: &str) -> Result<Url, AgentError> {
         format!("{trimmed}/v1beta/models/{model}:streamGenerateContent?alt=sse")
     };
     Url::parse(&full).map_err(|err| AgentError::InvalidConfig(format!("invalid endpoint URL: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::{AiModelInputs, AiRetryPolicy, ResolvedAiTarget};
+
+    fn make_target(max_output_tokens: Option<u32>, reasoning: Option<&str>) -> ResolvedAiTarget {
+        ResolvedAiTarget {
+            provider_id: "gemini".into(),
+            protocol: AiProviderKind::Gemini,
+            base_url: None,
+            secret_key_name: "GEMINI_API_KEY".into(),
+            retry_policy: AiRetryPolicy::DefaultTransient,
+            model_id: "gemini-2.5-flash".into(),
+            context_window: Some(1_000_000),
+            max_output_tokens,
+            inputs: AiModelInputs::default(),
+            reasoning_enabled: reasoning.is_some(),
+            active_reasoning_level: reasoning.map(str::to_string),
+            resolved_reasoning_param: reasoning.map(str::to_string),
+        }
+    }
+
+    fn base_req(max_tokens: Option<u32>) -> LlmRequest {
+        LlmRequest {
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_tokens,
+            temperature: None,
+        }
+    }
+
+    #[test]
+    fn gemini_thinking_config_handles_level_budget_and_off() {
+        let high = GeminiProvider::new_from_target(
+            &make_target(Some(8_192), Some("high")),
+            "AIzaSyTestKey".into(),
+            false,
+        )
+        .unwrap();
+        let high_body = high.build_payload(&base_req(None));
+        assert_eq!(high_body["generationConfig"]["maxOutputTokens"], 8_192);
+        assert_eq!(
+            high_body["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingLevel": "HIGH" })
+        );
+
+        let budget = GeminiProvider::new_from_target(
+            &make_target(Some(8_192), Some("2048")),
+            "AIzaSyTestKey".into(),
+            false,
+        )
+        .unwrap();
+        let budget_body = budget.build_payload(&base_req(Some(4_096)));
+        assert_eq!(budget_body["generationConfig"]["maxOutputTokens"], 4_096);
+        assert_eq!(
+            budget_body["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingBudget": 2048 })
+        );
+
+        let off = GeminiProvider::new_from_target(
+            &make_target(None, Some("off")),
+            "AIzaSyTestKey".into(),
+            false,
+        )
+        .unwrap();
+        let off_body = off.build_payload(&base_req(None));
+        assert_eq!(
+            off_body["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingBudget": 0 })
+        );
+
+        let none = GeminiProvider::new_from_target(
+            &make_target(None, None),
+            "AIzaSyTestKey".into(),
+            false,
+        )
+        .unwrap();
+        let none_body = none.build_payload(&base_req(None));
+        assert!(none_body.get("generationConfig").is_none());
+    }
 }

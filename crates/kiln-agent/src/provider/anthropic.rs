@@ -1,12 +1,13 @@
 use crate::error::AgentError;
 use crate::provider::{
-    build_http_client, build_redactor, check_embedded_error, collect_system_texts, parse_base_url,
-    parse_json_payload, send_and_check, stream_sse_events, validate_model_non_empty, ContentPart,
-    LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall,
-    DEFAULT_MAX_TOKENS,
+    build_http_client, build_redactor, check_embedded_error, collect_system_texts,
+    default_target_for_legacy, merge_max_tokens, normalize_reasoning_param, parse_base_url,
+    parse_json_payload, send_and_check_with_retry, stream_sse_events, validate_model_non_empty,
+    ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink,
+    TokenUsage, ToolCall, ANTHROPIC_VERSION, DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_MAX_TOKENS,
 };
 use async_trait::async_trait;
-use kiln_core::{AiProviderKind, SecretRedactor};
+use kiln_core::{AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -14,14 +15,15 @@ use std::fmt;
 use tokio_util::sync::CancellationToken;
 
 const PROVIDER_NAME: &str = "anthropic";
-const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
-const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub struct AnthropicProvider {
     client: reqwest::Client,
     endpoint: Url,
     model: String,
     api_key: String,
+    retry_policy: AiRetryPolicy,
+    max_output_tokens: Option<u32>,
+    resolved_reasoning_param: Option<String>,
     redactor: SecretRedactor,
 }
 
@@ -53,7 +55,16 @@ impl AnthropicProvider {
         api_key: String,
         inherit_system_proxy: bool,
     ) -> Result<Self, AgentError> {
-        let model = validate_model_non_empty(model)?;
+        let target = default_target_for_legacy(AiProviderKind::Anthropic, base_url, model);
+        Self::new_from_target(&target, api_key, inherit_system_proxy)
+    }
+
+    pub fn new_from_target(
+        target: &ResolvedAiTarget,
+        api_key: String,
+        inherit_system_proxy: bool,
+    ) -> Result<Self, AgentError> {
+        let model = validate_model_non_empty(&target.model_id)?;
         let api_key = api_key.trim().to_string();
         if api_key.is_empty() {
             return Err(AgentError::InvalidConfig(
@@ -61,7 +72,7 @@ impl AnthropicProvider {
             ));
         }
 
-        let parsed_base = parse_base_url(base_url, DEFAULT_ANTHROPIC_BASE_URL)?;
+        let parsed_base = parse_base_url(target.base_url.as_deref(), DEFAULT_ANTHROPIC_BASE_URL)?;
         let endpoint = build_endpoint(&parsed_base)?;
         let redactor = build_redactor(&api_key);
         let client = build_http_client(inherit_system_proxy)?;
@@ -71,6 +82,11 @@ impl AnthropicProvider {
             endpoint,
             model,
             api_key,
+            retry_policy: target.retry_policy,
+            max_output_tokens: target.max_output_tokens,
+            resolved_reasoning_param: normalize_reasoning_param(
+                target.resolved_reasoning_param.as_deref(),
+            ),
             redactor,
         })
     }
@@ -146,9 +162,35 @@ impl AnthropicProvider {
             .map(|(role, content)| json!({ "role": role, "content": content }))
             .collect();
 
+        let effective_max_tokens = merge_max_tokens(req.max_tokens, self.max_output_tokens);
+        let mut max_tokens = effective_max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+        let mut thinking_budget: Option<u32> = None;
+
+        if let Some(raw_reasoning) = self.resolved_reasoning_param.as_deref() {
+            let normalized = raw_reasoning.to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "none" | "off" | "0") {
+                let requested_budget = normalized.parse::<u32>().unwrap_or(match normalized.as_str() {
+                    "low" => 2048,
+                    "medium" => 8192,
+                    "high" => 16384,
+                    _ => 8192,
+                });
+                if req.max_tokens.is_none() && self.max_output_tokens.is_none() {
+                    max_tokens = max_tokens.max(requested_budget.saturating_add(4096));
+                    thinking_budget = Some(requested_budget);
+                } else if max_tokens <= requested_budget {
+                    if max_tokens > 1024 {
+                        thinking_budget = Some(max_tokens.saturating_sub(512).max(1024));
+                    }
+                } else {
+                    thinking_budget = Some(requested_budget);
+                }
+            }
+        }
+
         let mut body = json!({
             "model": self.model,
-            "max_tokens": req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            "max_tokens": max_tokens,
             "stream": true,
             "messages": formatted_messages,
         });
@@ -188,7 +230,12 @@ impl AnthropicProvider {
             body["tools"] = Value::Array(tools);
         }
 
-        if let Some(temperature) = req.temperature {
+        if let Some(budget_tokens) = thinking_budget {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": budget_tokens,
+            });
+        } else if let Some(temperature) = req.temperature {
             body["temperature"] = json!(temperature);
         }
 
@@ -230,14 +277,20 @@ impl LlmProvider for AnthropicProvider {
         cancel: CancellationToken,
     ) -> Result<LlmResponse, AgentError> {
         let payload = self.build_payload(&req);
-        let builder = self
-            .client
-            .post(self.endpoint.clone())
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&payload);
-
-        let resp = send_and_check(PROVIDER_NAME, builder, &self.redactor, &cancel).await?;
+        let resp = send_and_check_with_retry(
+            PROVIDER_NAME,
+            self.retry_policy,
+            || {
+                self.client
+                    .post(self.endpoint.clone())
+                    .header("x-api-key", &self.api_key)
+                    .header("anthropic-version", ANTHROPIC_VERSION)
+                    .json(&payload)
+            },
+            &self.redactor,
+            &cancel,
+        )
+        .await?;
 
         let mut full_text = String::new();
         let mut pending_tools: BTreeMap<usize, PendingToolUse> = BTreeMap::new();
@@ -418,4 +471,112 @@ fn build_endpoint(base: &Url) -> Result<Url, AgentError> {
         format!("{trimmed}/v1/messages")
     };
     Url::parse(&full).map_err(|err| AgentError::InvalidConfig(format!("invalid endpoint URL: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::{AiModelInputs, AiRetryPolicy, ResolvedAiTarget};
+
+    fn make_target(max_output_tokens: Option<u32>, reasoning: Option<&str>) -> ResolvedAiTarget {
+        ResolvedAiTarget {
+            provider_id: "anthropic".into(),
+            protocol: AiProviderKind::Anthropic,
+            base_url: None,
+            secret_key_name: "ANTHROPIC_API_KEY".into(),
+            retry_policy: AiRetryPolicy::DefaultTransient,
+            model_id: "claude-sonnet-4-5".into(),
+            context_window: Some(200_000),
+            max_output_tokens,
+            inputs: AiModelInputs::default(),
+            reasoning_enabled: reasoning.is_some(),
+            active_reasoning_level: reasoning.map(str::to_string),
+            resolved_reasoning_param: reasoning.map(str::to_string),
+        }
+    }
+
+    fn base_req(max_tokens: Option<u32>, temperature: Option<f32>) -> LlmRequest {
+        LlmRequest {
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_tokens,
+            temperature,
+        }
+    }
+
+    #[test]
+    fn anthropic_thinking_maps_level_adjusts_max_tokens_and_omits_temperature() {
+        let medium = AnthropicProvider::new_from_target(
+            &make_target(None, Some("medium")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let medium_body = medium.build_payload(&base_req(None, Some(0.2)));
+        assert_eq!(
+            medium_body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 8192 })
+        );
+        assert!(medium_body["max_tokens"].as_u64().unwrap() > 8192);
+        assert!(medium_body.get("temperature").is_none());
+
+        let numeric = AnthropicProvider::new_from_target(
+            &make_target(Some(16_384), Some("4096")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let numeric_body = numeric.build_payload(&base_req(None, Some(0.0)));
+        assert_eq!(
+            numeric_body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 4096 })
+        );
+        assert_eq!(numeric_body["max_tokens"], 16_384);
+        assert!(numeric_body.get("temperature").is_none());
+
+        let off = AnthropicProvider::new_from_target(
+            &make_target(Some(8_192), Some("off")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let off_body = off.build_payload(&base_req(None, Some(0.5)));
+        assert!(off_body.get("thinking").is_none());
+        assert_eq!(off_body["temperature"], 0.5);
+
+        let none = AnthropicProvider::new_from_target(
+            &make_target(Some(8_192), None),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let none_body = none.build_payload(&base_req(None, Some(0.5)));
+        assert!(none_body.get("thinking").is_none());
+        assert_eq!(none_body["temperature"], 0.5);
+
+        let clamped_mid = AnthropicProvider::new_from_target(
+            &make_target(Some(2048), Some("high")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let clamped_body = clamped_mid.build_payload(&base_req(None, Some(0.1)));
+        assert_eq!(
+            clamped_body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 1536 })
+        );
+        assert_eq!(clamped_body["max_tokens"], 2048);
+        assert!(clamped_body.get("temperature").is_none());
+
+        let clamped_tiny = AnthropicProvider::new_from_target(
+            &make_target(Some(1024), Some("high")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let tiny_body = clamped_tiny.build_payload(&base_req(None, Some(0.25)));
+        assert!(tiny_body.get("thinking").is_none());
+        assert_eq!(tiny_body["temperature"], 0.25);
+    }
 }

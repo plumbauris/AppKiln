@@ -10,19 +10,33 @@ use crate::provider::openai::OpenAiProvider;
 use crate::provider::sse::{SseEvent, SseParser};
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use kiln_core::{AiConfig, AiProviderKind, SecretRedactor};
+use kiln_core::{AiConfig, AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
 use reqwest::redirect::Policy;
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const DEFAULT_MAX_TOKENS: u32 = 4096;
+pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub(crate) const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+pub(crate) const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MODELS_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
+const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedModelInfo {
+    pub id: String,
+    pub display_name: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,27 +140,291 @@ pub fn build_provider_with_proxy(
     api_key: String,
     inherit_system_proxy: bool,
 ) -> Result<Arc<dyn LlmProvider>, AgentError> {
-    let provider: Arc<dyn LlmProvider> = match config.provider {
-        AiProviderKind::OpenAiCompatible => Arc::new(OpenAiProvider::new_with_proxy(
-            config.base_url.as_deref(),
-            &config.model,
+    build_provider_for_target(&config.resolve_active(), api_key, inherit_system_proxy)
+}
+
+pub fn build_provider_for_target(
+    target: &ResolvedAiTarget,
+    api_key: String,
+    inherit_system_proxy: bool,
+) -> Result<Arc<dyn LlmProvider>, AgentError> {
+    let provider: Arc<dyn LlmProvider> = match target.protocol {
+        AiProviderKind::OpenAiCompatible => Arc::new(OpenAiProvider::new_from_target(
+            target,
             api_key,
             inherit_system_proxy,
         )?),
-        AiProviderKind::Anthropic => Arc::new(AnthropicProvider::new_with_proxy(
-            config.base_url.as_deref(),
-            &config.model,
+        AiProviderKind::Anthropic => Arc::new(AnthropicProvider::new_from_target(
+            target,
             api_key,
             inherit_system_proxy,
         )?),
-        AiProviderKind::Gemini => Arc::new(GeminiProvider::new_with_proxy(
-            config.base_url.as_deref(),
-            &config.model,
+        AiProviderKind::Gemini => Arc::new(GeminiProvider::new_from_target(
+            target,
             api_key,
             inherit_system_proxy,
         )?),
     };
     Ok(provider)
+}
+
+pub(crate) fn default_target_for_legacy(
+    protocol: AiProviderKind,
+    base_url: Option<&str>,
+    model: &str,
+) -> ResolvedAiTarget {
+    ResolvedAiTarget {
+        provider_id: String::new(),
+        protocol,
+        base_url: base_url.map(str::to_string),
+        secret_key_name: protocol.secret_key_name().to_string(),
+        retry_policy: AiRetryPolicy::DefaultTransient,
+        model_id: model.to_string(),
+        context_window: None,
+        max_output_tokens: None,
+        inputs: kiln_core::AiModelInputs::default(),
+        reasoning_enabled: false,
+        active_reasoning_level: None,
+        resolved_reasoning_param: None,
+    }
+}
+
+pub(crate) fn merge_max_tokens(req_max: Option<u32>, model_max: Option<u32>) -> Option<u32> {
+    match (req_max, model_max) {
+        (Some(r), Some(m)) => Some(r.min(m)),
+        (Some(r), None) => Some(r),
+        (None, Some(m)) => Some(m),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn normalize_reasoning_param(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub async fn fetch_provider_models(
+    protocol: AiProviderKind,
+    base_url: Option<&str>,
+    api_key: String,
+    inherit_system_proxy: bool,
+) -> Result<Vec<FetchedModelInfo>, AgentError> {
+    let default_url = match protocol {
+        AiProviderKind::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL,
+        AiProviderKind::Anthropic => DEFAULT_ANTHROPIC_BASE_URL,
+        AiProviderKind::Gemini => DEFAULT_GEMINI_BASE_URL,
+    };
+    let parsed_base = parse_base_url(base_url, default_url)?;
+    let api_key = api_key.trim().to_string();
+    let redactor = build_redactor(&api_key);
+
+    match protocol {
+        AiProviderKind::OpenAiCompatible => {
+            if api_key.is_empty() && !is_loopback_url(&parsed_base) {
+                return Err(AgentError::InvalidConfig(
+                    "API key is required for non-loopback OpenAI-compatible endpoints".into(),
+                ));
+            }
+        }
+        AiProviderKind::Anthropic => {
+            if api_key.is_empty() {
+                return Err(AgentError::InvalidConfig(
+                    "API key is required for Anthropic provider".into(),
+                ));
+            }
+        }
+        AiProviderKind::Gemini => {
+            if api_key.is_empty() {
+                return Err(AgentError::InvalidConfig(
+                    "API key is required for Gemini provider".into(),
+                ));
+            }
+        }
+    }
+
+    let endpoint = build_models_endpoint(protocol, &parsed_base)?;
+    let client = build_http_client(inherit_system_proxy)?;
+    let mut builder = client.get(endpoint).timeout(MODELS_REQUEST_TIMEOUT);
+    let provider_name = match protocol {
+        AiProviderKind::OpenAiCompatible => {
+            if !api_key.is_empty() {
+                builder = builder.bearer_auth(&api_key);
+            }
+            "openai_compatible"
+        }
+        AiProviderKind::Anthropic => {
+            builder = builder
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION);
+            "anthropic"
+        }
+        AiProviderKind::Gemini => {
+            builder = builder.header("x-goog-api-key", &api_key);
+            "gemini"
+        }
+    };
+
+    let resp = send_and_check(provider_name, builder, &redactor, &CancellationToken::new()).await?;
+    let body = read_bounded_body(resp, MAX_MODELS_BODY_BYTES, &redactor).await?;
+    let raw_text = String::from_utf8_lossy(&body);
+    let val = parse_json_payload(&redactor, &raw_text, "models list response")?;
+    check_embedded_error(provider_name, &val, &redactor)?;
+    parse_models_response(protocol, &val)
+}
+
+fn build_models_endpoint(protocol: AiProviderKind, base: &Url) -> Result<Url, AgentError> {
+    let trimmed = base.as_str().trim_end_matches('/');
+    let path = base.path().trim_end_matches('/');
+    let full = match protocol {
+        AiProviderKind::OpenAiCompatible => {
+            if path.is_empty() {
+                format!("{trimmed}/v1/models")
+            } else {
+                format!("{trimmed}/models")
+            }
+        }
+        AiProviderKind::Anthropic => {
+            if path.ends_with("/v1") {
+                format!("{trimmed}/models")
+            } else {
+                format!("{trimmed}/v1/models")
+            }
+        }
+        AiProviderKind::Gemini => {
+            if path.ends_with("/v1beta") {
+                format!("{trimmed}/models")
+            } else {
+                format!("{trimmed}/v1beta/models")
+            }
+        }
+    };
+    Url::parse(&full).map_err(|err| AgentError::InvalidConfig(format!("invalid models URL: {err}")))
+}
+
+async fn read_bounded_body(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    redactor: &SecretRedactor,
+) -> Result<Vec<u8>, AgentError> {
+    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err(AgentError::Decode(format!(
+            "models response exceeds maximum size ({max_bytes} bytes)"
+        )));
+    }
+    let mut stream = resp.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk = item.map_err(|err| {
+            AgentError::Transport(redact_error_message(redactor, &err.to_string()))
+        })?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AgentError::Decode(format!(
+                "models response exceeds maximum size ({max_bytes} bytes)"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn parse_models_response(
+    protocol: AiProviderKind,
+    val: &Value,
+) -> Result<Vec<FetchedModelInfo>, AgentError> {
+    let mut deduped: BTreeMap<String, String> = BTreeMap::new();
+    let mut insert = |raw_id: &str, raw_display: Option<&str>| {
+        let id = raw_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        let display = raw_display
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        match deduped.get_mut(id) {
+            Some(existing) => {
+                if existing == id && display != id {
+                    *existing = display.to_string();
+                }
+            }
+            None => {
+                deduped.insert(id.to_string(), display.to_string());
+            }
+        }
+    };
+
+    match protocol {
+        AiProviderKind::OpenAiCompatible => {
+            let items = val
+                .get("data")
+                .and_then(Value::as_array)
+                .or_else(|| val.get("models").and_then(Value::as_array))
+                .or_else(|| val.as_array())
+                .ok_or_else(|| {
+                    AgentError::Decode(
+                        "OpenAI-compatible models response must contain a data/models array".into(),
+                    )
+                })?;
+            for item in items {
+                let Some(raw_id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let display = item
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("displayName").and_then(Value::as_str))
+                    .or_else(|| item.get("name").and_then(Value::as_str));
+                insert(raw_id, display);
+            }
+        }
+        AiProviderKind::Anthropic => {
+            let items = val
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    AgentError::Decode("Anthropic models response must contain a data array".into())
+                })?;
+            for item in items {
+                let Some(raw_id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let display = item.get("display_name").and_then(Value::as_str);
+                insert(raw_id, display);
+            }
+        }
+        AiProviderKind::Gemini => {
+            let items = val
+                .get("models")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    AgentError::Decode("Gemini models response must contain a models array".into())
+                })?;
+            for item in items {
+                let supported = match item.get("supportedGenerationMethods") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Array(methods)) => methods
+                        .iter()
+                        .any(|m| m.as_str() == Some("generateContent")),
+                    Some(_) => false,
+                };
+                if !supported {
+                    continue;
+                }
+                let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let stripped = raw_name.trim().strip_prefix("models/").unwrap_or(raw_name);
+                let display = item.get("displayName").and_then(Value::as_str);
+                insert(stripped, display);
+            }
+        }
+    }
+
+    Ok(deduped
+        .into_iter()
+        .map(|(id, display_name)| FetchedModelInfo { id, display_name })
+        .collect())
 }
 
 pub(crate) fn build_http_client(inherit_system_proxy: bool) -> Result<reqwest::Client, AgentError> {
@@ -269,6 +547,90 @@ pub(crate) async fn send_and_check(
     }
 
     Err(read_error_response(provider_name, status, resp, redactor, cancel).await)
+}
+
+const DEFAULT_TRANSIENT_DELAYS: &[Duration] =
+    &[Duration::from_millis(600), Duration::from_millis(1800)];
+const AGGRESSIVE_DELAYS: &[Duration] = &[
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+    Duration::from_millis(4000),
+];
+
+fn retry_schedule(policy: AiRetryPolicy) -> (&'static [Duration], Duration) {
+    match policy {
+        AiRetryPolicy::None => (&[], Duration::ZERO),
+        AiRetryPolicy::DefaultTransient => (DEFAULT_TRANSIENT_DELAYS, Duration::from_secs(10)),
+        AiRetryPolicy::Aggressive => (AGGRESSIVE_DELAYS, Duration::from_secs(15)),
+    }
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn parse_retry_after_seconds(headers: &reqwest::header::HeaderMap, cap: Duration) -> Option<Duration> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs = raw.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs).min(cap))
+}
+
+pub(crate) async fn send_and_check_with_retry(
+    provider_name: &str,
+    retry_policy: AiRetryPolicy,
+    build_req: impl Fn() -> reqwest::RequestBuilder,
+    redactor: &SecretRedactor,
+    cancel: &CancellationToken,
+) -> Result<reqwest::Response, AgentError> {
+    let (delays, retry_after_cap) = retry_schedule(retry_policy);
+    let max_retries = delays.len();
+
+    for attempt in 0..=max_retries {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            sent = build_req().send() => sent,
+        };
+
+        let delay = match res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return Ok(resp);
+                }
+                if attempt < max_retries && is_retryable_status(status) {
+                    parse_retry_after_seconds(resp.headers(), retry_after_cap)
+                        .unwrap_or(delays[attempt])
+                } else {
+                    return Err(
+                        read_error_response(provider_name, status, resp, redactor, cancel).await,
+                    );
+                }
+            }
+            Err(err) => {
+                let transport_err =
+                    AgentError::Transport(redact_error_message(redactor, &err.to_string()));
+                if attempt < max_retries {
+                    delays[attempt]
+                } else {
+                    return Err(transport_err);
+                }
+            }
+        };
+
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            _ = tokio::time::sleep(delay) => {}
+        }
+    }
+
+    unreachable!("retry loop always returns on final attempt")
 }
 
 async fn read_error_response(
@@ -407,4 +769,287 @@ pub(crate) fn check_embedded_error(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::AiRetryPolicy;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::Instant;
+
+    async fn spawn_http_sequence(
+        responses: Vec<(u16, Vec<(&'static str, &'static str)>, String)>,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_srv = Arc::clone(&count);
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_srv = Arc::clone(&captured);
+        let responses = Arc::new(responses);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let idx = count_srv.fetch_add(1, Ordering::SeqCst);
+                let (status, headers, body) = responses
+                    .get(idx)
+                    .or_else(|| responses.last())
+                    .cloned()
+                    .unwrap_or((500, Vec::new(), String::new()));
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n > 0 {
+                    captured_srv
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                }
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    429 => "Too Many Requests",
+                    500 => "Internal Server Error",
+                    503 => "Service Unavailable",
+                    _ => "Status",
+                };
+                let mut raw = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    raw.push_str(&format!("{k}: {v}\r\n"));
+                }
+                raw.push_str("\r\n");
+                raw.push_str(&body);
+                let _ = socket.write_all(raw.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), count, captured)
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_retries_429_and_500_then_succeeds_under_default_transient() {
+        let (base, count, _) = spawn_http_sequence(vec![
+            (429, vec![("Retry-After", "0")], r#"{"error":"rate"}"#.into()),
+            (503, vec![], r#"{"error":"unavailable"}"#.into()),
+            (200, vec![("Content-Type", "application/json")], r#"{"ok":true}"#.into()),
+        ])
+        .await;
+        let client = build_http_client(false).unwrap();
+        let redactor = build_redactor("sk-retry-test");
+        let resp = send_and_check_with_retry(
+            "test",
+            AiRetryPolicy::DefaultTransient,
+            || client.get(format!("{base}/ok")),
+            &redactor,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+
+        let (base_none, count_none, _) = spawn_http_sequence(vec![
+            (429, vec![("Retry-After", "0")], r#"{"error":"rate"}"#.into()),
+            (200, vec![], r#"{"ok":true}"#.into()),
+        ])
+        .await;
+        let err = send_and_check_with_retry(
+            "test",
+            AiRetryPolicy::None,
+            || client.get(format!("{base_none}/ok")),
+            &redactor,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AgentError::RateLimited { .. }));
+        assert_eq!(count_none.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_does_not_retry_400_client_error() {
+        let (base, count, _) = spawn_http_sequence(vec![
+            (400, vec![], r#"{"error":"bad request"}"#.into()),
+            (200, vec![], r#"{"ok":true}"#.into()),
+        ])
+        .await;
+        let client = build_http_client(false).unwrap();
+        let redactor = build_redactor("sk-400-test");
+        let err = send_and_check_with_retry(
+            "test",
+            AiRetryPolicy::Aggressive,
+            || client.get(format!("{base}/bad")),
+            &redactor,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Http { status: 400, .. }));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_honors_cancellation_during_backoff() {
+        let (base, count, _) = spawn_http_sequence(vec![
+            (429, vec![("Retry-After", "5")], r#"{"error":"rate"}"#.into()),
+            (200, vec![], r#"{"ok":true}"#.into()),
+        ])
+        .await;
+        let client = build_http_client(false).unwrap();
+        let redactor = build_redactor("sk-cancel-retry");
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_trigger.cancel();
+        });
+        let start = Instant::now();
+        let err = send_and_check_with_retry(
+            "test",
+            AiRetryPolicy::DefaultTransient,
+            || client.get(format!("{base}/retry")),
+            &redactor,
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Cancelled));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fetch_provider_models_parses_openai_anthropic_and_gemini_and_redacts_key() {
+        let (openai_base, _, openai_req) = spawn_http_sequence(vec![(
+            200,
+            vec![("Content-Type", "application/json")],
+            r#"{"data":[{"id":"z-model"},{"id":"a-model","display_name":"Model A"},{"id":"z-model"}]}"#.into(),
+        )])
+        .await;
+        let openai_models = fetch_provider_models(
+            AiProviderKind::OpenAiCompatible,
+            Some(&format!("{openai_base}/v1")),
+            String::new(),
+            false,
+        )
+        .await
+        .unwrap();
+        let openai_raw = openai_req.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(openai_raw.starts_with("get /v1/models "));
+        assert!(!openai_raw.contains("\r\nauthorization:"));
+        assert_eq!(
+            openai_models,
+            vec![
+                FetchedModelInfo {
+                    id: "a-model".into(),
+                    display_name: "Model A".into(),
+                },
+                FetchedModelInfo {
+                    id: "z-model".into(),
+                    display_name: "z-model".into(),
+                },
+            ]
+        );
+
+        let (anthropic_base, _, anthropic_req) = spawn_http_sequence(vec![(
+            200,
+            vec![("Content-Type", "application/json")],
+            r#"{"data":[{"id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5"}]}"#.into(),
+        )])
+        .await;
+        let anthropic_err = fetch_provider_models(
+            AiProviderKind::Anthropic,
+            Some(&anthropic_base),
+            String::new(),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(anthropic_err, AgentError::InvalidConfig(_)));
+        let anthropic_models = fetch_provider_models(
+            AiProviderKind::Anthropic,
+            Some(&anthropic_base),
+            "sk-ant-fetch-secret".into(),
+            false,
+        )
+        .await
+        .unwrap();
+        let ant_raw = anthropic_req.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(ant_raw.starts_with("get /v1/models "));
+        assert!(ant_raw.contains("x-api-key: sk-ant-fetch-secret"));
+        assert!(ant_raw.contains("anthropic-version: 2023-06-01"));
+        assert_eq!(
+            anthropic_models,
+            vec![FetchedModelInfo {
+                id: "claude-sonnet-4-5".into(),
+                display_name: "Claude Sonnet 4.5".into(),
+            }]
+        );
+
+        let (gemini_base, _, gemini_req) = spawn_http_sequence(vec![(
+            200,
+            vec![("Content-Type", "application/json")],
+            r#"{"models":[{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]},{"name":"models/gemini-legacy"}]}"#.into(),
+        )])
+        .await;
+        let gemini_err = fetch_provider_models(
+            AiProviderKind::Gemini,
+            Some(&gemini_base),
+            String::new(),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(gemini_err, AgentError::InvalidConfig(_)));
+        let gemini_models = fetch_provider_models(
+            AiProviderKind::Gemini,
+            Some(&gemini_base),
+            "AIzaSyFetchSecret".into(),
+            false,
+        )
+        .await
+        .unwrap();
+        let gem_raw = gemini_req.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(gem_raw.starts_with("get /v1beta/models "));
+        assert!(gem_raw.contains("x-goog-api-key: aizasyfetchsecret"));
+        assert_eq!(
+            gemini_models,
+            vec![
+                FetchedModelInfo {
+                    id: "gemini-2.5-flash".into(),
+                    display_name: "Gemini 2.5 Flash".into(),
+                },
+                FetchedModelInfo {
+                    id: "gemini-legacy".into(),
+                    display_name: "gemini-legacy".into(),
+                },
+            ]
+        );
+
+        let secret = "sk-secret-fetch-redact-123";
+        let (err_base, _, _) = spawn_http_sequence(vec![(
+            401,
+            vec![("Content-Type", "application/json")],
+            format!(r#"{{"error":{{"message":"invalid key {secret}"}}}}"#),
+        )])
+        .await;
+        let redacted_err = fetch_provider_models(
+            AiProviderKind::OpenAiCompatible,
+            Some(&format!("{err_base}/v1")),
+            secret.into(),
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(!redacted_err.contains(secret));
+        assert!(redacted_err.contains(kiln_core::REDACTED_PLACEHOLDER));
+    }
 }
