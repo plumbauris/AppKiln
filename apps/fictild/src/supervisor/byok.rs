@@ -1,8 +1,9 @@
 use crate::supervisor::state::{insert_env_case_insensitive, ManagedAppSupervisor};
 use fictil_core::{
-    AiProviderKind, FictilManifest, FictilRoot, SecretStore, Settings, REDACTED_PLACEHOLDER,
+    AiProviderKind, AppLocalState, FictilManifest, FictilRoot, NetworkPolicy, SecretStore,
+    Settings, REDACTED_PLACEHOLDER,
 };
-use fictil_gateway::{ByokLease, ByokUpstreamConfig};
+use fictil_gateway::{AppEgressPolicy, ByokLease, ByokUpstreamConfig};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,8 +129,58 @@ impl ManagedAppSupervisor {
                 inject_manifest_byok_base_url_aliases(&mut extra_env, &sandbox_dir, &base_url);
             }
         }
+
+        // Inject per-app authenticated egress proxy env vars whenever the app's
+        // effective network policy restricts outbound traffic (`Offline` / `Allowlist`).
+        if let Some(egress_policy) = resolve_disk_egress_policy(root, app_id) {
+            if matches!(
+                egress_policy.policy,
+                NetworkPolicy::Offline | NetworkPolicy::Allowlist
+            ) {
+                if let Ok(lease) = self
+                    .gateway
+                    .issue_or_update_egress_policy(app_id, egress_policy)
+                {
+                    let no_proxy = "127.0.0.1,localhost,::1,*.fictil.local".to_string();
+                    insert_env_case_insensitive(&mut extra_env, "HTTP_PROXY", lease.proxy_url.clone());
+                    insert_env_case_insensitive(&mut extra_env, "http_proxy", lease.proxy_url.clone());
+                    insert_env_case_insensitive(&mut extra_env, "HTTPS_PROXY", lease.proxy_url.clone());
+                    insert_env_case_insensitive(&mut extra_env, "https_proxy", lease.proxy_url);
+                    insert_env_case_insensitive(&mut extra_env, "NO_PROXY", no_proxy.clone());
+                    insert_env_case_insensitive(&mut extra_env, "no_proxy", no_proxy);
+                    let mut tokens_map = self
+                        .byok_tokens
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let history = tokens_map.entry(app_id.to_string()).or_default();
+                    if !history.iter().any(|existing| existing == &lease.token) {
+                        history.push(lease.token);
+                    }
+                }
+            }
+        }
         Ok(extra_env)
     }
+}
+
+fn resolve_disk_egress_policy(root: &FictilRoot, app_id: &str) -> Option<AppEgressPolicy> {
+    let local_perms = root
+        .try_app_local_state_path(app_id)
+        .ok()
+        .and_then(|p| AppLocalState::load_or_default(&p).ok())
+        .and_then(|s| s.permissions_override);
+    let manifest_perms = root
+        .try_sandbox_dir(app_id)
+        .ok()
+        .and_then(|sb| FictilManifest::load(&sb.join("fictil.manifest.json")).ok())
+        .and_then(|m| m.declared_permissions);
+    let effective = local_perms.or(manifest_perms)?;
+    Some(AppEgressPolicy {
+        policy: effective.network_policy,
+        allowed_domains: effective.allowed_domains,
+        session_allowed_domains: Vec::new(),
+        blocked_domains: Vec::new(),
+    })
 }
 
 pub(crate) fn inject_manifest_byok_base_url_aliases(

@@ -1297,6 +1297,18 @@ impl DaemonHandler {
         self.companion.remove_session(&app_id);
         self.window_hub.clear_app(&app_id);
         self.supervisor.revoke_byok_proxy(&root, &app_id);
+        self.gateway.revoke_egress_policy(&app_id);
+        self.security.clear_app(&app_id);
+        if self
+            .security
+            .guard_client()
+            .query_status()
+            .await
+            .pipe_reachable
+        {
+            let _ = self.security.guard_client().remove_policy(&app_id).await;
+        }
+        self.supervisor.destroy_app_sandbox(&app_id).await;
         self.supervisor.clear_app_data(&app_id);
 
         let removed_shortcuts: Vec<String> = if !stored_shortcut_paths.is_empty() {

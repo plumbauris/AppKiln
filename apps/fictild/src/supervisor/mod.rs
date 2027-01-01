@@ -62,6 +62,7 @@ mod tests {
             BorderStyle::new(true, 2),
             None,
             &sb,
+            None,
         );
         assert!(
             !args_without_icon.iter().any(|a| a == "--icon"),
@@ -86,6 +87,7 @@ mod tests {
             BorderStyle::new(true, 2),
             Some(r"D:\Downloads\Fictil"),
             &sb,
+            None,
         );
         let icon_idx = args_with_icon
             .iter()

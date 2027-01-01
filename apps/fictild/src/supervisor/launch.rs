@@ -12,15 +12,16 @@ use fictil_agent::{
     resolve_trusted_runtime_stem, wait_for_visible_window, PolicyDecision, ToolPolicyGate,
 };
 use fictil_core::{
-    is_protected_manifest_env_key, AppKind, AppState, FictilManifest, FictilRoot, ReadinessSpec,
-    Settings,
+    is_protected_manifest_env_key, AppKind, AppLocalState, AppState, FictilManifest, FictilRoot,
+    IsolationLevel, ReadinessSpec, Settings,
 };
 use fictil_gateway::{GatewayServer, UpstreamTarget};
 use fictil_sandbox::{
-    LaunchSpec, PortBroker, RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError,
-    SandboxHandleId,
+    derive_appcontainer_sid_string, FictilGuardClient, GuardPolicySpec, LaunchSpec, PortBroker,
+    RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
+    DRIVER_ID_WIN_APPCONTAINER,
 };
-use fictil_window::{find_top_level_window_for_pids, BorderStyle};
+use fictil_window::{find_top_level_window_for_pids, BorderStyle, RunnerNetworkPolicy};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -159,8 +160,16 @@ impl ManagedAppSupervisor {
             return Err(format!("sandbox not found for app '{app_id}'"));
         }
         let manifest = load_and_normalize_manifest(&sandbox_dir, app_id)?;
-        let driver = self
-            .resolve_driver_for_app(root, app_id, &manifest)
+        let guard_running = if wants_appcontainer_loopback(root, app_id, &manifest) {
+            FictilGuardClient::default()
+                .query_status()
+                .await
+                .pipe_reachable
+        } else {
+            false
+        };
+        let (driver, _degraded_reason) = self
+            .resolve_driver_for_app_with_guard(root, app_id, &manifest, guard_running)
             .ok_or_else(|| "fictil_root is not configured".to_string())?;
 
         // Check whether an instance of this app is already running.
@@ -479,6 +488,26 @@ impl ManagedAppSupervisor {
             )
             .await?;
         let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
+
+        // When running inside WinAppContainerSandbox with FictilGuard active, bind per-app
+        // WFP loopback + egress confinement to the app's AppContainer SID and backend port.
+        if guard_running && driver.id() == DRIVER_ID_WIN_APPCONTAINER {
+            if let Ok(sid) = derive_appcontainer_sid_string(app_id) {
+                let effective_net = read_effective_runner_policy(root, app_id, &manifest)
+                    .map(|p| p.policy)
+                    .unwrap_or(fictil_core::NetworkPolicy::Allowlist);
+                let _ = FictilGuardClient::default()
+                    .apply_policy(&GuardPolicySpec {
+                        app_id: app_id.to_string(),
+                        appcontainer_sid: Some(sid),
+                        app_exe_path: None,
+                        network_policy: effective_net,
+                        gateway_port: Some(self.gateway.port()),
+                        allowed_loopback_ports: handle.port.into_iter().collect(),
+                    })
+                    .await;
+            }
+        }
 
         let (origin, serve_mode) = match manifest.kind {
             AppKind::Web | AppKind::Service => {
@@ -1157,18 +1186,21 @@ impl ManagedAppSupervisor {
             &manifest.window.title
         };
         let border = BorderStyle::new(settings.border_visible, settings.border_width_px);
+        let initial_net_policy = read_effective_runner_policy_from_sandbox(sandbox_dir, manifest);
+        let pac_url = self.gateway.app_pac_url(app_id);
         let args = build_web_runner_args(
             app_id,
             title,
             origin_url,
             &user_data_dir,
-            self.gateway.pac_url(),
+            &pac_url,
             manifest.window.width,
             manifest.window.height,
             &self.daemon_pipe,
             border,
             settings.download_dir.as_deref(),
             sandbox_dir,
+            initial_net_policy.as_ref(),
         );
 
         let mut cmd = Command::new(&runner_exe);
@@ -1441,6 +1473,7 @@ pub(super) fn build_web_runner_args(
     border: BorderStyle,
     download_dir: Option<&str>,
     sandbox_dir: &Path,
+    network_policy: Option<&RunnerNetworkPolicy>,
 ) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = vec![
         "--mode".into(),
@@ -1470,12 +1503,65 @@ pub(super) fn build_web_runner_args(
         args.push("--download-dir".into());
         args.push(dir.into());
     }
+    if let Some(policy) = network_policy {
+        if let Ok(encoded) = serde_json::to_string(policy) {
+            args.push("--network-policy-json".into());
+            args.push(encoded.into());
+        }
+    }
     let icon_path = sandbox_dir.join(".fictil").join("icon.ico");
     if is_safe_file_within(sandbox_dir, &icon_path) {
         args.push("--icon".into());
         args.push(icon_path.into_os_string());
     }
     args
+}
+
+fn wants_appcontainer_loopback(
+    root: &FictilRoot,
+    app_id: &str,
+    manifest: &FictilManifest,
+) -> bool {
+    if !matches!(manifest.kind, AppKind::Web | AppKind::Service) {
+        return false;
+    }
+    let local_perms = root
+        .try_app_local_state_path(app_id)
+        .ok()
+        .and_then(|p| AppLocalState::load_or_default(&p).ok())
+        .and_then(|s| s.permissions_override);
+    let desired = local_perms
+        .as_ref()
+        .or(manifest.declared_permissions.as_ref())
+        .map(|p| p.isolation_level)
+        .unwrap_or(IsolationLevel::UserlandCompat);
+    desired == IsolationLevel::AppContainer
+}
+
+fn read_effective_runner_policy(
+    root: &FictilRoot,
+    app_id: &str,
+    manifest: &FictilManifest,
+) -> Option<RunnerNetworkPolicy> {
+    let sandbox_dir = root.try_sandbox_dir(app_id).ok()?;
+    read_effective_runner_policy_from_sandbox(&sandbox_dir, manifest)
+}
+
+fn read_effective_runner_policy_from_sandbox(
+    sandbox_dir: &Path,
+    manifest: &FictilManifest,
+) -> Option<RunnerNetworkPolicy> {
+    let local_path = sandbox_dir.join(".fictil").join("local-state.json");
+    let local_perms = AppLocalState::load_or_default(&local_path)
+        .ok()
+        .and_then(|s| s.permissions_override);
+    let effective = local_perms.or_else(|| manifest.declared_permissions.clone())?;
+    Some(RunnerNetworkPolicy {
+        policy: effective.network_policy,
+        allowed_domains: effective.allowed_domains,
+        session_allowed_domains: Vec::new(),
+        blocked_domains: Vec::new(),
+    })
 }
 
 fn manifest_uses_port_placeholder(manifest: &FictilManifest) -> bool {

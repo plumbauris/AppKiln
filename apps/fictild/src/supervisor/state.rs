@@ -2,10 +2,12 @@ use crate::supervisor::byok::redact_byok_token_patterns;
 use fictil_agent::{AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest};
 use fictil_core::{AppKind, AppLocalState, FictilManifest, FictilRoot, Settings};
 use fictil_gateway::{
-    ByokLease, ByokProxyConfig, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget,
+    AppEgressPolicy, ByokLease, ByokProxyConfig, ByokUpstreamConfig, EgressProxyLease,
+    GatewayError, GatewayServer, NetworkAuditSink, UpstreamTarget,
 };
 use fictil_sandbox::{
-    SandboxDriver, SandboxDriverRegistry, SandboxHandleId, WinUserlandSandbox,
+    SandboxDriver, SandboxDriverRegistry, SandboxHandleId, WinAppContainerSandbox,
+    WinUserlandSandbox, DRIVER_ID_WIN_APPCONTAINER, DRIVER_ID_WIN_USERLAND,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -46,6 +48,52 @@ impl GatewayHolder {
 
     pub fn pac_url(&self) -> &str {
         &self.pac_url
+    }
+
+    pub fn app_pac_url(&self, app_id: &str) -> String {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .map(|g| g.app_pac_url(app_id))
+            .unwrap_or_else(|| self.pac_url.clone())
+    }
+
+    pub fn set_network_audit_sink(&self, sink: Option<NetworkAuditSink>) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gateway) = guard.as_ref() {
+            gateway.set_network_audit_sink(sink);
+        }
+    }
+
+    pub fn issue_or_update_egress_policy(
+        &self,
+        app_id: &str,
+        policy: AppEgressPolicy,
+    ) -> Result<EgressProxyLease, String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gateway) = guard.as_ref() else {
+            return Err("gateway is shutting down".into());
+        };
+        Ok(gateway.issue_or_update_egress_policy(app_id, policy))
+    }
+
+    pub fn revoke_egress_policy(&self, app_id: &str) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gateway) = guard.as_ref() {
+            gateway.revoke_egress_policy(app_id);
+        }
     }
 
     pub fn set_route(&self, app_id: &str, target: UpstreamTarget) -> Result<(), String> {
@@ -299,7 +347,14 @@ impl ManagedAppSupervisor {
         shutdown_token: CancellationToken,
     ) -> Self {
         let registry = match initial_driver {
-            Some(driver) => SandboxDriverRegistry::with_win_userland(driver),
+            Some(driver) => {
+                let reg = SandboxDriverRegistry::with_win_userland(Arc::clone(&driver));
+                reg.register(Arc::new(WinAppContainerSandbox::new(
+                    driver.root().clone(),
+                    driver.current_settings(),
+                )));
+                reg
+            }
             None => SandboxDriverRegistry::new(),
         };
         Self::with_registry(Arc::new(registry), gateway, daemon_pipe, shutdown_token)
@@ -356,15 +411,29 @@ impl ManagedAppSupervisor {
     pub fn set_driver(&self, driver: Arc<WinUserlandSandbox>) {
         let inherit_proxy = driver.current_settings().inherit_system_proxy;
         self.gateway.set_inherit_system_proxy(inherit_proxy);
-        let registry = Arc::new(SandboxDriverRegistry::with_win_userland(driver));
+        let registry = SandboxDriverRegistry::with_win_userland(Arc::clone(&driver));
+        registry.register(Arc::new(WinAppContainerSandbox::new(
+            driver.root().clone(),
+            driver.current_settings(),
+        )));
         *self
             .drivers
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(registry);
     }
 
     pub fn driver(&self) -> Option<Arc<WinUserlandSandbox>> {
         self.registry().win_userland()
+    }
+
+    pub fn appcontainer_driver(&self) -> Option<Arc<dyn SandboxDriver>> {
+        self.registry().get(DRIVER_ID_WIN_APPCONTAINER)
+    }
+
+    pub async fn destroy_app_sandbox(&self, app_id: &str) {
+        if let Some(ac) = self.appcontainer_driver() {
+            let _ = ac.destroy_sandbox(app_id).await;
+        }
     }
 
     pub(super) fn resolve_driver_for_app(
@@ -373,18 +442,53 @@ impl ManagedAppSupervisor {
         app_id: &str,
         manifest: &FictilManifest,
     ) -> Option<Arc<dyn SandboxDriver>> {
-        let explicit_driver_id = root
+        self.resolve_driver_for_app_with_guard(root, app_id, manifest, false)
+            .map(|(drv, _)| drv)
+    }
+
+    /// Dual-mode driver resolution:
+    /// - Offline native/CLI apps enter real `WinAppContainerSandbox` with zero admin rights.
+    /// - Loopback Web/Service backends enter `WinAppContainerSandbox` when `FictilGuard` is
+    ///   running, and gracefully degrade to `WinUserlandSandbox` (with a clear reason) otherwise.
+    pub(super) fn resolve_driver_for_app_with_guard(
+        &self,
+        root: &FictilRoot,
+        app_id: &str,
+        manifest: &FictilManifest,
+        guard_running: bool,
+    ) -> Option<(Arc<dyn SandboxDriver>, Option<&'static str>)> {
+        let local_state = root
             .try_app_local_state_path(app_id)
             .ok()
             .and_then(|path| AppLocalState::load_or_default(&path).ok())
-            .and_then(|state| state.driver_id);
-        let isolation = manifest
-            .declared_permissions
+            .unwrap_or_default();
+        let explicit_driver_id = local_state.driver_id.as_deref();
+        let desired_isolation = local_state
+            .permissions_override
             .as_ref()
+            .or(manifest.declared_permissions.as_ref())
             .map(|p| p.isolation_level)
             .unwrap_or(fictil_core::IsolationLevel::UserlandCompat);
-        self.registry()
-            .resolve_for_app(explicit_driver_id.as_deref(), isolation)
+
+        let needs_loopback = matches!(manifest.kind, AppKind::Web | AppKind::Service);
+        let uses_real_windows_drivers = self.registry().win_userland().is_some();
+        if explicit_driver_id.is_none()
+            && uses_real_windows_drivers
+            && desired_isolation == fictil_core::IsolationLevel::AppContainer
+            && needs_loopback
+            && !guard_running
+        {
+            let fallback = self
+                .registry()
+                .get(DRIVER_ID_WIN_USERLAND)
+                .or_else(|| self.registry().default_driver())?;
+            return Some((fallback, Some("fictil_guard_not_installed")));
+        }
+
+        let driver = self
+            .registry()
+            .resolve_for_app(explicit_driver_id, desired_isolation)?;
+        Some((driver, None))
     }
 
     pub(super) fn default_driver(&self) -> Option<Arc<dyn SandboxDriver>> {

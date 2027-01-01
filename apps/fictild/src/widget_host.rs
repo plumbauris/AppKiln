@@ -1,6 +1,8 @@
 use fictil_core::{FictilRoot, WidgetLayer};
 use fictil_ipc::{IpcClient, IpcError};
-use fictil_window::{WallpaperThemeTokens, WidgetHostRunnerConfig, WindowBoundsSnapshot};
+use fictil_window::{
+    RunnerNetworkPolicy, WallpaperThemeTokens, WidgetHostRunnerConfig, WindowBoundsSnapshot,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -34,6 +36,7 @@ pub struct AddWidgetRequest {
     pub locked: bool,
     pub opacity: f64,
     pub theme_tokens: Option<Value>,
+    pub network_policy: Option<RunnerNetworkPolicy>,
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +296,7 @@ impl WidgetHostManager {
             "locked": req.locked,
             "opacity": req.opacity,
             "theme_tokens": req.theme_tokens,
+            "network_policy": req.network_policy,
         });
 
         let reply = match rpc_call_with_timeout(&control_pipe, "add_widget", params, HOST_RPC_TIMEOUT).await {
@@ -441,6 +445,36 @@ impl WidgetHostManager {
             json!({
                 "app_id": app_id,
                 "locked": locked,
+            }),
+            HOST_RPC_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_network_policy(
+        &self,
+        app_id: &str,
+        policy: &RunnerNetworkPolicy,
+    ) -> Result<(), String> {
+        let control_pipe = {
+            let inner = self.inner.lock().await;
+            let Some(proc_ref) = inner.process.as_ref() else {
+                return Ok(());
+            };
+            if !proc_ref.active_widgets.contains_key(app_id) {
+                return Ok(());
+            }
+            proc_ref.control_pipe.clone()
+        };
+        let policy_val = serde_json::to_value(policy)
+            .map_err(|e| format!("failed to serialize widget network policy: {e}"))?;
+        let _ = rpc_call_with_timeout(
+            &control_pipe,
+            "update_network_policy",
+            json!({
+                "app_id": app_id,
+                "policy": policy_val,
             }),
             HOST_RPC_TIMEOUT,
         )

@@ -2,7 +2,7 @@ use fictil_ipc::{IpcClient, IpcError};
 use fictil_window::{
     capture_window_png, find_top_level_window_for_pids, get_extended_frame_bounds,
     get_monitor_work_area, get_window_dpi, BorderStyle, BrowserErrorEntry, PickedElementInfo,
-    WindowBoundsSnapshot, WindowMode,
+    RunnerNetworkPolicy, WindowBoundsSnapshot, WindowMode,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -342,6 +342,30 @@ impl WindowHub {
         };
         if is_web_or_widget {
             let _ = self.call_runner_control(app_id, "reload_page", json!({})).await;
+        }
+    }
+
+    pub async fn update_network_policy(&self, app_id: &str, policy: &RunnerNetworkPolicy) {
+        let is_web_or_widget = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            matches!(
+                inner.controls.get(app_id),
+                Some(e) if matches!(e.mode, WindowMode::Web | WindowMode::Widget)
+            )
+        };
+        if is_web_or_widget {
+            if let Ok(policy_val) = serde_json::to_value(policy) {
+                let _ = self
+                    .call_runner_control(
+                        app_id,
+                        "update_network_policy",
+                        json!({ "policy": policy_val }),
+                    )
+                    .await;
+            }
         }
     }
 

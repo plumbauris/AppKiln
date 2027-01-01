@@ -1,5 +1,6 @@
 use crate::companion::CompanionSessionManager;
 use crate::jobs::{OnboardingJobManager, SettingsProvider};
+use crate::rpc::security::SecurityCoordinator;
 use crate::rpc::{require_context, settings_file_path};
 use crate::studio_assistant::StudioAssistantManager;
 use crate::supervisor::{GatewayHolder, ManagedAppSupervisor};
@@ -213,6 +214,7 @@ pub(crate) struct DaemonHandler {
     pub(crate) window_hub: WindowHub,
     pub(crate) companion: CompanionSessionManager,
     pub(crate) studio_assistant: StudioAssistantManager,
+    pub(crate) security: SecurityCoordinator,
     pub(crate) updater: Arc<UpdateCoordinator>,
     pub(crate) auto_check_started: AtomicBool,
     pub(crate) update_installing: AtomicBool,
@@ -398,6 +400,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         window_hub: window_hub.clone(),
         companion: companion.clone(),
         studio_assistant: studio_assistant.clone(),
+        security: SecurityCoordinator::default(),
         updater: Arc::clone(&updater),
         auto_check_started: AtomicBool::new(false),
         update_installing: AtomicBool::new(false),
@@ -427,6 +430,19 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     if has_initial_context {
         handler.ensure_auto_check_scheduler();
         handler.spawn_widget_auto_restore();
+    }
+
+    // Wire live gateway egress audit events into registry.db & deduplicated UI alert queue.
+    {
+        let weak_handler = Arc::downgrade(&handler);
+        let runtime_handle = tokio::runtime::Handle::current();
+        gateway.set_network_audit_sink(Some(Arc::new(move |event| {
+            if let Some(strong) = weak_handler.upgrade() {
+                runtime_handle.spawn(async move {
+                    strong.record_network_audit_and_alert(event).await;
+                });
+            }
+        })));
     }
 
     let watchdog_handler = Arc::clone(&handler);
@@ -728,6 +744,7 @@ mod tests {
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
             studio_assistant: StudioAssistantManager::new(),
+            security: SecurityCoordinator::default(),
             updater: Arc::new(UpdateCoordinator::new(
                 "0.1.0",
                 &initial_settings,
@@ -933,6 +950,7 @@ mod tests {
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
             studio_assistant: StudioAssistantManager::new(),
+            security: SecurityCoordinator::default(),
             updater: Arc::new(UpdateCoordinator::new(
                 "0.1.0",
                 &initial_settings,
@@ -1085,6 +1103,7 @@ mod tests {
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
             studio_assistant: StudioAssistantManager::new(),
+            security: SecurityCoordinator::default(),
             updater,
             auto_check_started: AtomicBool::new(false),
             update_installing: AtomicBool::new(false),

@@ -232,6 +232,8 @@ impl DaemonHandler {
             app.name.clone()
         };
 
+        let network_policy = Some(self.build_runner_network_policy_for_app(root, registry, app_id));
+
         let added = match self
             .widget_host
             .add_widget(
@@ -251,6 +253,7 @@ impl DaemonHandler {
                     locked: record.locked,
                     opacity: record.opacity,
                     theme_tokens: theme_tokens_json,
+                    network_policy,
                 },
             )
             .await

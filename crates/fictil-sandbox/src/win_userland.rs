@@ -55,6 +55,10 @@ impl WinUserlandSandbox {
         *guard = next;
     }
 
+    pub fn root(&self) -> &FictilRoot {
+        &self.root
+    }
+
     pub fn current_settings(&self) -> Settings {
         self.settings
             .read()

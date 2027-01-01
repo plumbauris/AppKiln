@@ -2,6 +2,7 @@ mod ai;
 mod apps;
 mod assistant;
 mod companion;
+pub(crate) mod security;
 mod system;
 mod updater;
 mod widgets;
@@ -99,6 +100,17 @@ impl DaemonHandler {
             "set_widget_layer" => self.handle_set_widget_layer(params).await,
             "set_widget_locked" => self.handle_set_widget_locked(params).await,
             "open_widget_companion" => self.handle_open_widget_companion(params).await,
+            "get_app_permissions" => self.handle_get_app_permissions(params).await,
+            "update_app_permissions" => self.handle_update_app_permissions(params).await,
+            "grant_app_folder" => self.handle_grant_app_folder(params).await,
+            "revoke_app_folder" => self.handle_revoke_app_folder(params).await,
+            "list_network_audit_events" => self.handle_list_network_audit_events(params).await,
+            "poll_network_alerts" => self.handle_poll_network_alerts(params).await,
+            "resolve_network_alert" => self.handle_resolve_network_alert(params).await,
+            "run_security_audit" => self.handle_run_security_audit(params).await,
+            "get_guard_status" => self.handle_get_guard_status().await,
+            "install_fictil_guard" => self.handle_install_fictil_guard().await,
+            "uninstall_fictil_guard" => self.handle_uninstall_fictil_guard().await,
             _ => {
                 let mut state = self.state.lock().await;
                 let res = self.handle_locked(&mut state, method, params);

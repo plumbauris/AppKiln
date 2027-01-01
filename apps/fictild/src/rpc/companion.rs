@@ -1,5 +1,5 @@
 use crate::companion::StartCompanionTurnParams;
-use crate::daemon::DaemonHandler;
+use crate::daemon::{current_utc_rfc3339, DaemonHandler};
 use crate::rpc::{
     build_optional_provider, optional_bool, optional_trimmed_str, optional_usize,
     read_manifest_if_present, required_non_empty_str, required_pid, validate_and_normalize_app_id,
@@ -190,21 +190,16 @@ impl DaemonHandler {
                 }
             }
             RunnerEventPayload::NetworkBlocked { host, port, reason } => {
-                if let Some((_, registry)) = ctx_opt {
-                    let event = fictil_core::NetworkAuditEvent {
-                        id: 0,
-                        app_id: app_id.clone(),
-                        timestamp: current_utc_rfc3339(),
-                        host,
-                        port,
-                        decision: fictil_core::NetworkAuditDecision::Blocked,
-                        reason: Some(reason),
-                    };
-                    let guard = registry
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let _ = guard.record_network_audit_event(&event);
-                }
+                let event = fictil_core::NetworkAuditEvent {
+                    id: 0,
+                    app_id: app_id.clone(),
+                    timestamp: current_utc_rfc3339(),
+                    host,
+                    port,
+                    decision: fictil_core::NetworkAuditDecision::Blocked,
+                    reason: Some(reason),
+                };
+                self.record_network_audit_and_alert(event).await;
             }
         }
         Ok(json!({ "ok": true }))
