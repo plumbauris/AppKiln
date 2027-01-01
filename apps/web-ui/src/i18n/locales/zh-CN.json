@@ -882,6 +882,7 @@
       "title": "待处理事项",
       "approvalBadge": "装配审批",
       "companionApprovalBadge": "伴生审批",
+      "studioAssistantApprovalBadge": "主页助手",
       "assemblingBadge": "装配中",
       "moreCount": "另有 {{count}} 项"
     },
@@ -1013,6 +1014,11 @@
       "resetFailed": "清空对话失败",
       "dismiss": "关闭提示",
       "openSettings": "前往 AI 设置"
+    },
+    "troubleshoot": {
+      "drawerAction": "AI 排查修复",
+      "cardAction": "AI 排查",
+      "menuAction": "在主页 AI 中排查"
     }
   }
 }

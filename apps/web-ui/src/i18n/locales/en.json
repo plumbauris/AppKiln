@@ -882,6 +882,7 @@
       "title": "Needs attention",
       "approvalBadge": "Setup approval",
       "companionApprovalBadge": "Companion approval",
+      "studioAssistantApprovalBadge": "Home AI",
       "assemblingBadge": "Assembling",
       "moreCount": "+{{count}} more"
     },
@@ -1013,6 +1014,11 @@
       "resetFailed": "Failed to clear conversation",
       "dismiss": "Dismiss error",
       "openSettings": "Open AI Settings"
+    },
+    "troubleshoot": {
+      "drawerAction": "Troubleshoot with AI",
+      "cardAction": "Diagnose",
+      "menuAction": "Troubleshoot in Home AI"
     }
   }
 }

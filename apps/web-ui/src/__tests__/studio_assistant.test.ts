@@ -4,12 +4,22 @@ import en from "../i18n/locales/en.json";
 import {
   buildStudioQuickPrompts,
   buildTroubleshootPrompt,
+  canTroubleshootFromPhase,
   isHighRiskApproval,
+  reconcileStartedJobFromAssistant,
   shouldSubmitAssistantComposer,
   shouldToggleStudioAssistantShortcut,
 } from "../lib/studioAssistant";
 import type { ShortcutEventLike } from "../lib/studioAssistant";
-import type { AppRecord, ApprovalRequest } from "../lib/kilnApi";
+import { buildPendingBannerItems } from "../lib/homeView";
+import type { OnboardingJobTrackingState } from "../lib/homeView";
+import type {
+  AppRecord,
+  ApprovalRequest,
+  OnboardingJobSnapshot,
+  OnboardingPhase,
+  PillPendingApproval,
+} from "../lib/kilnApi";
 
 function makeApp(
   overrides: Partial<AppRecord> & { id: string; name: string },
@@ -352,9 +362,177 @@ describe("studioAssistant i18n parity", () => {
       "errors.resetFailed",
       "errors.dismiss",
       "errors.openSettings",
+      "troubleshoot.drawerAction",
+      "troubleshoot.cardAction",
+      "troubleshoot.menuAction",
     ];
     for (const key of requiredKeys) {
       expect(zhKeys, `missing studioAssistant.${key}`).toContain(key);
     }
+
+    const zhBadge = (
+      zhCN as { home?: { pendingBanner?: Record<string, string> } }
+    ).home?.pendingBanner?.studioAssistantApprovalBadge;
+    const enBadge = (
+      en as { home?: { pendingBanner?: Record<string, string> } }
+    ).home?.pendingBanner?.studioAssistantApprovalBadge;
+    expect(typeof zhBadge).toBe("string");
+    expect(typeof enBadge).toBe("string");
+    expect(zhBadge!.trim().length).toBeGreaterThan(0);
+    expect(enBadge!.trim().length).toBeGreaterThan(0);
+  });
+});
+
+describe("canTroubleshootFromPhase", () => {
+  it("returns true only for failed, cancelled, and unsupported phases", () => {
+    const enabledPhases: OnboardingPhase["phase"][] = [
+      "failed",
+      "cancelled",
+      "unsupported",
+    ];
+    for (const phase of enabledPhases) {
+      expect(canTroubleshootFromPhase(phase), phase).toBe(true);
+    }
+
+    const disabledPhases: Array<OnboardingPhase["phase"] | undefined> = [
+      undefined,
+      "importing",
+      "scanning",
+      "awaiting_secrets",
+      "provisioning_runtimes",
+      "configuring_with_ai",
+      "installing_deps",
+      "launching",
+      "self_healing",
+      "ready",
+    ];
+    for (const phase of disabledPhases) {
+      expect(canTroubleshootFromPhase(phase), String(phase)).toBe(false);
+    }
+  });
+});
+
+describe("reconcileStartedJobFromAssistant", () => {
+  it("returns prev unchanged when startedJob is missing or has blank identifiers", () => {
+    const prev: OnboardingJobTrackingState = {
+      activeJobsByApp: { "app-other": "job-other" },
+      lastJobsByApp: { "app-failed": { jobId: "job-old", phase: "failed" } },
+    };
+
+    expect(reconcileStartedJobFromAssistant(prev, null)).toBe(prev);
+    expect(reconcileStartedJobFromAssistant(prev, undefined)).toBe(prev);
+    expect(
+      reconcileStartedJobFromAssistant(prev, { app_id: "", job_id: "job-1" }),
+    ).toBe(prev);
+    expect(
+      reconcileStartedJobFromAssistant(prev, {
+        app_id: "app-1",
+        job_id: "   ",
+      }),
+    ).toBe(prev);
+  });
+
+  it("registers started job, clears stale terminal lastJobsByApp for that app, and preserves other apps", () => {
+    const prev: OnboardingJobTrackingState = {
+      activeJobsByApp: { "app-other": "job-other" },
+      lastJobsByApp: {
+        "app-target": { jobId: "job-old", phase: "failed" },
+        "app-keep": { jobId: "job-keep", phase: "cancelled" },
+      },
+    };
+
+    const next = reconcileStartedJobFromAssistant(prev, {
+      app_id: "app-target",
+      job_id: "job-new-123",
+    });
+
+    expect(next).not.toBe(prev);
+    expect(next.activeJobsByApp).toEqual({
+      "app-other": "job-other",
+      "app-target": "job-new-123",
+    });
+    expect(next.lastJobsByApp).toEqual({
+      "app-keep": { jobId: "job-keep", phase: "cancelled" },
+    });
+
+    // Idempotent repeat returns same reference
+    expect(
+      reconcileStartedJobFromAssistant(next, {
+        app_id: "app-target",
+        job_id: "job-new-123",
+      }),
+    ).toBe(next);
+  });
+});
+
+describe("buildPendingBannerItems studio_assistant support", () => {
+  it("maps studio_assistant pending approvals separately without suppressing active onboarding jobs", () => {
+    const apps: AppRecord[] = [
+      makeApp({ id: "app-demo", name: "Demo App", state: "importing" }),
+    ];
+    const approvals: PillPendingApproval[] = [
+      {
+        source: "studio_assistant",
+        app_id: "studio",
+        job_id: null,
+        approval: makeApproval({
+          id: "apr-studio-global",
+          app_id: "studio",
+          summary_zh: "安装便携 Node 运行时",
+          summary_en: "Install portable Node runtime",
+        }),
+      },
+      {
+        source: "studio_assistant",
+        app_id: "app-demo",
+        job_id: null,
+        approval: makeApproval({
+          id: "apr-studio-app",
+          app_id: "app-demo",
+          summary_zh: "修复启动脚本",
+          summary_en: "Fix launch script",
+        }),
+      },
+    ];
+    const activeJobs: OnboardingJobSnapshot[] = [
+      {
+        job_id: "job-demo-1",
+        app_id: "app-demo",
+        phase: { phase: "installing_deps" },
+        logs: [],
+      },
+    ];
+
+    const zhItems = buildPendingBannerItems(approvals, activeJobs, apps, "zh-CN");
+    expect(zhItems).toEqual([
+      {
+        id: "studio_assistant_approval:studio:apr-studio-global",
+        kind: "studio_assistant_approval",
+        appId: "studio",
+        appName: "全局",
+        jobId: null,
+        label: "安装便携 Node 运行时",
+      },
+      {
+        id: "studio_assistant_approval:app-demo:apr-studio-app",
+        kind: "studio_assistant_approval",
+        appId: "app-demo",
+        appName: "Demo App",
+        jobId: null,
+        label: "修复启动脚本",
+      },
+      {
+        id: "onboarding_job:job-demo-1",
+        kind: "onboarding_job",
+        appId: "app-demo",
+        appName: "Demo App",
+        jobId: "job-demo-1",
+        label: "installing_deps",
+      },
+    ]);
+
+    const enItems = buildPendingBannerItems([approvals[0]], [], apps, "en");
+    expect(enItems[0].appName).toBe("Global");
+    expect(enItems[0].label).toBe("Install portable Node runtime");
   });
 });

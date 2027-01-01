@@ -9,6 +9,7 @@ import {
   KilnMark,
   RefreshIcon,
   SettingsIcon,
+  SparkIcon,
 } from "./components/Icons";
 import { applyDocumentLang, persistLocalePreference } from "./i18n";
 import type { SupportedLocale } from "./i18n";
@@ -26,6 +27,7 @@ import {
 } from "./lib/kilnApi";
 import type { DaemonStatus, RuntimeStatus, Settings } from "./lib/kilnApi";
 import { stageOverlayStack } from "./lib/overlayStack";
+import { shouldToggleStudioAssistantShortcut } from "./lib/studioAssistant";
 import { subscribeDesktopTheme } from "./lib/theme";
 import { CompanionPanel } from "./pages/CompanionPanel";
 import { OnboardingWizard } from "./pages/OnboardingWizard";
@@ -58,6 +60,11 @@ export function App() {
   const [studioView, setStudioView] = useState<"home" | "settings">("home");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantStatusSummary, setAssistantStatusSummary] = useState<{
+    running: boolean;
+    pendingApproval: boolean;
+  }>({ running: false, pendingApproval: false });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -194,6 +201,7 @@ export function App() {
           setRuntimes([]);
           setConfiguredSecretKeys([]);
           setStudioView("home");
+          setAssistantOpen(false);
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -215,10 +223,43 @@ export function App() {
       secretKeysSeqRef.current += 1;
       setConfiguredSecretKeys([]);
       setStudioView("home");
+      setAssistantOpen(false);
       return;
     }
     void refreshSecretKeys();
   }, [isStandaloneCompanion, isPillRoute, inDesktop, kilnRoot, refreshSecretKeys]);
+
+  // Toggle Studio Home AI Assistant with bare Ctrl+J outside editable controls.
+  useEffect(() => {
+    if (!isConfigured || studioView !== "home") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const hasActiveHotkeyRecorder = Boolean(
+        document.querySelector('[data-kiln-hotkey-recording="true"]'),
+      );
+      if (
+        shouldToggleStudioAssistantShortcut(
+          {
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            key: event.key,
+            code: event.code,
+            isComposing: event.isComposing,
+            target,
+          },
+          hasActiveHotkeyRecorder,
+        )
+      ) {
+        event.preventDefault();
+        setAssistantOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isConfigured, studioView]);
 
   // Allow Escape to return from Settings to Home when no StageOverlay is open.
   useEffect(() => {
@@ -493,29 +534,77 @@ export function App() {
               </div>
             ) : (
               studioView === "home" && (
-                <button
-                  type="button"
-                  onClick={() => handleOpenSettings("general")}
-                  aria-label={
-                    aiKeyConfigured
-                      ? t("settings.openAria")
-                      : `${t("settings.openAria")} (${t("settings.aiNotConfiguredAria")})`
-                  }
-                  className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
-                >
-                  <SettingsIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t("settings.openLabel")}</span>
-                  {!aiKeyConfigured && (
-                    <span
-                      aria-hidden="true"
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: "var(--kiln-amber)",
-                        forcedColorAdjust: "none",
-                      }}
-                    />
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={assistantOpen}
+                    aria-label={
+                      !assistantOpen && assistantStatusSummary.pendingApproval
+                        ? `${t("studioAssistant.toggleAria")} (${t("studioAssistant.status.awaiting_approval")})`
+                        : !assistantOpen && assistantStatusSummary.running
+                          ? `${t("studioAssistant.toggleAria")} (${t("studioAssistant.status.running")})`
+                          : t("studioAssistant.toggleAria")
+                    }
+                    title={t("studioAssistant.toggleAria")}
+                    onClick={() => setAssistantOpen((prev) => !prev)}
+                    className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold"
+                    style={
+                      assistantOpen
+                        ? {
+                            backgroundColor: "var(--kiln-accent-soft)",
+                            borderColor:
+                              "color-mix(in oklab, var(--kiln-accent) 32%, transparent)",
+                            color: "var(--kiln-accent)",
+                          }
+                        : { borderColor: "transparent" }
+                    }
+                  >
+                    <SparkIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("studioAssistant.toggleLabel")}</span>
+                    {!assistantOpen && assistantStatusSummary.pendingApproval ? (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: "var(--kiln-amber)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    ) : !assistantOpen && assistantStatusSummary.running ? (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full motion-safe:animate-pulse"
+                        style={{
+                          backgroundColor: "var(--kiln-accent)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenSettings("general")}
+                    aria-label={
+                      aiKeyConfigured
+                        ? t("settings.openAria")
+                        : `${t("settings.openAria")} (${t("settings.aiNotConfiguredAria")})`
+                    }
+                    className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
+                  >
+                    <SettingsIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("settings.openLabel")}</span>
+                    {!aiKeyConfigured && (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: "var(--kiln-amber)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    )}
+                  </button>
+                </>
               )
             )}
 
@@ -607,8 +696,8 @@ export function App() {
           id="kiln-main-content"
           ref={mainScrollRef}
           className={
-            showSettingsHeader
-              ? "min-h-0 flex-1 overflow-hidden"
+            isConfigured
+              ? "flex min-h-0 flex-1 overflow-hidden"
               : "kiln-scroll min-h-0 flex-1 overflow-y-auto"
           }
         >
@@ -692,6 +781,9 @@ export function App() {
               settingsSection={settingsSection}
               currentLocale={currentLocale}
               configuredSecretKeys={configuredSecretKeys}
+              assistantOpen={assistantOpen}
+              onAssistantOpenChange={setAssistantOpen}
+              onAssistantStatusSummaryChange={setAssistantStatusSummary}
               onViewModeChange={handleViewModeChange}
               onSettingsSectionChange={setSettingsSection}
               onLanguageSwitch={handleLanguageSwitch}

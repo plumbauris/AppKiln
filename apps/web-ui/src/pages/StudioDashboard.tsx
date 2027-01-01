@@ -20,6 +20,8 @@ import { OmniCommandBar } from "../components/OmniCommandBar";
 import { OnboardingDrawer } from "../components/OnboardingDrawer";
 import { SettingsView } from "../components/SettingsView";
 import { StageOverlay } from "../components/StageOverlay";
+import { StudioAssistantPanel } from "../components/StudioAssistantPanel";
+import type { StudioAssistantTroubleshootTrigger } from "../components/StudioAssistantPanel";
 import { UninstallAppDialog } from "../components/UninstallAppDialog";
 import type { SupportedLocale } from "../i18n";
 import {
@@ -27,6 +29,7 @@ import {
   classifyHomeOmniAction,
   computeAppFilterCounts,
   filterAppsByTabAndQuery,
+  hasConfiguredAiKey,
   reconcileActiveJobs,
   reconcileJobTrackingWithSummary,
 } from "../lib/homeView";
@@ -64,6 +67,7 @@ import type {
   ImportSourceType,
   InstallAppResult,
   OnboardingJobSnapshot,
+  OnboardingPhase,
   PillPendingApproval,
   PillStateSnapshot,
   PillSummary,
@@ -72,10 +76,12 @@ import type {
   SecretRequirement,
   Settings,
   StorageBreakdown,
+  StudioStartedJobRef,
   ThemeTokensResponse,
   UninstallAppResult,
   UpdateShortcutsResult,
 } from "../lib/kilnApi";
+import { reconcileStartedJobFromAssistant } from "../lib/studioAssistant";
 import { EVENT_THEME_UPDATED } from "../lib/theme";
 
 const APP_FILTER_ORDER: readonly AppFilterTab[] = [
@@ -94,6 +100,12 @@ interface StudioDashboardProps {
   settingsSection: SettingsSection;
   currentLocale: SupportedLocale;
   configuredSecretKeys: readonly string[];
+  assistantOpen: boolean;
+  onAssistantOpenChange: (open: boolean) => void;
+  onAssistantStatusSummaryChange: (summary: {
+    running: boolean;
+    pendingApproval: boolean;
+  }) => void;
   onViewModeChange: (next: "home" | "settings") => void;
   onSettingsSectionChange: (section: SettingsSection) => void;
   onLanguageSwitch: (nextLang: SupportedLocale) => Promise<void>;
@@ -146,6 +158,9 @@ export function StudioDashboard({
   settingsSection,
   currentLocale,
   configuredSecretKeys,
+  assistantOpen,
+  onAssistantOpenChange,
+  onAssistantStatusSummaryChange,
   onViewModeChange,
   onSettingsSectionChange,
   onLanguageSwitch,
@@ -205,6 +220,8 @@ export function StudioDashboard({
   const [secretsTarget, setSecretsTarget] = useState<SecretsModalTarget | null>(null);
   const [installTarget, setInstallTarget] = useState<InstallModalTarget | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<AppRecord | null>(null);
+  const [troubleshootTrigger, setTroubleshootTrigger] =
+    useState<StudioAssistantTroubleshootTrigger | null>(null);
 
   // Logs modal state
   const [logsTarget, setLogsTarget] = useState<AppRecord | null>(null);
@@ -224,6 +241,8 @@ export function StudioDashboard({
   const omniTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const pendingScrollToGalleryRef = useRef(false);
+  const homeScrollRef = useRef<HTMLDivElement | null>(null);
+  const troubleshootSeqRef = useRef(0);
   const logsTitleRef = useRef<HTMLHeadingElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const logsTitleId = useId();
@@ -280,6 +299,21 @@ export function StudioDashboard({
     }
     return map;
   }, [storageUsage]);
+
+  const lastPhasesByApp = useMemo(() => {
+    const map: Record<string, OnboardingPhase["phase"]> = {};
+    for (const [appId, info] of Object.entries(lastJobsByApp)) {
+      if (info.phase) {
+        map[appId] = info.phase;
+      }
+    }
+    return map;
+  }, [lastJobsByApp]);
+
+  const aiKeyConfigured = useMemo(
+    () => hasConfiguredAiKey(settings, configuredSecretKeys),
+    [settings, configuredSecretKeys],
+  );
 
   const applyPillSummary = useCallback((summary: PillSummary) => {
     setIconsByApp(buildIconsByApp(summary));
@@ -594,6 +628,35 @@ export function StudioDashboard({
     setDrawerAppId(appId);
     setDrawerOpen(true);
   }, []);
+
+  const handleTroubleshootApp = useCallback(
+    (appId: string, phase?: OnboardingPhase["phase"]) => {
+      setDrawerOpen(false);
+      onAssistantOpenChange(true);
+      troubleshootSeqRef.current += 1;
+      setTroubleshootTrigger({
+        seq: troubleshootSeqRef.current,
+        appId,
+        phase,
+      });
+    },
+    [onAssistantOpenChange],
+  );
+
+  const handleAssistantStateMutated = useCallback(
+    (startedJob?: StudioStartedJobRef | null) => {
+      if (startedJob) {
+        setJobTracking((prev) =>
+          reconcileStartedJobFromAssistant(prev, startedJob),
+        );
+      }
+      onRefresh();
+      void refreshApps();
+      void refreshSummary();
+      void refreshStorage();
+    },
+    [onRefresh, refreshApps, refreshSummary, refreshStorage],
+  );
 
   const handleImported = useCallback(
     (jobId: string, appId: string) => {
@@ -985,29 +1048,36 @@ export function StudioDashboard({
 
   return (
     <>
-      {viewMode === "settings" ? (
-        <SettingsView
-          activeSection={settingsSection}
-          onSelectSection={onSettingsSectionChange}
-          status={status}
-          settings={settings}
-          runtimes={runtimes}
-          storageUsage={storageUsage}
-          storageLoading={storageLoading}
-          storageError={storageError}
-          themePreview={themePreview}
-          pillState={pillState}
-          configuredSecretKeys={configuredSecretKeys}
-          currentLocale={currentLocale}
-          onLanguageSwitch={onLanguageSwitch}
-          onSettingsChange={onSettingsChange}
-          onSecretKeysChange={onSecretKeysChange}
-          onThemePreviewChange={setThemePreview}
-          onRefreshAll={handleRefreshAll}
-          onRefreshStorage={() => void refreshStorage()}
-        />
-      ) : (
-        <div className="mx-auto max-w-6xl space-y-7 px-5 py-6 sm:px-8 sm:py-7">
+      <div className="flex h-full min-h-0 w-full flex-1 overflow-hidden">
+        {viewMode === "settings" ? (
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <SettingsView
+              activeSection={settingsSection}
+              onSelectSection={onSettingsSectionChange}
+              status={status}
+              settings={settings}
+              runtimes={runtimes}
+              storageUsage={storageUsage}
+              storageLoading={storageLoading}
+              storageError={storageError}
+              themePreview={themePreview}
+              pillState={pillState}
+              configuredSecretKeys={configuredSecretKeys}
+              currentLocale={currentLocale}
+              onLanguageSwitch={onLanguageSwitch}
+              onSettingsChange={onSettingsChange}
+              onSecretKeysChange={onSecretKeysChange}
+              onThemePreviewChange={setThemePreview}
+              onRefreshAll={handleRefreshAll}
+              onRefreshStorage={() => void refreshStorage()}
+            />
+          </div>
+        ) : (
+          <div
+            ref={homeScrollRef}
+            className="kiln-scroll min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="mx-auto max-w-6xl space-y-7 px-5 py-6 sm:px-8 sm:py-7">
           {actionError && (
             <div
               role="alert"
@@ -1080,13 +1150,16 @@ export function StudioDashboard({
                 {pendingItems.slice(0, 3).map((item) => {
                   const isApproval =
                     item.kind === "onboarding_approval" ||
-                    item.kind === "companion_approval";
+                    item.kind === "companion_approval" ||
+                    item.kind === "studio_assistant_approval";
                   const badgeText =
                     item.kind === "companion_approval"
                       ? t("home.pendingBanner.companionApprovalBadge")
-                      : item.kind === "onboarding_approval"
-                        ? t("home.pendingBanner.approvalBadge")
-                        : t("home.pendingBanner.assemblingBadge");
+                      : item.kind === "studio_assistant_approval"
+                        ? t("home.pendingBanner.studioAssistantApprovalBadge")
+                        : item.kind === "onboarding_approval"
+                          ? t("home.pendingBanner.approvalBadge")
+                          : t("home.pendingBanner.assemblingBadge");
                   const activeJob =
                     item.kind === "onboarding_job" && item.jobId
                       ? pillActiveJobs.find((job) => job.job_id === item.jobId)
@@ -1108,12 +1181,16 @@ export function StudioDashboard({
                       key={item.id}
                       type="button"
                       disabled={
-                        item.kind === "companion_approval"
-                          ? busyAppId === item.appId
-                          : !item.jobId
+                        item.kind === "studio_assistant_approval"
+                          ? false
+                          : item.kind === "companion_approval"
+                            ? busyAppId === item.appId
+                            : !item.jobId
                       }
                       onClick={() => {
-                        if (item.kind === "companion_approval") {
+                        if (item.kind === "studio_assistant_approval") {
+                          onAssistantOpenChange(true);
+                        } else if (item.kind === "companion_approval") {
                           void handleOpenCompanionById(item.appId);
                         } else if (item.jobId) {
                           handleOpenProgress(item.jobId, item.appId);
@@ -1318,7 +1395,7 @@ export function StudioDashboard({
                 </button>
               </div>
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-4">
                 {filteredApps.map((app) => {
                   const activeJobId = activeJobsByApp[app.id];
                   const lastJob = lastJobsByApp[app.id];
@@ -1352,6 +1429,9 @@ export function StudioDashboard({
                       onRetryOnboarding={(appId) =>
                         void handleRetryOnboarding(appId)
                       }
+                      onTroubleshootWithAi={(target, phase) =>
+                        handleTroubleshootApp(target.id, phase)
+                      }
                       onOpenLogs={handleOpenLogs}
                       onOpenSecrets={(target) =>
                         setSecretsTarget({
@@ -1384,8 +1464,27 @@ export function StudioDashboard({
             onOpenProgress={handleOpenProgress}
             onRetryOnboarding={(appId) => void handleRetryOnboarding(appId)}
           />
-        </div>
-      )}
+            </div>
+          </div>
+        )}
+        <StudioAssistantPanel
+          open={viewMode === "home" && assistantOpen}
+          apps={apps}
+          activeJobs={activeJobsByApp}
+          lastPhases={lastPhasesByApp}
+          settings={settings}
+          aiKeyConfigured={aiKeyConfigured}
+          troubleshootTrigger={troubleshootTrigger}
+          onClose={() => onAssistantOpenChange(false)}
+          onOpenAiSettings={() => {
+            onSettingsSectionChange("ai");
+            onViewModeChange("settings");
+          }}
+          onSettingsChange={onSettingsChange}
+          onStateMutated={handleAssistantStateMutated}
+          onStatusSummaryChange={onAssistantStatusSummaryChange}
+        />
+      </div>
 
       {/* Preserved StageOverlay Modals & Drawers */}
       <ImportModal
@@ -1416,6 +1515,9 @@ export function StudioDashboard({
         onJobUpdated={handleOnboardingUpdated}
         onCompleted={handleOnboardingCompleted}
         onRetry={handleRetryOnboarding}
+        onTroubleshootWithAi={(targetAppId, phase) =>
+          handleTroubleshootApp(targetAppId, phase)
+        }
       />
 
       {secretsTarget && (

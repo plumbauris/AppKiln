@@ -10,6 +10,7 @@ import {
   RefreshIcon,
   SettingsIcon,
   ShieldKeyIcon,
+  SparkIcon,
 } from "./Icons";
 import {
   cancelOnboarding,
@@ -19,6 +20,7 @@ import {
   launchApp,
 } from "../lib/kilnApi";
 import type { OnboardingJobSnapshot, OnboardingPhase } from "../lib/kilnApi";
+import { canTroubleshootFromPhase } from "../lib/studioAssistant";
 
 const STEP_SEQUENCE = [
   "scanning",
@@ -63,6 +65,7 @@ interface OnboardingDrawerProps {
   onJobUpdated?: (snapshot: OnboardingJobSnapshot) => void;
   onCompleted: (snapshot: OnboardingJobSnapshot) => void;
   onRetry?: (appId: string) => void | Promise<void>;
+  onTroubleshootWithAi?: (appId: string, phase: OnboardingPhase["phase"]) => void;
 }
 
 export function OnboardingDrawer({
@@ -75,6 +78,7 @@ export function OnboardingDrawer({
   onJobUpdated,
   onCompleted,
   onRetry,
+  onTroubleshootWithAi,
 }: OnboardingDrawerProps) {
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
@@ -942,7 +946,7 @@ export function OnboardingDrawer({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -954,6 +958,23 @@ export function OnboardingDrawer({
           >
             {isTerminal ? t("common.done") : t("onboarding.closeDrawer")}
           </button>
+          {canTroubleshootFromPhase(phaseKey) &&
+            onTroubleshootWithAi &&
+            (snapshot?.app_id ?? appId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetAppId = snapshot?.app_id ?? appId;
+                  if (targetAppId) {
+                    onTroubleshootWithAi(targetAppId, phaseKey);
+                  }
+                }}
+                className="kiln-glass-btn-accent inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
+              >
+                <SparkIcon className="h-4 w-4 shrink-0" />
+                <span>{t("studioAssistant.troubleshoot.drawerAction")}</span>
+              </button>
+            )}
           {(phaseKey === "failed" || phaseKey === "cancelled") && onRetry && (snapshot?.app_id ?? appId) && (
             <button
               type="button"

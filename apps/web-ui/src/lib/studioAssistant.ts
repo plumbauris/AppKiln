@@ -1,7 +1,9 @@
+import type { OnboardingJobTrackingState } from "./homeView";
 import type {
   AppRecord,
   ApprovalRequest,
   OnboardingPhase,
+  StudioStartedJobRef,
 } from "./kilnApi";
 
 export interface StudioQuickPrompt {
@@ -280,4 +282,48 @@ export function isHighRiskApproval(
   request: Pick<ApprovalRequest, "allow_trust_session">,
 ): boolean {
   return request.allow_trust_session === false;
+}
+
+/**
+ * Returns true for onboarding phases that offer one-click AI troubleshooting.
+ */
+export function canTroubleshootFromPhase(
+  phase: OnboardingPhase["phase"] | undefined,
+): boolean {
+  return phase === "failed" || phase === "cancelled" || phase === "unsupported";
+}
+
+/**
+ * Merges a job started by the Studio Home AI assistant into `OnboardingJobTrackingState`,
+ * clearing any stale terminal `lastJobsByApp` entry for that app without disturbing other apps.
+ */
+export function reconcileStartedJobFromAssistant(
+  prev: OnboardingJobTrackingState,
+  startedJob: StudioStartedJobRef | null | undefined,
+): OnboardingJobTrackingState {
+  if (!startedJob) {
+    return prev;
+  }
+  const appId = startedJob.app_id.trim();
+  const jobId = startedJob.job_id.trim();
+  if (!appId || !jobId) {
+    return prev;
+  }
+  if (
+    prev.activeJobsByApp[appId] === jobId &&
+    !(appId in prev.lastJobsByApp)
+  ) {
+    return prev;
+  }
+
+  let nextLast = prev.lastJobsByApp;
+  if (appId in prev.lastJobsByApp) {
+    nextLast = { ...prev.lastJobsByApp };
+    delete nextLast[appId];
+  }
+
+  return {
+    activeJobsByApp: { ...prev.activeJobsByApp, [appId]: jobId },
+    lastJobsByApp: nextLast,
+  };
 }

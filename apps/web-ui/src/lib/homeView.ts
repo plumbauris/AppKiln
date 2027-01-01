@@ -43,7 +43,11 @@ export type RecipeLibraryMatch =
 
 export interface PendingBannerItem {
   id: string;
-  kind: "onboarding_approval" | "companion_approval" | "onboarding_job";
+  kind:
+    | "onboarding_approval"
+    | "companion_approval"
+    | "studio_assistant_approval"
+    | "onboarding_job";
   appId: string;
   appName: string;
   jobId: string | null;
@@ -263,7 +267,9 @@ export function buildPendingBannerItems(
     const kind =
       item.source === "companion"
         ? "companion_approval"
-        : "onboarding_approval";
+        : item.source === "studio_assistant"
+          ? "studio_assistant_approval"
+          : "onboarding_approval";
     if (kind === "onboarding_approval") {
       onboardingApprovalAppIds.add(item.app_id);
     }
@@ -275,12 +281,19 @@ export function buildPendingBannerItems(
         : item.approval.summary_zh.trim() ||
           item.approval.summary_en.trim() ||
           item.approval.raw_command;
+    const appName =
+      appNames.get(item.app_id) ??
+      (kind === "studio_assistant_approval" && item.app_id === "studio"
+        ? locale === "en"
+          ? "Global"
+          : "全局"
+        : item.app_id);
     items.push({
       id: `${kind}:${item.app_id}:${item.approval.id}`,
       kind,
       appId: item.app_id,
-      appName: appNames.get(item.app_id) ?? item.app_id,
-      jobId: item.source === "companion" ? null : item.job_id,
+      appName,
+      jobId: item.source === "onboarding" ? item.job_id : null,
       label,
     });
   }

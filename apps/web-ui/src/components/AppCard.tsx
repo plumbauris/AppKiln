@@ -36,6 +36,10 @@ export interface AppCardProps {
   onManageShortcuts: (app: AppRecord) => void;
   onOpenProgress: (jobId: string, appId: string) => void;
   onRetryOnboarding: (appId: string) => void;
+  onTroubleshootWithAi?: (
+    app: AppRecord,
+    phase?: OnboardingPhase["phase"],
+  ) => void;
   onOpenLogs: (app: AppRecord) => void;
   onOpenSecrets: (app: AppRecord) => void;
   onUninstall: (app: AppRecord) => void;
@@ -59,6 +63,7 @@ export function AppCard({
   onManageShortcuts,
   onOpenProgress,
   onRetryOnboarding,
+  onTroubleshootWithAi,
   onOpenLogs,
   onOpenSecrets,
   onUninstall,
@@ -353,6 +358,24 @@ export function AppCard({
 
             {!isUninstalling && (
               <>
+                {onTroubleshootWithAi && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closePopover();
+                      onTroubleshootWithAi(app, lastPhase);
+                    }}
+                    className={menuItemClass}
+                    style={{ color: "var(--kiln-ink)" }}
+                  >
+                    <SparkIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--kiln-accent)" }}
+                    />
+                    <span>{t("studioAssistant.troubleshoot.menuAction")}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -440,7 +463,7 @@ export function AppCard({
       </div>
 
       {/* Bottom row: unified-height primary actions */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {isUninstalling ? (
           <button
             type="button"
@@ -563,7 +586,7 @@ export function AppCard({
               type="button"
               disabled={isBusy}
               onClick={() => onRetryOnboarding(app.id)}
-              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
+              className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
                 backgroundColor: "var(--kiln-accent)",
                 color: "var(--kiln-accent-ink)",
@@ -573,11 +596,22 @@ export function AppCard({
               <span className="truncate">{t("apps.actions.retryOnboarding")}</span>
             </button>
 
+            {onTroubleshootWithAi && (
+              <button
+                type="button"
+                onClick={() => onTroubleshootWithAi(app, lastPhase)}
+                className="kiln-glass-btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
+              >
+                <SparkIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("studioAssistant.troubleshoot.cardAction")}</span>
+              </button>
+            )}
+
             {viewJobId && (
               <button
                 type="button"
                 onClick={() => onOpenProgress(viewJobId, app.id)}
-                className="kiln-glass-btn inline-flex h-9 shrink-0 items-center justify-center rounded-xl px-3 text-xs font-semibold"
+                className="kiln-glass-btn inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
               >
                 {t("apps.actions.progress")}
               </button>
