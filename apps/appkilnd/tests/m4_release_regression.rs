@@ -894,7 +894,7 @@ http.createServer((req, res) => {{
             "--pac-url",
             &pac_url1,
             "--smoke-script",
-            "localStorage.setItem('m4_marker', 'kiln-persisted-2026'); window.ipc.postMessage(location.origin + '|' + localStorage.getItem('m4_marker'));",
+            "localStorage.setItem('m4_marker', 'kiln-persisted-2026'); setTimeout(function(){ window.ipc.postMessage(location.origin + '|' + localStorage.getItem('m4_marker')); }, 500);",
             "--smoke-output",
             &out1.to_string_lossy(),
         ])
