@@ -60,6 +60,7 @@ pub struct StudioState {
     kiln_root_configured: AtomicBool,
     pill_enabled: AtomicBool,
     tray_keep_alive: AtomicBool,
+    auto_tile_companion: AtomicBool,
     language: StdMutex<UiLanguage>,
     pending_studio_action: StdMutex<Option<String>>,
     last_main_bounds: StdMutex<Option<MainWindowBounds>>,
@@ -77,6 +78,7 @@ impl StudioState {
             kiln_root_configured: AtomicBool::new(false),
             pill_enabled: AtomicBool::new(defaults.pill_enabled),
             tray_keep_alive: AtomicBool::new(defaults.tray_keep_alive),
+            auto_tile_companion: AtomicBool::new(defaults.auto_tile_companion),
             language: StdMutex::new(defaults.language),
             pending_studio_action: StdMutex::new(None),
             last_main_bounds: StdMutex::new(None),
@@ -115,7 +117,13 @@ impl StudioState {
         self.pill_enabled.store(settings.pill_enabled, Ordering::SeqCst);
         self.tray_keep_alive
             .store(settings.tray_keep_alive, Ordering::SeqCst);
+        self.auto_tile_companion
+            .store(settings.auto_tile_companion, Ordering::SeqCst);
         *self.language.lock().unwrap_or_else(|p| p.into_inner()) = settings.language;
+    }
+
+    pub fn auto_tile_companion(&self) -> bool {
+        self.auto_tile_companion.load(Ordering::SeqCst)
     }
 
     pub fn language(&self) -> UiLanguage {

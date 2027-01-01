@@ -1,8 +1,8 @@
 use crate::bridge::WindowError;
-use crate::geometry::RectPx;
+use crate::geometry::{is_rect_within_tolerance, RectPx, SavedWindowPlacement};
 use std::ffi::c_void;
 use std::mem::size_of;
-use windows::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -13,8 +13,10 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowPlacement,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
+    WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS, WS_EX_TOOLWINDOW,
 };
 
 const DEFAULT_DPI: u32 = 96;
@@ -181,4 +183,171 @@ pub fn find_top_level_window_for_pids(pids: &[u32]) -> Option<usize> {
     let mut state = EnumState { pids, best: None };
     let _ = unsafe { EnumWindows(Some(enum_windows_proc), LPARAM((&mut state as *mut _) as isize)) };
     state.best.map(|(hwnd, _, _)| hwnd)
+}
+
+/// Returns `true` when `hwnd` is a valid, currently maximized top-level window.
+pub fn is_window_maximized(hwnd: usize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let handle = HWND(hwnd as *mut c_void);
+    unsafe { IsWindow(handle).as_bool() && IsZoomed(handle).as_bool() }
+}
+
+/// Captures `GetWindowPlacement`, owning PID, and current extended frame bounds for `hwnd`.
+pub fn capture_window_placement(hwnd: usize) -> Option<SavedWindowPlacement> {
+    if hwnd == 0 {
+        return None;
+    }
+    let handle = HWND(hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(handle).as_bool() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(handle, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(handle, &mut wp).is_err() {
+            return None;
+        }
+        let bounds = get_extended_frame_bounds(hwnd).ok()?;
+        Some(SavedWindowPlacement {
+            hwnd,
+            pid,
+            flags: wp.flags.0,
+            show_cmd: wp.showCmd,
+            min_position: (wp.ptMinPosition.x, wp.ptMinPosition.y),
+            max_position: (wp.ptMaxPosition.x, wp.ptMaxPosition.y),
+            normal_rect: RectPx::from(wp.rcNormalPosition),
+            tiled_target_rect: bounds,
+        })
+    }
+}
+
+/// Moves and resizes `hwnd` (verified against `expected_pid`) to visually match `target_rect`.
+///
+/// If the target window is currently maximized, gently restores it with `ShowWindow(SW_RESTORE)`
+/// first and compensates for Windows invisible DWM resize borders so its visible frame aligns
+/// flush with `target_rect`. Returns the settled extended frame bounds on success.
+pub fn apply_tiled_target_rect(
+    hwnd: usize,
+    expected_pid: u32,
+    target_rect: RectPx,
+) -> Option<RectPx> {
+    if hwnd == 0 || expected_pid == 0 || !target_rect.is_valid() {
+        return None;
+    }
+    let handle = HWND(hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(handle).as_bool() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(handle, Some(&mut pid));
+        if pid != expected_pid {
+            return None;
+        }
+        if IsZoomed(handle).as_bool() {
+            let _ = ShowWindow(handle, SW_RESTORE);
+        }
+
+        // Compensate for invisible DWM drop-shadow/resize borders on standard overlapped frames.
+        let mut win_rect = RECT::default();
+        let adjusted = if GetWindowRect(handle, &mut win_rect).is_ok() {
+            if let Ok(ext) = get_extended_frame_bounds(hwnd) {
+                let inset_l = (ext.left - win_rect.left).clamp(0, 32);
+                let inset_t = (ext.top - win_rect.top).clamp(0, 32);
+                let inset_r = (win_rect.right - ext.right).clamp(0, 32);
+                let inset_b = (win_rect.bottom - ext.bottom).clamp(0, 32);
+                RectPx {
+                    left: target_rect.left.saturating_sub(inset_l),
+                    top: target_rect.top.saturating_sub(inset_t),
+                    right: target_rect.right.saturating_add(inset_r),
+                    bottom: target_rect.bottom.saturating_add(inset_b),
+                }
+            } else {
+                target_rect
+            }
+        } else {
+            target_rect
+        };
+
+        if SetWindowPos(
+            handle,
+            None,
+            adjusted.left,
+            adjusted.top,
+            adjusted.width(),
+            adjusted.height(),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        get_extended_frame_bounds(hwnd).ok().or(Some(target_rect))
+    }
+}
+
+/// Safely restores a previously auto-tiled window using `SetWindowPlacement` if and only if:
+/// - `saved.hwnd` is still valid and belongs to `saved.pid`;
+/// - the window was not minimized or re-maximized by the user;
+/// - its current extended frame bounds remain within `tolerance_px` of `saved.tiled_target_rect`.
+///
+/// Returns `true` when `SetWindowPlacement` ran and succeeded, `false` when skipped or failed.
+pub fn restore_window_placement_if_unmoved(
+    saved: &SavedWindowPlacement,
+    tolerance_px: i32,
+) -> bool {
+    if saved.hwnd == 0 || saved.pid == 0 {
+        return false;
+    }
+    let handle = HWND(saved.hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(handle).as_bool() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(handle, Some(&mut pid));
+        if pid != saved.pid {
+            return false;
+        }
+        if IsIconic(handle).as_bool() || IsZoomed(handle).as_bool() {
+            return false;
+        }
+        let Ok(current_bounds) = get_extended_frame_bounds(saved.hwnd) else {
+            return false;
+        };
+        if !is_rect_within_tolerance(current_bounds, saved.tiled_target_rect, tolerance_px) {
+            return false;
+        }
+
+        let wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            flags: WINDOWPLACEMENT_FLAGS(saved.flags),
+            showCmd: saved.show_cmd,
+            ptMinPosition: POINT {
+                x: saved.min_position.0,
+                y: saved.min_position.1,
+            },
+            ptMaxPosition: POINT {
+                x: saved.max_position.0,
+                y: saved.max_position.1,
+            },
+            rcNormalPosition: RECT {
+                left: saved.normal_rect.left,
+                top: saved.normal_rect.top,
+                right: saved.normal_rect.right,
+                bottom: saved.normal_rect.bottom,
+            },
+        };
+        SetWindowPlacement(handle, &wp).is_ok()
+    }
 }

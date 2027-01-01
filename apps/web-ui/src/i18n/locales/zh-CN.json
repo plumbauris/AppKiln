@@ -198,7 +198,7 @@
       "autostartLabel": "开机静默启动到胶囊",
       "autostartHint": "登录 Windows 时以 --minimized-to-pill 方式后台静默就绪（仅写 HKCU Run）。",
       "autoTileLabel": "伴生空间不足自动双窗并排",
-      "autoTileHint": "开启后，唤起伴生助手时自动将应用与助手窗口并排平铺（预留偏好，后续版本生效）。",
+      "autoTileHint": "开启后，若目标应用最大化或侧边空间不足，唤起伴生助手时自动将应用与助手窗口临时并排平铺，关闭伴生窗后自动还原。",
       "hotkeyLabel": "全局呼出快捷键",
       "hotkeyHint": "在任意桌面窗口按下即可打开或切换到软陶主页。",
       "hotkeyRecordCta": "点击录制",
@@ -622,6 +622,7 @@
       "unpin": "取消磁吸",
       "pinned": "已磁吸",
       "unpinned": "自由浮动",
+      "autoTiled": "双窗并排",
       "dragHint": "取消磁吸后可拖动此顶栏",
       "close": "关闭伴生窗"
     },

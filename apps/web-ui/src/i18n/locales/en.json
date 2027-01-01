@@ -198,7 +198,7 @@
       "autostartLabel": "Launch silently to pill at sign-in",
       "autostartHint": "Start in the background with --minimized-to-pill when signing into Windows (HKCU Run only).",
       "autoTileLabel": "Auto-tile Companion when space is tight",
-      "autoTileHint": "Automatically tile the app and Companion window side-by-side when opened (saved preference for an upcoming release).",
+      "autoTileHint": "When enabled, temporarily tiles the app and Companion side-by-side if the app is maximized or screen space is tight, and safely restores the original layout on close.",
       "hotkeyLabel": "Global open hotkey",
       "hotkeyHint": "Press from anywhere on Windows to open or focus the AppKiln home window.",
       "hotkeyRecordCta": "Record",
@@ -622,6 +622,7 @@
       "unpin": "Unpin window",
       "pinned": "Pinned",
       "unpinned": "Floating",
+      "autoTiled": "Auto-tiled",
       "dragHint": "Unpin to drag this header freely",
       "close": "Close Companion"
     },

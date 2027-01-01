@@ -22,11 +22,18 @@ pub use bridge::{
 };
 pub use capture::{capture_window_png, MAX_CAPTURE_PNG_BYTES};
 pub use dpi::{
-    enable_per_monitor_v2_dpi, find_top_level_window_for_pids, get_extended_frame_bounds,
-    get_monitor_work_area, get_window_dpi,
+    apply_tiled_target_rect, capture_window_placement, enable_per_monitor_v2_dpi,
+    find_top_level_window_for_pids, get_extended_frame_bounds, get_monitor_work_area,
+    get_window_dpi, is_window_maximized, restore_window_placement_if_unmoved,
 };
 pub use fullscreen::{detect_fullscreen_occlusion, is_fullscreen_occlusion, FullscreenCheckInputs};
-pub use geometry::{compute_companion_dock_rect, DockPlacement, DockSide, RectPx};
+pub use geometry::{
+    compute_auto_tile_pair, compute_companion_dock_rect, is_rect_within_tolerance, AutoTilePlan,
+    DockPlacement, DockSide, RectPx, SavedWindowPlacement,
+    AUTO_TILE_COMPANION_MAX_CLAMP_LOGICAL_WIDTH, AUTO_TILE_COMPANION_MIN_CLAMP_LOGICAL_WIDTH,
+    AUTO_TILE_MARGIN_LOGICAL_PX, AUTO_TILE_MIN_COMPANION_LOGICAL_WIDTH,
+    AUTO_TILE_MIN_TARGET_LOGICAL_WIDTH, AUTO_TILE_RESTORE_TOLERANCE_PX,
+};
 pub use pill_geometry::{compute_pill_dock_rect, compute_pill_rect, PillVisualState};
 pub use tracker::{NativeWindowTracker, WindowTrackerEvent};
 pub use wallpaper_theme::{

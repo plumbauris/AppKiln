@@ -79,6 +79,7 @@ export function CompanionPanel({
 
   const [session, setSession] = useState<CompanionSessionSnapshot | null>(null);
   const [pinned, setPinned] = useState(true);
+  const [autoTiled, setAutoTiled] = useState(false);
   const [tab, setTab] = useState<CompanionTab>("chat");
   const [snapshotCount, setSnapshotCount] = useState(0);
   const [timelineRefreshToken, setTimelineRefreshToken] = useState(0);
@@ -261,6 +262,7 @@ export function CompanionPanel({
         .then((winState) => {
           if (!cancelled && mountedRef.current) {
             setPinned(winState.pinned);
+            setAutoTiled(Boolean(winState.auto_tiled));
           }
         })
         .catch(() => {});
@@ -336,6 +338,7 @@ export function CompanionPanel({
     try {
       const updated = await setCompanionPinned(nextPinned);
       setPinned(updated.pinned);
+      setAutoTiled(Boolean(updated.auto_tiled));
     } catch (err) {
       setActionError(extractErrorMessage(err));
     }
@@ -741,6 +744,17 @@ export function CompanionPanel({
                   }
                 >
                   {t(`companion.status.${session.status}`)}
+                </span>
+              )}
+              {standalone && autoTiled && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                  style={{
+                    backgroundColor: "var(--kiln-accent-soft)",
+                    color: "var(--kiln-accent)",
+                  }}
+                >
+                  {t("companion.header.autoTiled")}
                 </span>
               )}
             </div>

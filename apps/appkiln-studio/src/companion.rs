@@ -1,8 +1,11 @@
 use crate::commands::{require_valid_app_id, rpc_call, rpc_call_no_spawn, StudioState};
 use kiln_ipc::IpcError;
 use kiln_window::{
-    apply_window_backdrop, compute_companion_dock_rect, BackdropKind, DockPlacement, DockSide,
-    RectPx, WindowBoundsSnapshot, WindowCornerStyle,
+    apply_tiled_target_rect, apply_window_backdrop, capture_window_placement,
+    compute_auto_tile_pair, compute_companion_dock_rect, is_rect_within_tolerance,
+    is_window_maximized, restore_window_placement_if_unmoved, BackdropKind, DockPlacement,
+    DockSide, RectPx, SavedWindowPlacement, WindowBoundsSnapshot, WindowCornerStyle,
+    AUTO_TILE_RESTORE_TOLERANCE_PX,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,6 +48,14 @@ pub struct CompanionWindowState {
     pub app_id: Option<String>,
     pub pinned: bool,
     pub dock_side: Option<DockSide>,
+    pub auto_tiled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AutoTileSession {
+    app_id: String,
+    saved: SavedWindowPlacement,
+    companion_width_px: i32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -90,6 +101,7 @@ struct InFlightOpen {
 struct ExitClosePlan {
     active_close: Option<(String, u64, watch::Sender<bool>)>,
     waiters: Vec<watch::Receiver<bool>>,
+    auto_tile_to_restore: Option<SavedWindowPlacement>,
 }
 
 struct CompanionInner {
@@ -98,6 +110,7 @@ struct CompanionInner {
     pinned: bool,
     dock_side: Option<DockSide>,
     last_applied_rect: Option<RectPx>,
+    auto_tile: Option<AutoTileSession>,
     hidden_with_target: bool,
     shutting_down: bool,
     inflight_closes: HashMap<String, InFlightClose>,
@@ -115,6 +128,7 @@ impl Default for CompanionInner {
             pinned: true,
             dock_side: None,
             last_applied_rect: None,
+            auto_tile: None,
             hidden_with_target: false,
             shutting_down: false,
             inflight_closes: HashMap::new(),
@@ -180,6 +194,7 @@ impl CompanionWindowController {
             app_id: inner.app_id.clone(),
             pinned: inner.pinned,
             dock_side: inner.dock_side,
+            auto_tiled: inner.auto_tile.is_some(),
         }
     }
 
@@ -321,12 +336,17 @@ impl CompanionWindowController {
             .await?;
         self.ensure_not_shutting_down()?;
 
-        let (previous_app_id, pinned) = {
+        let (previous_app_id, pinned, existing_tile_for_target) = {
             let inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (inner.app_id.clone(), inner.pinned)
+            let same_app_tile = inner
+                .auto_tile
+                .as_ref()
+                .filter(|tile| tile.app_id == app_id)
+                .cloned();
+            (inner.app_id.clone(), inner.pinned, same_app_tile)
         };
 
         let _open_guard = self.try_begin_inflight_open()?;
@@ -347,8 +367,30 @@ impl CompanionWindowController {
             return Err("Companion coordinator is shutting down".to_string());
         }
 
-        // 2. Query live target bounds (best-effort; falls back to primary monitor right edge).
-        let (placement, has_target_bounds) = match rpc_call_no_spawn(
+        // Before switching Companion to a different app, safely restore any previously auto-tiled
+        // target window while the user's previous window is still intact.
+        if previous_app_id.as_deref() != Some(app_id.as_str()) {
+            let prev_saved = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if inner
+                    .auto_tile
+                    .as_ref()
+                    .is_some_and(|tile| tile.app_id != app_id)
+                {
+                    inner.auto_tile.take().map(|tile| tile.saved)
+                } else {
+                    None
+                }
+            };
+            restore_saved_placement_best_effort(prev_saved).await;
+        }
+
+        // 2. Query live target bounds and apply temporary Auto-Tile Pair if enabled & space is tight.
+        let auto_tile_enabled = studio_state.auto_tile_companion();
+        let (placement, has_target_bounds, mut next_auto_tile, newly_tiled) = match rpc_call_no_spawn(
             studio_state,
             "get_app_window_bounds",
             json!({ "app_id": app_id }),
@@ -358,19 +400,99 @@ impl CompanionWindowController {
         .and_then(|val| serde_json::from_value::<WindowBoundsSnapshot>(val).ok())
         .filter(|b| b.rect.is_valid() && b.work_area.is_valid())
         {
-            Some(bounds) => (
-                compute_companion_dock_rect(
-                    bounds.rect,
-                    bounds.work_area,
-                    scaled_companion_width(bounds.dpi),
-                    scaled_companion_gap(bounds.dpi),
-                ),
-                true,
-            ),
-            None => (fallback_dock_placement(app_handle), false),
+            Some(bounds) => {
+                let desired_w = scaled_companion_width(bounds.dpi);
+                let gap = scaled_companion_gap(bounds.dpi);
+                if pinned
+                    && auto_tile_enabled
+                    && bounds.visible
+                    && !bounds.minimized
+                    && bounds.hwnd != 0
+                {
+                    if let Some(existing) = existing_tile_for_target
+                        .filter(|tile| tile.saved.hwnd == bounds.hwnd)
+                    {
+                        let p = compute_companion_dock_rect(
+                            bounds.rect,
+                            bounds.work_area,
+                            existing.companion_width_px,
+                            gap,
+                        );
+                        (p, true, Some(existing), false)
+                    } else {
+                        let tiled = tokio::task::spawn_blocking(move || {
+                            let is_max = is_window_maximized(bounds.hwnd);
+                            let plan = compute_auto_tile_pair(
+                                bounds.rect,
+                                bounds.work_area,
+                                is_max,
+                                desired_w,
+                                gap,
+                                bounds.dpi,
+                            )?;
+                            let mut saved = capture_window_placement(bounds.hwnd)?;
+                            let actual_target_rect = apply_tiled_target_rect(
+                                saved.hwnd,
+                                saved.pid,
+                                plan.target_rect,
+                            )?;
+                            saved.tiled_target_rect = actual_target_rect;
+                            Some((plan, saved))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some((plan, saved)) = tiled {
+                            let session = AutoTileSession {
+                                app_id: app_id.clone(),
+                                saved,
+                                companion_width_px: plan.companion_rect.width(),
+                            };
+                            (
+                                DockPlacement {
+                                    rect: plan.companion_rect,
+                                    side: DockSide::Right,
+                                },
+                                true,
+                                Some(session),
+                                true,
+                            )
+                        } else {
+                            (
+                                compute_companion_dock_rect(
+                                    bounds.rect,
+                                    bounds.work_area,
+                                    desired_w,
+                                    gap,
+                                ),
+                                true,
+                                None,
+                                false,
+                            )
+                        }
+                    }
+                } else {
+                    (
+                        compute_companion_dock_rect(
+                            bounds.rect,
+                            bounds.work_area,
+                            desired_w,
+                            gap,
+                        ),
+                        true,
+                        existing_tile_for_target.filter(|tile| tile.saved.hwnd == bounds.hwnd),
+                        false,
+                    )
+                }
+            }
+            None => (fallback_dock_placement(app_handle), false, None, false),
         };
 
         if self.is_shutting_down() {
+            if newly_tiled {
+                restore_saved_placement_best_effort(next_auto_tile.take().map(|t| t.saved)).await;
+            }
             best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
             return Err("Companion coordinator is shutting down".to_string());
         }
@@ -427,6 +549,10 @@ impl CompanionWindowController {
         let window = match window_result {
             Ok(win) => win,
             Err(err) => {
+                if newly_tiled {
+                    restore_saved_placement_best_effort(next_auto_tile.take().map(|t| t.saved))
+                        .await;
+                }
                 // Avoid leaving an orphaned backend session when window build/navigation fails.
                 let shutting_down = self.is_shutting_down();
                 let is_different_app = previous_app_id.as_deref() != Some(app_id.as_str());
@@ -444,6 +570,7 @@ impl CompanionWindowController {
                             inner.app_id = None;
                             inner.dock_side = None;
                             inner.last_applied_rect = None;
+                            inner.auto_tile = None;
                             inner.hidden_with_target = false;
                             inner.generation = inner.generation.wrapping_add(1);
                         }
@@ -462,16 +589,23 @@ impl CompanionWindowController {
         // Atomically check `inner.shutting_down`, commit `inner.app_id`, and register any
         // app-switch background close under a single lock so neither close_on_exit nor a
         // subsequent open_for_app(old_app_id) can race across the commit boundary.
+        let tile_rollback = if newly_tiled {
+            next_auto_tile.as_ref().map(|t| t.saved.clone())
+        } else {
+            None
+        };
         let old_close_to_spawn = match self.try_commit_opened_session(
             &app_id,
             previous_app_id,
             pinned,
             placement,
             has_target_bounds,
+            next_auto_tile,
         ) {
             Ok(old_close) => old_close,
             Err(err) => {
                 let _ = window.close();
+                restore_saved_placement_best_effort(tile_rollback).await;
                 best_effort_close_session(studio_state, &app_id, EXIT_CLOSE_TIMEOUT).await;
                 return Err(err);
             }
@@ -504,12 +638,13 @@ impl CompanionWindowController {
         studio_state: &StudioState,
     ) -> Result<Value, String> {
         let _guard = self.lifecycle_lock.lock().await;
-        let action = self.begin_close_session(None);
+        let (action, auto_tile_to_restore) = self.begin_close_session(None);
 
         // Close window regardless of whether a session was still tracked.
         if let Some(window) = app_handle.get_webview_window(COMPANION_WINDOW_LABEL) {
             let _ = window.close();
         }
+        restore_saved_placement_best_effort(auto_tile_to_restore).await;
 
         match action {
             CloseAction::Close {
@@ -588,11 +723,17 @@ impl CompanionWindowController {
     }
 
     pub fn handle_window_destroyed(self: &Arc<Self>, app_handle: &AppHandle) {
+        let (action, auto_tile_to_restore) = self.begin_close_session(None);
+        if let Some(saved) = auto_tile_to_restore {
+            tauri::async_runtime::spawn(async move {
+                restore_saved_placement_best_effort(Some(saved)).await;
+            });
+        }
         let CloseAction::Close {
             app_id,
             close_id,
             done_tx,
-        } = self.begin_close_session(None)
+        } = action
         else {
             return;
         };
@@ -620,6 +761,14 @@ impl CompanionWindowController {
     pub async fn close_on_exit(self: &Arc<Self>, studio_state: &StudioState) {
         let plan = self.begin_exit_close();
         let deadline = tokio::time::Instant::now() + EXIT_CLOSE_TIMEOUT;
+
+        if let Some(saved) = plan.auto_tile_to_restore {
+            let _ = tokio::time::timeout_at(
+                deadline,
+                restore_saved_placement_best_effort(Some(saved)),
+            )
+            .await;
+        }
 
         let active_fut = async {
             if let Some((app_id, close_id, done_tx)) = plan.active_close {
@@ -654,7 +803,7 @@ impl CompanionWindowController {
         app_handle: &AppHandle,
         studio_state: &StudioState,
     ) -> DockSyncOutcome {
-        let (generation, app_id, hidden_with_target, last_applied_rect) = {
+        let (generation, app_id, hidden_with_target, last_applied_rect, active_tile) = {
             let inner = self
                 .inner
                 .lock()
@@ -670,6 +819,7 @@ impl CompanionWindowController {
                 app_id,
                 inner.hidden_with_target,
                 inner.last_applied_rect,
+                inner.auto_tile.clone(),
             )
         };
 
@@ -709,12 +859,34 @@ impl CompanionWindowController {
                     return DockSyncOutcome::Synced;
                 }
 
+                let mut width_override = None;
+                let mut clear_auto_tile = false;
+                if let Some(tile) = active_tile.as_ref() {
+                    if tile.saved.hwnd == bounds.hwnd
+                        && is_rect_within_tolerance(
+                            bounds.rect,
+                            tile.saved.tiled_target_rect,
+                            AUTO_TILE_RESTORE_TOLERANCE_PX,
+                        )
+                    {
+                        width_override = Some(tile.companion_width_px);
+                    } else {
+                        // Target window was manually moved/resized or replaced; respect user layout.
+                        clear_auto_tile = true;
+                    }
+                }
+
                 let compare_rect = if hidden_with_target {
                     None
                 } else {
                     last_applied_rect
                 };
-                let placement_opt = compute_next_dock_placement(true, bounds, compare_rect);
+                let placement_opt = compute_next_dock_placement_with_width(
+                    true,
+                    bounds,
+                    compare_rect,
+                    width_override,
+                );
                 let mut rect_to_apply = None;
                 let mut should_show = false;
 
@@ -724,6 +896,9 @@ impl CompanionWindowController {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if inner.generation == generation && inner.pinned {
+                        if clear_auto_tile {
+                            inner.auto_tile = None;
+                        }
                         if let Some(placement) = placement_opt {
                             inner.dock_side = Some(placement.side);
                             inner.last_applied_rect = Some(placement.rect);
@@ -746,8 +921,8 @@ impl CompanionWindowController {
             }
             Err(err) if is_transient_pipe_error(&err) => DockSyncOutcome::Disconnected,
             Err(_) => {
-                // Target app closed or has no active window; detach cleanly and ensure
-                // Companion is never left stuck hidden.
+                // Target app closed or has no active window; detach cleanly, drop auto-tile
+                // snapshot with no side effects, and ensure Companion is never left stuck hidden.
                 let should_show = {
                     let mut inner = self
                         .inner
@@ -758,6 +933,7 @@ impl CompanionWindowController {
                     } else {
                         inner.dock_side = None;
                         inner.last_applied_rect = None;
+                        inner.auto_tile = None;
                         let was_hidden = inner.hidden_with_target;
                         inner.hidden_with_target = false;
                         was_hidden
@@ -856,6 +1032,7 @@ impl CompanionWindowController {
         pinned: bool,
         placement: DockPlacement,
         has_target_bounds: bool,
+        auto_tile: Option<AutoTileSession>,
     ) -> Result<Option<(String, u64, watch::Sender<bool>)>, String> {
         let mut inner = self
             .inner
@@ -876,6 +1053,7 @@ impl CompanionWindowController {
         } else {
             None
         };
+        inner.auto_tile = auto_tile;
         inner.hidden_with_target = false;
         inner.generation = inner.generation.wrapping_add(1);
         match previous_app_id {
@@ -906,6 +1084,8 @@ impl CompanionWindowController {
                 waiters.push(open.rx.clone());
             }
 
+            let auto_tile_to_restore = inner.auto_tile.take().map(|tile| tile.saved);
+
             let active_close = inner.app_id.take().map(|app_id| {
                 inner.open = false;
                 inner.dock_side = None;
@@ -919,6 +1099,7 @@ impl CompanionWindowController {
             ExitClosePlan {
                 active_close,
                 waiters,
+                auto_tile_to_restore,
             }
         };
         self.shutdown_notify.notify_waiters();
@@ -940,7 +1121,10 @@ impl CompanionWindowController {
         }
     }
 
-    fn begin_close_session(&self, expected_app_id: Option<&str>) -> CloseAction {
+    fn begin_close_session(
+        &self,
+        expected_app_id: Option<&str>,
+    ) -> (CloseAction, Option<SavedWindowPlacement>) {
         let mut inner = self
             .inner
             .lock()
@@ -948,31 +1132,36 @@ impl CompanionWindowController {
         if let Some(app_id) = inner.app_id.clone() {
             if let Some(expected) = expected_app_id {
                 if app_id != expected.trim().to_ascii_lowercase() {
-                    return CloseAction::Nothing;
+                    return (CloseAction::Nothing, None);
                 }
             }
             inner.open = false;
             inner.app_id = None;
             inner.dock_side = None;
             inner.last_applied_rect = None;
+            let restore = inner.auto_tile.take().map(|tile| tile.saved);
             inner.hidden_with_target = false;
             inner.generation = inner.generation.wrapping_add(1);
             let (close_id, done_tx) = Self::register_inflight_close_locked(&mut inner, &app_id);
-            return CloseAction::Close {
-                app_id,
-                close_id,
-                done_tx,
-            };
+            return (
+                CloseAction::Close {
+                    app_id,
+                    close_id,
+                    done_tx,
+                },
+                restore,
+            );
         }
+        let restore = inner.auto_tile.take().map(|tile| tile.saved);
         if !inner.inflight_closes.is_empty() {
             let waiters = inner
                 .inflight_closes
                 .values()
                 .map(|entry| entry.rx.clone())
                 .collect();
-            return CloseAction::WaitInFlight(waiters);
+            return (CloseAction::WaitInFlight(waiters), restore);
         }
-        CloseAction::Nothing
+        (CloseAction::Nothing, restore)
     }
 
     fn finish_inflight_close(
@@ -995,6 +1184,16 @@ impl CompanionWindowController {
             let _ = tx.send(true);
         }
     }
+}
+
+async fn restore_saved_placement_best_effort(saved: Option<SavedWindowPlacement>) {
+    let Some(saved) = saved else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = restore_window_placement_if_unmoved(&saved, AUTO_TILE_RESTORE_TOLERANCE_PX);
+    })
+    .await;
 }
 
 async fn best_effort_close_session(
@@ -1076,13 +1275,22 @@ pub fn compute_next_dock_placement(
     bounds: WindowBoundsSnapshot,
     last_rect: Option<RectPx>,
 ) -> Option<DockPlacement> {
+    compute_next_dock_placement_with_width(pinned, bounds, last_rect, None)
+}
+
+pub fn compute_next_dock_placement_with_width(
+    pinned: bool,
+    bounds: WindowBoundsSnapshot,
+    last_rect: Option<RectPx>,
+    width_override: Option<i32>,
+) -> Option<DockPlacement> {
     if !pinned || !bounds.visible || bounds.minimized {
         return None;
     }
     if !bounds.rect.is_valid() || !bounds.work_area.is_valid() {
         return None;
     }
-    let width = scaled_companion_width(bounds.dpi);
+    let width = width_override.unwrap_or_else(|| scaled_companion_width(bounds.dpi));
     let gap = scaled_companion_gap(bounds.dpi);
     let placement = compute_companion_dock_rect(bounds.rect, bounds.work_area, width, gap);
     if let Some(prev) = last_rect {
@@ -1287,7 +1495,7 @@ mod tests {
             inner.dock_side = Some(DockSide::Right);
         }
 
-        let (app_id, close_id, done_tx) = match controller.begin_close_session(None) {
+        let (app_id, close_id, done_tx) = match controller.begin_close_session(None).0 {
             CloseAction::Close {
                 app_id,
                 close_id,
@@ -1301,7 +1509,7 @@ mod tests {
         assert_eq!(controller.state_snapshot().dock_side, None);
 
         // Second close (e.g. WindowEvent::Destroyed after close_companion_window) waits instead of double-closing.
-        match controller.begin_close_session(None) {
+        match controller.begin_close_session(None).0 {
             CloseAction::WaitInFlight(waiters) => {
                 assert_eq!(waiters.len(), 1);
                 assert!(!*waiters[0].borrow());
@@ -1311,7 +1519,7 @@ mod tests {
 
         controller.finish_inflight_close(&app_id, close_id, Some(done_tx));
         assert!(matches!(
-            controller.begin_close_session(None),
+            controller.begin_close_session(None).0,
             CloseAction::Nothing
         ));
     }
@@ -1420,11 +1628,87 @@ mod tests {
             true,
             placement,
             true,
+            None,
         );
         assert!(err.is_err());
         assert_eq!(controller.state_snapshot().app_id, None);
         assert!(!controller.state_snapshot().open);
         assert!(controller.get_inflight_close_waiter("prevapp").is_none());
+    }
+
+    #[test]
+    fn auto_tile_session_tracks_snapshot_and_yields_saved_placement_on_close_and_exit() {
+        let controller = Arc::new(CompanionWindowController::new());
+        let saved = SavedWindowPlacement {
+            hwnd: 0x4567,
+            pid: 9999,
+            flags: 0,
+            show_cmd: 3,
+            min_position: (-1, -1),
+            max_position: (-1, -1),
+            normal_rect: RectPx {
+                left: 100,
+                top: 100,
+                right: 1100,
+                bottom: 800,
+            },
+            tiled_target_rect: RectPx {
+                left: 8,
+                top: 8,
+                right: 1444,
+                bottom: 1032,
+            },
+        };
+        let tile = AutoTileSession {
+            app_id: "demoapp".into(),
+            saved: saved.clone(),
+            companion_width_px: 460,
+        };
+        let placement = DockPlacement {
+            rect: RectPx {
+                left: 1452,
+                top: 8,
+                right: 1912,
+                bottom: 1032,
+            },
+            side: DockSide::Right,
+        };
+
+        controller
+            .try_commit_opened_session("demoapp", None, true, placement, true, Some(tile.clone()))
+            .expect("commit should succeed");
+        let snap = controller.state_snapshot();
+        assert!(snap.open);
+        assert!(snap.auto_tiled);
+        assert_eq!(snap.dock_side, Some(DockSide::Right));
+
+        // Width override preserves exact tiled width during dock sync without drifting back to 420px.
+        let tiled_bounds = sample_bounds(8, 8, 1444, 1032, 96);
+        assert_eq!(
+            compute_next_dock_placement_with_width(
+                true,
+                tiled_bounds,
+                Some(placement.rect),
+                Some(460),
+            ),
+            None
+        );
+
+        let (close_action, restored) = controller.begin_close_session(None);
+        assert!(matches!(close_action, CloseAction::Close { .. }));
+        assert_eq!(restored, Some(saved.clone()));
+        assert!(!controller.state_snapshot().auto_tiled);
+
+        // Exit close also returns any active auto-tile placement for restoration.
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.open = true;
+            inner.app_id = Some("demoapp".into());
+            inner.auto_tile = Some(tile);
+        }
+        let exit_plan = controller.begin_exit_close();
+        assert_eq!(exit_plan.auto_tile_to_restore, Some(saved));
+        assert!(!controller.state_snapshot().auto_tiled);
     }
 
     #[test]

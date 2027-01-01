@@ -961,6 +961,7 @@ export interface CompanionWindowState {
   app_id: string | null;
   pinned: boolean;
   dock_side: DockSide | null;
+  auto_tiled?: boolean;
 }
 
 export type ScreenshotSource =

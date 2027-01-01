@@ -1,9 +1,11 @@
 use kiln_window::{
-    capture_window_png, compute_companion_dock_rect, enable_per_monitor_v2_dpi,
-    find_top_level_window_for_pids, get_extended_frame_bounds, get_monitor_work_area,
-    get_window_dpi, BorderStyle, BrowserErrorEntry, BrowserErrorKind, CaptureSource, DockSide,
-    ElementRect, NativeWindowTracker, OverlayRunnerConfig, PickedElementInfo, RectPx,
-    RunnerEventPayload, WebRunnerConfig, WindowBoundsSnapshot, WindowMode, WindowTrackerEvent,
+    apply_tiled_target_rect, capture_window_placement, capture_window_png, compute_auto_tile_pair,
+    compute_companion_dock_rect, enable_per_monitor_v2_dpi, find_top_level_window_for_pids,
+    get_extended_frame_bounds, get_monitor_work_area, get_window_dpi, is_rect_within_tolerance,
+    is_window_maximized, restore_window_placement_if_unmoved, BorderStyle, BrowserErrorEntry,
+    BrowserErrorKind, CaptureSource, DockSide, ElementRect, NativeWindowTracker,
+    OverlayRunnerConfig, PickedElementInfo, RectPx, RunnerEventPayload, WebRunnerConfig,
+    WindowBoundsSnapshot, WindowMode, WindowTrackerEvent, AUTO_TILE_RESTORE_TOLERANCE_PX,
     MAX_BORDER_WIDTH_PX,
 };
 use std::collections::BTreeMap;
@@ -18,9 +20,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage,
-    UnregisterClassW, CW_USEDEFAULT, MSG, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
-    WM_DESTROY, WM_PAINT, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage,
+    UnregisterClassW, CW_USEDEFAULT, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 #[test]
@@ -123,6 +126,200 @@ fn dock_rect_handles_negative_multimonitor_coords_and_150_dpi_scaled_widths() {
     );
     assert_eq!(clamped.rect.top, 0);
     assert_eq!(clamped.rect.bottom, 1080);
+}
+
+#[test]
+fn auto_tile_pair_skips_when_magnetic_dock_fits_and_tiles_maximized_or_wide_windows() {
+    let work = RectPx {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    // Unmaximized target with plenty of right/left space keeps pure magnetic docking.
+    let fits_right = RectPx {
+        left: 100,
+        top: 80,
+        right: 1100,
+        bottom: 880,
+    };
+    assert_eq!(compute_auto_tile_pair(fits_right, work, false, 420, 8, 96), None);
+
+    let fits_left = RectPx {
+        left: 700,
+        top: 80,
+        right: 1850,
+        bottom: 880,
+    };
+    assert_eq!(compute_auto_tile_pair(fits_left, work, false, 420, 8, 96), None);
+
+    // Maximized window triggers auto-tile with 8dp outer margin & companion clamped to <= 460dp.
+    let plan = compute_auto_tile_pair(work, work, true, 420, 8, 96)
+        .expect("maximized window should auto-tile on 1920x1040");
+    assert_eq!(plan.target_rect.left, 8);
+    assert_eq!(plan.target_rect.top, 8);
+    assert_eq!(plan.target_rect.bottom, 1032);
+    assert_eq!(plan.companion_rect.width(), 460);
+    assert_eq!(plan.companion_rect.left, plan.target_rect.right + 8);
+    assert_eq!(plan.companion_rect.right, 1912);
+    assert_eq!(plan.companion_rect.top, 8);
+    assert_eq!(plan.companion_rect.bottom, 1032);
+
+    // Wide unmaximized window where neither side fits also triggers auto-tile.
+    let wide = RectPx {
+        left: 120,
+        top: 60,
+        right: 1750,
+        bottom: 940,
+    };
+    let wide_plan = compute_auto_tile_pair(wide, work, false, 420, 8, 96)
+        .expect("wide window blocking both sides should auto-tile");
+    assert_eq!(wide_plan, plan);
+
+    // 1366x768 @ 96 DPI gives ~34% companion (459px) and ~66% target (883px).
+    let laptop = RectPx {
+        left: 0,
+        top: 0,
+        right: 1366,
+        bottom: 728,
+    };
+    let laptop_plan = compute_auto_tile_pair(laptop, laptop, true, 420, 8, 96)
+        .expect("1366px laptop screen should auto-tile");
+    assert_eq!(laptop_plan.companion_rect.width(), 459);
+    assert_eq!(laptop_plan.target_rect.width(), 883);
+    assert_eq!(
+        laptop_plan.target_rect.right + 8,
+        laptop_plan.companion_rect.left
+    );
+
+    // Negative multi-monitor coordinates at 150% DPI (1920px wide = 1280dp).
+    let left_mon = RectPx {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    let dpi150 = compute_auto_tile_pair(left_mon, left_mon, true, 630, 12, 144)
+        .expect("1920px @ 150% DPI should auto-tile");
+    assert_eq!(dpi150.target_rect.left, -1908);
+    assert_eq!(dpi150.companion_rect.right, -12);
+    assert_eq!(dpi150.companion_rect.left, dpi150.target_rect.right + 12);
+    assert!(dpi150.target_rect.width() >= 720); // 480dp * 1.5
+    assert!(dpi150.companion_rect.width() >= 510); // 340dp * 1.5
+
+    // Narrow monitor (< 480dp + 340dp + gap + 2*margin) returns None to avoid squishing target.
+    let narrow = RectPx {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+    };
+    assert_eq!(compute_auto_tile_pair(narrow, narrow, true, 420, 8, 96), None);
+
+    // Tolerance check validates +/- 24px threshold.
+    assert!(is_rect_within_tolerance(
+        RectPx {
+            left: 32,
+            top: 8,
+            right: 1468,
+            bottom: 1032,
+        },
+        plan.target_rect,
+        AUTO_TILE_RESTORE_TOLERANCE_PX
+    ));
+    assert!(!is_rect_within_tolerance(
+        RectPx {
+            left: 33,
+            top: 8,
+            right: 1469,
+            bottom: 1032,
+        },
+        plan.target_rect,
+        AUTO_TILE_RESTORE_TOLERANCE_PX
+    ));
+}
+
+#[test]
+fn win32_auto_tile_apply_and_safe_restore_honors_maximized_and_user_drag() {
+    let _serial = WIN32_WINDOW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = enable_per_monitor_v2_dpi();
+    let win = TestWindow::spawn("AppKiln AutoTile Test");
+    let hwnd_raw = HWND(win.hwnd as *mut std::ffi::c_void);
+
+    // 1. Maximize the test window, capture placement, tile to left half, then restore to maximized.
+    unsafe {
+        let _ = ShowWindow(hwnd_raw, SW_MAXIMIZE);
+    }
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(is_window_maximized(win.hwnd));
+
+    let work = get_monitor_work_area(win.hwnd).unwrap();
+    let dpi = get_window_dpi(win.hwnd);
+    let max_bounds = get_extended_frame_bounds(win.hwnd).unwrap();
+    let plan = compute_auto_tile_pair(max_bounds, work, true, 420, 8, dpi)
+        .expect("real monitor should have room for auto-tile");
+
+    let mut saved = capture_window_placement(win.hwnd).expect("capture placement");
+    let settled = apply_tiled_target_rect(saved.hwnd, saved.pid, plan.target_rect)
+        .expect("apply tiled rect");
+    saved.tiled_target_rect = settled;
+    std::thread::sleep(Duration::from_millis(80));
+
+    assert!(
+        !is_window_maximized(win.hwnd),
+        "tiled window should be gently restored from maximized"
+    );
+    let after_tile = get_extended_frame_bounds(win.hwnd).unwrap();
+    assert!(
+        is_rect_within_tolerance(after_tile, plan.target_rect, AUTO_TILE_RESTORE_TOLERANCE_PX),
+        "expected tiled bounds near {:?}, got {:?}",
+        plan.target_rect,
+        after_tile
+    );
+
+    assert!(
+        restore_window_placement_if_unmoved(&saved, AUTO_TILE_RESTORE_TOLERANCE_PX),
+        "unmoved window should restore to original placement"
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        is_window_maximized(win.hwnd),
+        "originally maximized window should restore back to maximized"
+    );
+
+    // 2. Tile again, simulate user dragging window away (> 24px), verify restore is skipped.
+    let mut saved_drag = capture_window_placement(win.hwnd).expect("capture placement 2");
+    let settled2 = apply_tiled_target_rect(saved_drag.hwnd, saved_drag.pid, plan.target_rect)
+        .expect("apply tiled rect 2");
+    saved_drag.tiled_target_rect = settled2;
+    std::thread::sleep(Duration::from_millis(60));
+
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd_raw,
+            None,
+            settled2.left + 80,
+            settled2.top + 60,
+            settled2.width().max(320),
+            settled2.height().max(240),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    std::thread::sleep(Duration::from_millis(60));
+
+    assert!(
+        !restore_window_placement_if_unmoved(&saved_drag, AUTO_TILE_RESTORE_TOLERANCE_PX),
+        "manually moved window must not be snapped back"
+    );
+    assert!(
+        !is_window_maximized(win.hwnd),
+        "manually moved window must remain unmaximized"
+    );
+
+    win.close();
 }
 
 #[test]
@@ -259,6 +456,7 @@ fn overlay_and_web_runner_configs_validate_and_serialize_cli_args() {
 }
 
 static PAINT_SIGNAL: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+static WIN32_WINDOW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 unsafe extern "system" fn test_wnd_proc(
     hwnd: HWND,
@@ -409,6 +607,9 @@ impl Drop for TestWindow {
 
 #[test]
 fn win32_bounds_and_png_capture_work_on_real_window() {
+    let _serial = WIN32_WINDOW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _ = enable_per_monitor_v2_dpi();
     let win = TestWindow::spawn("AppKiln Capture Test");
 
