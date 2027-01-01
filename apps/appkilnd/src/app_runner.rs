@@ -1,8 +1,8 @@
 use crate::window_hub::WindowHub;
 use kiln_agent::{
-    is_safe_manifest_start_command, matches_approved_start, resolve_trusted_runtime_stem,
-    wait_for_visible_window, AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
-    PolicyDecision, ToolPolicyGate,
+    ensure_plain_userdata_dirs, is_safe_manifest_start_command, matches_approved_start,
+    resolve_trusted_runtime_stem, wait_for_visible_window, AgentError, ApprovalDecision,
+    ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate,
 };
 use kiln_core::{
     is_protected_manifest_env_key, AiProviderKind, AppKind, AppState, KilnManifest, KilnRoot,
@@ -1772,6 +1772,8 @@ impl ManagedAppSupervisor {
             .map_err(|e| format!("invalid app logs dir: {e}"))?;
         fs::create_dir_all(&logs_dir)
             .map_err(|e| format!("failed to create app logs dir: {e}"))?;
+        ensure_plain_userdata_dirs(&policy, &manifest.userdata_paths)
+            .map_err(|e| e.to_string())?;
         let app_log_path = logs_dir.join("app.log");
 
         let launch_env = merge_command_env(&manifest.start.env, &extra_env);

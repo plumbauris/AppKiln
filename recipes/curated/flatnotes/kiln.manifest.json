@@ -30,7 +30,9 @@
     "args": [
       "run",
       "uvicorn",
-      "server.main:app",
+      "main:app",
+      "--app-dir",
+      "server",
       "--host",
       "127.0.0.1",
       "--port",

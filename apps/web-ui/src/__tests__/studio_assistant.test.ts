@@ -258,15 +258,38 @@ describe("isHighRiskApproval", () => {
 });
 
 describe("approval.singleConfirmNotice i18n parity", () => {
-  it("defines non-empty approval.singleConfirmNotice in both zh-CN and en", () => {
-    const zhNotice = (zhCN as { approval?: Record<string, string> }).approval
-      ?.singleConfirmNotice;
-    const enNotice = (en as { approval?: Record<string, string> }).approval
-      ?.singleConfirmNotice;
+  it("defines non-empty approval.singleConfirmNotice and aligned actionKinds in both zh-CN and en", () => {
+    const zhApproval = (
+      zhCN as {
+        approval?: {
+          singleConfirmNotice?: string;
+          actionKinds?: Record<string, string>;
+        };
+      }
+    ).approval;
+    const enApproval = (
+      en as {
+        approval?: {
+          singleConfirmNotice?: string;
+          actionKinds?: Record<string, string>;
+        };
+      }
+    ).approval;
+    const zhNotice = zhApproval?.singleConfirmNotice;
+    const enNotice = enApproval?.singleConfirmNotice;
     expect(typeof zhNotice).toBe("string");
     expect(typeof enNotice).toBe("string");
     expect(zhNotice!.trim().length).toBeGreaterThan(0);
     expect(enNotice!.trim().length).toBeGreaterThan(0);
+
+    const zhKinds = Object.keys(zhApproval?.actionKinds ?? {}).sort();
+    const enKinds = Object.keys(enApproval?.actionKinds ?? {}).sort();
+    expect(zhKinds.length).toBeGreaterThanOrEqual(16);
+    expect(zhKinds).toEqual(enKinds);
+    for (const key of zhKinds) {
+      expect(zhApproval!.actionKinds![key].trim().length).toBeGreaterThan(0);
+      expect(enApproval!.actionKinds![key].trim().length).toBeGreaterThan(0);
+    }
   });
 });
 

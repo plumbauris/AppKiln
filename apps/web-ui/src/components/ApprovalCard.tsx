@@ -19,7 +19,7 @@ export function ApprovalCard({
   onResolved,
 }: ApprovalCardProps) {
   const { t, i18n } = useTranslation();
-  const isEn = i18n.language === "en";
+  const isEn = i18n.language.startsWith("en");
   const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,6 +27,10 @@ export function ApprovalCard({
   const summary = isEn ? request.summary_en : request.summary_zh;
   const impact = isEn ? request.impact_en : request.impact_zh;
   const highRisk = isHighRiskApproval(request);
+  const actionKindKey = `approval.actionKinds.${request.action_kind}`;
+  const actionKindDisplay = i18n.exists(actionKindKey)
+    ? t(actionKindKey)
+    : request.action_kind;
 
   async function decide(decision: ApprovalDecision) {
     setError(null);
@@ -69,8 +73,8 @@ export function ApprovalCard({
           <ShieldKeyIcon className="h-3.5 w-3.5" />
           <span>{t("approval.badge")}</span>
         </span>
-        <span className="font-mono-tech text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
-          {t("approval.actionKindLabel")}: {request.action_kind}
+        <span className="text-[11px] font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
+          {t("approval.actionKindLabel")}: {actionKindDisplay}
         </span>
       </div>
 

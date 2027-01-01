@@ -280,6 +280,16 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
             step.cwd
         );
     }
+    assert!(
+        flatnotes_manifest.start.args.iter().any(|a| a == "main:app")
+            && flatnotes_manifest
+                .start
+                .args
+                .windows(2)
+                .any(|w| w[0] == "--app-dir" && w[1] == "server"),
+        "flatnotes start.args must invoke uvicorn main:app --app-dir server, got {:?}",
+        flatnotes_manifest.start.args
+    );
 
     for byok_id in ["nextchat", "streamlit-llm-examples"] {
         let (info, manifest) = find_curated_recipe(byok_id).unwrap();

@@ -148,6 +148,7 @@ export function StudioAssistantPanel({
   const stickToBottomRef = useRef(true);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const missingKeyActionRef = useRef<HTMLButtonElement | null>(null);
 
   const onStateMutatedRef = useRef(onStateMutated);
   const onStatusSummaryChangeRef = useRef(onStatusSummaryChange);
@@ -436,6 +437,7 @@ export function StudioAssistantPanel({
     );
 
     if (!aiKeyConfigured) {
+      setDraft(prompt);
       return;
     }
     if (isBusy || sendingRef.current) {
@@ -673,8 +675,101 @@ export function StudioAssistantPanel({
     !session?.streaming_text &&
     status !== "running" &&
     !pendingApproval;
+  const insertToolsBeforeLastAssistant =
+    !isBusy &&
+    toolActivities.length > 0 &&
+    messages.length > 0 &&
+    messages[messages.length - 1].role === "assistant";
   const displayError = actionError ?? sessionError ?? session?.error ?? null;
   const isLocalError = actionError !== null || sessionError !== null;
+
+  const toolActivityBlock =
+    toolActivities.length > 0 ? (
+      <details
+        open={toolsExpanded}
+        onToggle={handleToolsToggle}
+        className="rounded-xl border px-3 py-2 text-xs"
+        style={{
+          backgroundColor: "var(--kiln-surface-muted)",
+          borderColor: hasToolErrors
+            ? "var(--kiln-danger)"
+            : "var(--kiln-border)",
+        }}
+      >
+        <summary className="kiln-summary flex min-h-7 items-center gap-1.5 text-[11px] font-semibold">
+          <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+          {hasToolErrors && (
+            <AlertIcon
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--kiln-danger)" }}
+            />
+          )}
+          <span>
+            {hasToolErrors
+              ? t("studioAssistant.tools.summaryError", {
+                  count: toolActivities.length,
+                })
+              : t("studioAssistant.tools.summary", {
+                  count: toolActivities.length,
+                })}
+          </span>
+        </summary>
+        <ul className="mt-2 max-h-44 space-y-1.5 overflow-y-auto">
+          {toolActivities.map((item, idx) => (
+            <li
+              key={`${item.timestamp_ms}-${item.tool_name}-${idx}`}
+              className="flex items-start gap-1.5 text-[11px]"
+            >
+              {item.is_error ? (
+                <AlertIcon
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--kiln-danger)" }}
+                />
+              ) : (
+                <CheckIcon
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--kiln-sage)" }}
+                />
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="font-mono-tech font-semibold"
+                    style={{
+                      color: item.is_error
+                        ? "var(--kiln-danger)"
+                        : "var(--kiln-ink)",
+                    }}
+                  >
+                    {item.tool_name}
+                  </span>
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-ink-muted)",
+                    }}
+                  >
+                    {item.target_app_id ||
+                      t("studioAssistant.tools.globalTarget")}
+                  </span>
+                </div>
+                <p
+                  className="break-words leading-snug"
+                  style={{
+                    color: item.is_error
+                      ? "var(--kiln-danger)"
+                      : "var(--kiln-ink-muted)",
+                  }}
+                >
+                  {item.summary}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </details>
+    ) : null;
 
   const statusBadgeStyle =
     status === "error"
@@ -696,7 +791,7 @@ export function StudioAssistantPanel({
     <div className="flex h-full min-h-0 flex-col">
       {/* Header & Compact Controls */}
       <div
-        className="shrink-0 space-y-2.5 border-b px-3.5 py-3"
+        className="shrink-0 space-y-2 border-b px-3.5 py-2.5"
         style={{
           backgroundColor: "var(--kiln-surface)",
           borderColor: "var(--kiln-border)",
@@ -842,67 +937,59 @@ export function StudioAssistantPanel({
         </div>
 
         {/* Focused App Context Selector */}
-        <div className="space-y-1.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <label
-              htmlFor={focusSelectId}
-              className="shrink-0 text-[11px] font-semibold"
-              style={{ color: "var(--kiln-ink-muted)" }}
-            >
-              {t("studioAssistant.focus.label")}
-            </label>
-            <select
-              id={focusSelectId}
-              disabled={isBusy}
-              value={focusedAppId}
-              onChange={(e) => {
-                adoptedInitialFocusRef.current = true;
-                setFocusedAppId(e.target.value);
-              }}
-              className="kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs disabled:opacity-60"
-              style={{
-                backgroundColor: "var(--kiln-bg)",
-              }}
-            >
-              <option value="">{t("studioAssistant.focus.globalOption")}</option>
-              {apps.map((app) => (
-                <option key={app.id} value={app.id}>
-                  {`${app.name} · ${getAppStatusHint(app)}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {focusedAppId && (
-            <div className="flex items-center gap-1.5">
-              <span
-                className="inline-flex min-w-0 items-center gap-1 rounded-full border py-0.5 ps-2.5 pe-1 text-[11px] font-medium"
-                style={{
-                  backgroundColor: "var(--kiln-accent-soft)",
-                  borderColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent)",
-                }}
-              >
-                <span className="truncate">
-                  {t("studioAssistant.focus.chipLabel", {
+        <div className="flex min-w-0 items-center gap-1.5">
+          <label
+            htmlFor={focusSelectId}
+            className="shrink-0 text-[11px] font-semibold"
+            style={{ color: "var(--kiln-ink-muted)" }}
+          >
+            {t("studioAssistant.focus.label")}
+          </label>
+          <select
+            id={focusSelectId}
+            disabled={isBusy}
+            value={focusedAppId}
+            title={
+              focusedAppId
+                ? t("studioAssistant.focus.chipLabel", {
                     name: focusedAppName,
-                  })}
-                </span>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  aria-label={t("studioAssistant.focus.clear")}
-                  onClick={() => {
-                    adoptedInitialFocusRef.current = true;
-                    setFocusedAppId("");
-                  }}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full disabled:opacity-45"
-                  style={{ color: "var(--kiln-accent)" }}
-                >
-                  <CloseIcon className="h-3 w-3" />
-                </button>
-              </span>
-            </div>
+                  })
+                : undefined
+            }
+            onChange={(e) => {
+              adoptedInitialFocusRef.current = true;
+              setFocusedAppId(e.target.value);
+            }}
+            className={`kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs disabled:opacity-60 ${
+              focusedAppId ? "font-semibold" : ""
+            }`}
+            style={{
+              backgroundColor: focusedAppId
+                ? "var(--kiln-accent-soft)"
+                : "var(--kiln-bg)",
+            }}
+          >
+            <option value="">{t("studioAssistant.focus.globalOption")}</option>
+            {apps.map((app) => (
+              <option key={app.id} value={app.id}>
+                {`${app.name} · ${getAppStatusHint(app)}`}
+              </option>
+            ))}
+          </select>
+          {focusedAppId && (
+            <button
+              type="button"
+              disabled={isBusy}
+              aria-label={t("studioAssistant.focus.clear")}
+              title={t("studioAssistant.focus.clear")}
+              onClick={() => {
+                adoptedInitialFocusRef.current = true;
+                setFocusedAppId("");
+              }}
+              className="kiln-assistant-btn-subtle inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-45"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
           )}
         </div>
       </div>
@@ -950,6 +1037,7 @@ export function StudioAssistantPanel({
                   </p>
                 </div>
                 <button
+                  ref={missingKeyActionRef}
                   type="button"
                   onClick={onOpenAiSettings}
                   className="kiln-assistant-primary-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
@@ -1006,6 +1094,8 @@ export function StudioAssistantPanel({
                       adoptedInitialFocusRef.current = true;
                       setFocusedAppId(item.focusedAppId ?? "");
                       if (!aiKeyConfigured) {
+                        setDraft(item.prompt);
+                        missingKeyActionRef.current?.focus();
                         return;
                       }
                       void submitPrompt(item.prompt, {
@@ -1024,147 +1114,66 @@ export function StudioAssistantPanel({
           </div>
         )}
 
-        {/* Messages */}
-        {messages.map((msg) => {
+        {/* Messages (interleaving the latest turn's tool trace chronologically before the final assistant reply) */}
+        {messages.map((msg, idx) => {
           const isUser = msg.role === "user";
+          const showToolsBeforeThisMessage =
+            insertToolsBeforeLastAssistant && idx === messages.length - 1;
           return (
-            <article
-              key={msg.id}
-              className={`rounded-2xl border px-3 py-2.5 text-xs ${
-                isUser ? "ms-7" : "me-5"
-              }`}
-              style={
-                isUser
-                  ? {
-                      borderColor: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-accent-soft)",
-                      color: "var(--kiln-ink)",
-                    }
-                  : {
-                      borderColor: "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink)",
-                    }
-              }
-            >
-              <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
-                <span
-                  style={{
-                    color: isUser
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-ink-muted)",
-                  }}
-                >
-                  {isUser
-                    ? t("studioAssistant.messages.roleUser")
-                    : t("studioAssistant.messages.roleAssistant")}
-                </span>
-                {isUser && msg.focused_app_name && (
+            <div key={msg.id} className="space-y-3">
+              {showToolsBeforeThisMessage && toolActivityBlock}
+              <article
+                className={`rounded-2xl border px-3 py-2.5 text-xs ${
+                  isUser ? "ms-7" : "me-5"
+                }`}
+                style={
+                  isUser
+                    ? {
+                        borderColor: "var(--kiln-accent)",
+                        backgroundColor: "var(--kiln-accent-soft)",
+                        color: "var(--kiln-ink)",
+                      }
+                    : {
+                        borderColor: "var(--kiln-border)",
+                        backgroundColor: "var(--kiln-surface)",
+                        color: "var(--kiln-ink)",
+                      }
+                }
+              >
+                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
                   <span
-                    className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink-muted)",
+                      color: isUser
+                        ? "var(--kiln-accent)"
+                        : "var(--kiln-ink-muted)",
                     }}
                   >
-                    {msg.focused_app_name}
+                    {isUser
+                      ? t("studioAssistant.messages.roleUser")
+                      : t("studioAssistant.messages.roleAssistant")}
                   </span>
-                )}
-              </div>
-              <p className="whitespace-pre-wrap break-words leading-relaxed">
-                {msg.text}
-              </p>
-            </article>
+                  {isUser && msg.focused_app_name && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: "var(--kiln-surface)",
+                        color: "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {msg.focused_app_name}
+                    </span>
+                  )}
+                </div>
+                <p className="whitespace-pre-wrap break-words leading-relaxed">
+                  {msg.text}
+                </p>
+              </article>
+            </div>
           );
         })}
 
-        {/* Collapsible Tool Activity Trace */}
-        {toolActivities.length > 0 && (
-          <details
-            open={toolsExpanded}
-            onToggle={handleToolsToggle}
-            className="rounded-xl border px-3 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--kiln-surface-muted)",
-              borderColor: hasToolErrors
-                ? "var(--kiln-danger)"
-                : "var(--kiln-border)",
-            }}
-          >
-            <summary className="kiln-summary flex min-h-7 items-center gap-1.5 text-[11px] font-semibold">
-              <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
-              {hasToolErrors && (
-                <AlertIcon
-                  className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: "var(--kiln-danger)" }}
-                />
-              )}
-              <span>
-                {hasToolErrors
-                  ? t("studioAssistant.tools.summaryError", {
-                      count: toolActivities.length,
-                    })
-                  : t("studioAssistant.tools.summary", {
-                      count: toolActivities.length,
-                    })}
-              </span>
-            </summary>
-            <ul className="mt-2 max-h-44 space-y-1.5 overflow-y-auto">
-              {toolActivities.map((item, idx) => (
-                <li
-                  key={`${item.timestamp_ms}-${item.tool_name}-${idx}`}
-                  className="flex items-start gap-1.5 text-[11px]"
-                >
-                  {item.is_error ? (
-                    <AlertIcon
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      style={{ color: "var(--kiln-danger)" }}
-                    />
-                  ) : (
-                    <CheckIcon
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      style={{ color: "var(--kiln-sage)" }}
-                    />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className="font-mono-tech font-semibold"
-                        style={{
-                          color: item.is_error
-                            ? "var(--kiln-danger)"
-                            : "var(--kiln-ink)",
-                        }}
-                      >
-                        {item.tool_name}
-                      </span>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                        style={{
-                          backgroundColor: "var(--kiln-surface)",
-                          color: "var(--kiln-ink-muted)",
-                        }}
-                      >
-                        {item.target_app_id ||
-                          t("studioAssistant.tools.globalTarget")}
-                      </span>
-                    </div>
-                    <p
-                      className="break-words leading-snug"
-                      style={{
-                        color: item.is_error
-                          ? "var(--kiln-danger)"
-                          : "var(--kiln-ink-muted)",
-                      }}
-                    >
-                      {item.summary}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        {/* Active / Pending Turn Tool Activity Trace */}
+        {!insertToolsBeforeLastAssistant && toolActivityBlock}
 
         {/* Live Streaming Assistant Output */}
         {status === "running" && session?.streaming_text && (

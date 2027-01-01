@@ -411,12 +411,30 @@
   "approval": {
     "badge": "需要你的确认",
     "actionKindLabel": "操作类型",
+    "actionKinds": {
+      "command_exec": "执行外部命令",
+      "host_import": "导入应用",
+      "host_retry_onboarding": "重试装配",
+      "host_launch_app": "启动应用",
+      "host_stop_app": "停止应用",
+      "host_rebuild_app": "重建应用",
+      "host_install_runtime": "安装运行时",
+      "host_update_settings": "修改网络设置",
+      "host_disk_saver": "磁盘瘦身清理",
+      "sandbox_write_file": "写入沙盒文件",
+      "sandbox_patch_file": "修改沙盒文件",
+      "sandbox_write_manifest": "更新应用清单",
+      "manifest_start_change": "修改启动命令",
+      "uninstall_app": "卸载应用",
+      "delete_app": "删除草稿",
+      "read_outside_workspace": "读取沙盒外文件"
+    },
     "rawCommandToggle": "查看原始命令",
     "allowOnce": "仅允许本次",
     "trustSession": "本次会话信任",
     "deny": "拒绝",
     "submitting": "处理中…",
-    "singleConfirmNotice": "高危操作：仅支持单次确认，无法设为本次会话信任。"
+    "singleConfirmNotice": "高危操作：仅支持单次确认，不可设为会话信任。"
   },
   "secrets": {
     "title": "应用密钥与 BYOK 代理",

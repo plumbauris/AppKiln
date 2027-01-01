@@ -901,6 +901,8 @@ impl OnboardingOrchestrator {
         let start_cwd = policy
             .check_read_path(manifest.start.cwd.as_deref().unwrap_or("."))
             .map_err(AttemptFailure::Fatal)?;
+        ensure_plain_userdata_dirs(policy.as_ref(), &manifest.userdata_paths)
+            .map_err(AttemptFailure::Fatal)?;
         let launch_env = merge_command_env(&manifest.start.env, &combined_secrets);
         let allocate_port =
             manifest.kind == AppKind::Web || manifest_uses_port_placeholder(manifest);
@@ -1805,6 +1807,58 @@ pub fn is_safe_manifest_start_command(
         && is_safe_static_http_server(policy, start_cwd_rel, args)
 }
 
+/// Ensures plain, non-glob, directory-like relative entries in `manifest.userdata_paths`
+/// exist inside `workspace_dir` before launching the app (for example `"data"` when a
+/// backend checks `os.path.exists(FLATNOTES_PATH)` at startup).
+///
+/// Glob patterns (`*.sqlite`), file-like entries whose final segment contains `.`
+/// (`notes.db`, `.env`), invalid/escaping paths, and pre-existing files/symlinks are
+/// safely skipped.
+pub fn ensure_plain_userdata_dirs(
+    policy: &ToolPolicyGate,
+    userdata_paths: &[String],
+) -> Result<(), AgentError> {
+    for raw in userdata_paths {
+        let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+        if trimmed.is_empty()
+            || trimmed == "."
+            || trimmed.contains(['*', '?', '[', ']'])
+        {
+            continue;
+        }
+        let segments: Vec<&str> = trimmed
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        let Some(last) = segments.last() else {
+            continue;
+        };
+        if last.contains('.') {
+            continue;
+        }
+        let clean_rel = segments.join("/");
+        let Ok(resolved) = policy.check_write_path(&clean_rel) else {
+            continue;
+        };
+        match fs::symlink_metadata(&resolved) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(&resolved).map_err(|e| {
+                    AgentError::ToolExecution(format!(
+                        "failed to create userdata directory '{clean_rel}': {e}"
+                    ))
+                })?;
+            }
+            Err(err) => {
+                return Err(AgentError::ToolExecution(format!(
+                    "failed to inspect userdata directory '{clean_rel}': {err}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Only permits Python's static-only `-m http.server` with optional port/`{{PORT}}`,
 /// optional `--bind`/`-b` restricted to `127.0.0.1` or `localhost`, and optional
 /// `--directory`/`-d` verified inside `workspace_dir` via `ToolPolicyGate::check_read_path`.
@@ -2375,5 +2429,63 @@ mod tests {
                 .expect("valid sandbox manifest should override unsupported scan");
         assert_eq!(resolved.id, "override-app");
         assert_eq!(resolved.kind, AppKind::Web);
+    }
+
+    #[test]
+    fn ensure_plain_userdata_dirs_creates_safe_dirs_and_skips_globs_files_and_escapes() {
+        struct NoopPrompter;
+        #[async_trait::async_trait]
+        impl crate::policy::ApprovalPrompter for NoopPrompter {
+            async fn request_approval(
+                &self,
+                req: crate::policy::ApprovalRequest,
+            ) -> Result<crate::policy::ApprovalDecision, AgentError> {
+                Err(AgentError::ApprovalDenied(req.raw_command))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox_dir = tmp.path().join("sandbox");
+        let workspace_dir = sandbox_dir.join("workspace");
+        fs::create_dir_all(&workspace_dir).unwrap();
+        fs::write(workspace_dir.join("existing_file"), "keep").unwrap();
+
+        let policy = ToolPolicyGate::new(
+            sandbox_dir.clone(),
+            "test-app".into(),
+            Arc::new(NoopPrompter),
+        );
+        let paths: Vec<String> = [
+            "data",
+            "storage/notes/",
+            "./uploads",
+            "*.sqlite",
+            "data/*.db",
+            "notes.db",
+            "nested/config.json",
+            ".hidden",
+            "existing_file",
+            "../outside",
+            ".kiln/secret",
+            "",
+            ".",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        ensure_plain_userdata_dirs(&policy, &paths).expect("should succeed cleanly");
+        // Calling a second time must remain idempotent.
+        ensure_plain_userdata_dirs(&policy, &paths).expect("idempotent second call");
+
+        assert!(workspace_dir.join("data").is_dir());
+        assert!(workspace_dir.join("storage").join("notes").is_dir());
+        assert!(workspace_dir.join("uploads").is_dir());
+        assert!(!workspace_dir.join("notes.db").exists());
+        assert!(!workspace_dir.join("nested").exists());
+        assert!(!workspace_dir.join(".hidden").exists());
+        assert!(workspace_dir.join("existing_file").is_file());
+        assert!(!sandbox_dir.join("outside").exists());
+        assert!(!workspace_dir.join(".kiln").exists());
     }
 }

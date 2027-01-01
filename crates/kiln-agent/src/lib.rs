@@ -25,11 +25,11 @@ pub use importer::{
     ImportResult, ImportSource,
 };
 pub use onboarding::{
-    approved_start_path, is_safe_manifest_start_command, load_approved_start,
-    matches_approved_start, resolve_trusted_runtime_stem, save_approved_start,
-    wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner, OnboardingConfig,
-    OnboardingDeps, OnboardingEvent, OnboardingEventSink, OnboardingOrchestrator,
-    OnboardingOutcome, OnboardingPhase, SecretPrompter, SecretSubmission,
+    approved_start_path, ensure_plain_userdata_dirs, is_safe_manifest_start_command,
+    load_approved_start, matches_approved_start, resolve_trusted_runtime_stem,
+    save_approved_start, wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner,
+    OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
+    OnboardingOrchestrator, OnboardingOutcome, OnboardingPhase, SecretPrompter, SecretSubmission,
     APPROVED_START_FILENAME,
 };
 pub use policy::{
