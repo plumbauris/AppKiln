@@ -163,12 +163,10 @@
       "title": "Sandbox micro-border",
       "description": "Show a subtle frame around managed app windows. Changes broadcast live to open runners.",
       "visibleLabel": "Show sandbox micro-border",
-      "widthLabel": "Border width",
-      "widthInputLabel": "Border width in pixels",
-      "widthRangeHint": "Customize between {{min}}–{{max}} px.",
-      "decreaseWidth": "Decrease border width",
-      "increaseWidth": "Increase border width",
-      "resetWidth": "Default 2px"
+      "widthLabel": "Border thickness",
+      "widthInputLabel": "Border thickness in pixels",
+      "widthRangeHint": "Customize between {{min}}–{{max}} px using the slider or direct input.",
+      "resetWidth": "Reset"
     },
     "downloads": {
       "title": "App download folder",
@@ -206,18 +204,10 @@
       "hotkeyRecordCta": "Record",
       "hotkeyRecordAria": "Record global open hotkey, currently {{hotkey}}",
       "hotkeyRecordingPrompt": "Press shortcut…",
-      "hotkeyRecordingHint": "Press any shortcut to save, or Esc to cancel. Use Type for Win-key combos.",
-      "hotkeyManualEdit": "Type",
-      "hotkeyManualLabel": "Custom global hotkey",
-      "hotkeyManualPlaceholder": "e.g. Alt+Shift+K or Win+Shift+K",
-      "hotkeyManualHint": "Combine Ctrl, Alt, Shift, or Win with letters, digits, Space, or function keys (e.g. Ctrl+Alt+P, Alt+F12).",
-      "hotkeySave": "Save",
+      "hotkeyRecordingHint": "Press any shortcut to apply (e.g. Ctrl+Alt+P, Alt+Space), or Esc to cancel.",
       "hotkeyResetDefault": "Reset",
       "hotkeyErrors": {
-        "empty": "Enter a shortcut such as Alt+Shift+K.",
         "missing_modifier": "Include at least one modifier key (Ctrl, Alt, Shift, or Win).",
-        "duplicate_modifier": "Remove duplicate modifier keys.",
-        "invalid_token": "Invalid format. Use Modifier+Key (for example Ctrl+Alt+P or Alt+Space).",
         "unsupported_key": "Unsupported key. Use letters, digits, arrows, Space, or F1–F24."
       },
       "hotkeyConflict": "Hotkey {{hotkey}} is already in use or failed to register. Choose another shortcut.",

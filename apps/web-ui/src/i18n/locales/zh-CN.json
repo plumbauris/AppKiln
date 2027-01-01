@@ -163,12 +163,10 @@
       "title": "沙盒微框",
       "description": "在受管应用窗口边缘显示细微标识框，实时同步至所有已打开窗口。",
       "visibleLabel": "显示沙盒微框",
-      "widthLabel": "微框宽度",
-      "widthInputLabel": "微框宽度（像素）",
-      "widthRangeHint": "支持 {{min}}–{{max}} px 自定义线宽。",
-      "decreaseWidth": "减小微框宽度",
-      "increaseWidth": "增大微框宽度",
-      "resetWidth": "默认 2px"
+      "widthLabel": "微框线宽",
+      "widthInputLabel": "微框线宽（像素）",
+      "widthRangeHint": "支持 {{min}}–{{max}} px 自定义粗细，可拖动滑块或直接输入数值。",
+      "resetWidth": "恢复默认"
     },
     "downloads": {
       "title": "应用下载路径",
@@ -206,18 +204,10 @@
       "hotkeyRecordCta": "点击录制",
       "hotkeyRecordAria": "录制全局呼出快捷键，当前为 {{hotkey}}",
       "hotkeyRecordingPrompt": "请按下组合键…",
-      "hotkeyRecordingHint": "直接按下组合键即可保存，按 Esc 取消；如需包含 Win 键请点“手动输入”。",
-      "hotkeyManualEdit": "手动输入",
-      "hotkeyManualLabel": "自定义全局快捷键",
-      "hotkeyManualPlaceholder": "例如 Alt+Shift+K 或 Win+Shift+K",
-      "hotkeyManualHint": "支持 Ctrl、Alt、Shift、Win 搭配字母、数字、空格或功能键（如 Ctrl+Alt+P、Alt+F12）。",
-      "hotkeySave": "保存",
+      "hotkeyRecordingHint": "直接按下组合键即可生效（如 Ctrl+Alt+P、Alt+Space），按 Esc 取消。",
       "hotkeyResetDefault": "恢复默认",
       "hotkeyErrors": {
-        "empty": "请输入快捷键组合，例如 Alt+Shift+K。",
         "missing_modifier": "至少包含一个修饰键（Ctrl、Alt、Shift 或 Win）。",
-        "duplicate_modifier": "包含重复的修饰键，请移除重复项。",
-        "invalid_token": "格式无效，请使用“修饰键+按键”格式（例如 Ctrl+Alt+P、Alt+Space）。",
         "unsupported_key": "暂不支持该按键，请改用字母、数字、方向键、空格或 F1–F24。"
       },
       "hotkeyConflict": "快捷键 {{hotkey}} 已被其他程序占用或注册失败，请更改为其他组合键。",
