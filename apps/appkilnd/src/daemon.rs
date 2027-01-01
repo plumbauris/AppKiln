@@ -139,6 +139,7 @@ impl DaemonState {
         has_active_host_ops: bool,
         has_companion_sessions: bool,
         has_studio_assistant_turn: bool,
+        has_active_update_download: bool,
     ) -> bool {
         self.active_clients.is_empty()
             && self.running_apps.is_empty()
@@ -148,6 +149,7 @@ impl DaemonState {
             && !has_active_host_ops
             && !has_companion_sessions
             && !has_studio_assistant_turn
+            && !has_active_update_download
             && !self.tray_keep_alive()
     }
 
@@ -209,6 +211,25 @@ struct InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct InstallGuard<'a> {
+    flag: &'a AtomicBool,
+    keep_armed: bool,
+}
+
+impl InstallGuard<'_> {
+    fn disarm(&mut self) {
+        self.keep_armed = true;
+    }
+}
+
+impl Drop for InstallGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep_armed {
+            self.flag.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -298,6 +319,7 @@ struct DaemonHandler {
     studio_assistant: StudioAssistantManager,
     updater: Arc<UpdateCoordinator>,
     auto_check_started: AtomicBool,
+    update_installing: AtomicBool,
     in_flight_imports: Arc<AtomicUsize>,
     in_flight_host_ops: Arc<AtomicUsize>,
     shortcut_roots_override: Option<ShortcutRoots>,
@@ -338,7 +360,7 @@ impl DaemonHandler {
             RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
         })?;
         let mut state = self.state.lock().await;
-        if self.supervisor.is_shutting_down() {
+        if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
             return Err(RpcError::invalid_request("daemon is shutting down"));
         }
         state.touch_activity();
@@ -418,7 +440,7 @@ impl DaemonHandler {
         // and the idle-exit watchdog cannot race between snapshot and tracking.
         let (root, settings, runtime_manager, registry, _import_guard) = {
             let mut state = self.state.lock().await;
-            if self.supervisor.is_shutting_down() {
+            if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
                 return Err(RpcError::invalid_request("daemon is shutting down"));
             }
             state.touch_activity();
@@ -523,7 +545,7 @@ impl DaemonHandler {
 
         let (root, settings, runtime_manager, registry, _import_guard) = {
             let mut state = self.state.lock().await;
-            if self.supervisor.is_shutting_down() {
+            if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
                 return Err(RpcError::invalid_request("daemon is shutting down"));
             }
             state.touch_activity();
@@ -709,6 +731,11 @@ impl DaemonHandler {
         let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
             RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
         })?;
+        if self.update_installing.load(Ordering::SeqCst) {
+            return Err(RpcError::invalid_request(
+                "an update installation is currently in progress",
+            ));
+        }
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let open_window = optional_bool(&params, "open_window")?.unwrap_or(true);
         let (root, settings, _, registry) = self.snapshot_context().await?;
@@ -907,20 +934,28 @@ impl DaemonHandler {
             RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
         })?;
 
-        let (root, registry, _host_guard) = {
+        let (root, registry, mut install_guard, _host_guard) = {
             let mut state = self.state.lock().await;
             if self.supervisor.is_shutting_down() {
                 return Err(RpcError::invalid_request("daemon is shutting down"));
             }
+            if self
+                .update_installing
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(RpcError::invalid_request(
+                    "an update installation is already in progress",
+                ));
+            }
+            let install_guard = InstallGuard {
+                flag: &self.update_installing,
+                keep_armed: false,
+            };
             // Hard blocks #2-#6: active mutating/agent operations (never bypassable).
             if self.has_active_imports() {
                 return Err(RpcError::invalid_request(
                     "cannot install update while a source import is active",
-                ));
-            }
-            if self.has_active_host_ops() {
-                return Err(RpcError::invalid_request(
-                    "cannot install update while a host operation is active",
                 ));
             }
             if self.jobs.has_active_jobs() {
@@ -938,13 +973,26 @@ impl DaemonHandler {
                     "cannot install update while a Studio assistant turn is active",
                 ));
             }
-            state.touch_activity();
-            let ctx = require_context(&state)?;
-            self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+            if self
+                .in_flight_host_ops
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while a host operation is active",
+                ));
+            }
             let guard = InFlightGuard {
                 counter: Arc::clone(&self.in_flight_host_ops),
             };
-            (ctx.root.clone(), Arc::clone(&ctx.registry), guard)
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            (
+                ctx.root.clone(),
+                Arc::clone(&ctx.registry),
+                install_guard,
+                guard,
+            )
         };
 
         let running_ids = self.supervisor.running_app_ids();
@@ -980,7 +1028,7 @@ impl DaemonHandler {
         let min_installer_bytes = self.updater.source_config().min_installer_bytes;
         let launch_root = root.clone();
         let launch_record = record.clone();
-        let launched_path = tokio::task::spawn_blocking(move || {
+        let launch_res = tokio::task::spawn_blocking(move || {
             kiln_host::verify_and_launch_installer(
                 &launch_root,
                 &launch_record,
@@ -988,20 +1036,43 @@ impl DaemonHandler {
             )
         })
         .await
-        .map_err(|e| RpcError::internal(format!("installer launch task failed: {e}")))?
-        .map_err(|err| {
-            // Do NOT stop any running managed app if verification or CreateProcessW fails.
-            self.updater.reconcile_on_disk(&root);
-            RpcError::invalid_request(format!("failed to verify or launch installer: {err}"))
-        })?;
+        .map_err(|e| RpcError::internal(format!("installer launch task failed: {e}")))?;
+        let launched_path = match launch_res {
+            Ok(path) => path,
+            Err(err) => {
+                // Do NOT stop any running managed app if verification or CreateProcessW fails.
+                // Re-verify on disk so tampered/corrupt installers revert ReadyToInstall -> Available.
+                self.updater.reconcile_verified_on_disk(&root).await;
+                return Err(RpcError::invalid_request(format!(
+                    "failed to verify or launch installer: {err}"
+                )));
+            }
+        };
 
-        // Launch succeeded; now gracefully stop running managed apps.
-        self.supervisor.shutdown_all().await;
+        // Keep `update_installing` armed across the shutdown flush delay so no second
+        // installer launch or mutating host op can sneak in before the daemon exits.
+        install_guard.disarm();
+        self.complete_update_install_shutdown().await;
 
         Ok(json!({
             "launched": true,
             "installerPath": launched_path.to_string_lossy(),
         }))
+    }
+
+    async fn complete_update_install_shutdown(&self) {
+        // Stop running managed apps WITHOUT cancelling `self.shutdown` synchronously,
+        // otherwise IpcServer breaks out of handle_connection before flushing the response.
+        let running_ids = self.supervisor.running_app_ids();
+        for id in running_ids {
+            let _ = self.supervisor.stop_app(&id).await;
+            self.window_hub.remove_control(&id);
+        }
+        let token = self.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(SHUTDOWN_FLUSH_DELAY).await;
+            token.cancel();
+        });
     }
 
     async fn handle_skip_update_version(&self, params: Value) -> Result<Value, RpcError> {
@@ -1283,7 +1354,7 @@ impl DaemonHandler {
         let _autostart_guard = self.autostart_lock.lock().await;
         let _in_flight_guard = {
             let mut state = self.state.lock().await;
-            if self.supervisor.is_shutting_down() {
+            if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
                 return Err(RpcError::invalid_request("daemon is shutting down"));
             }
             state.touch_activity();
@@ -2713,7 +2784,7 @@ impl DaemonHandler {
 
         let (root, settings, runtime_manager, _host_guard, running_set) = {
             let mut state = self.state.lock().await;
-            if self.supervisor.is_shutting_down() {
+            if self.supervisor.is_shutting_down() || self.update_installing.load(Ordering::SeqCst) {
                 return Err(RpcError::invalid_request("daemon is shutting down"));
             }
             if self.jobs.has_active_jobs() {
@@ -2994,6 +3065,7 @@ impl DaemonHandler {
                     || self.companion.has_active_sessions()
                     || self.studio_assistant.has_active_turn()
                     || self.updater.is_downloading()
+                    || self.update_installing.load(Ordering::SeqCst)
                 {
                     return Err(RpcError::invalid_request(
                         "cannot switch kiln_root while imports, host operations, onboarding jobs, Companion sessions, Studio assistant turns, update downloads, or managed apps are active",
@@ -3018,7 +3090,7 @@ impl DaemonHandler {
                     ctx.root.clone(),
                     ctx.settings.clone(),
                 )));
-                self.updater.on_settings_updated(&ctx.settings);
+                self.updater.reset_for_root_change(&ctx.settings);
                 state.context = Some(ctx);
                 state.touch_activity();
                 self.status_value(state)
@@ -3664,6 +3736,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         studio_assistant: studio_assistant.clone(),
         updater: Arc::clone(&updater),
         auto_check_started: AtomicBool::new(false),
+        update_installing: AtomicBool::new(false),
         in_flight_imports: Arc::clone(&in_flight_imports),
         in_flight_host_ops: Arc::clone(&in_flight_host_ops),
         shortcut_roots_override: config.shortcut_roots_override,
@@ -3707,6 +3780,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                     let has_host_ops = watchdog_handler.has_active_host_ops();
                     let has_companion = watchdog_handler.companion.has_active_sessions();
                     let has_studio = watchdog_handler.studio_assistant.has_active_turn();
+                    let has_update_download = watchdog_handler.updater.is_downloading();
                     state.prune_dead_pids();
                     if !state.is_idle(
                         has_jobs,
@@ -3715,6 +3789,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
                         has_host_ops,
                         has_companion,
                         has_studio,
+                        has_update_download,
                     ) {
                         state.touch_activity();
                         continue;
@@ -4691,6 +4766,7 @@ mod tests {
                 resolve_default_source_config(),
             )),
             auto_check_started: AtomicBool::new(false),
+            update_installing: AtomicBool::new(false),
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
@@ -4875,6 +4951,7 @@ mod tests {
                 resolve_default_source_config(),
             )),
             auto_check_started: AtomicBool::new(false),
+            update_installing: AtomicBool::new(false),
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
@@ -5015,6 +5092,7 @@ mod tests {
             studio_assistant: StudioAssistantManager::new(),
             updater,
             auto_check_started: AtomicBool::new(false),
+            update_installing: AtomicBool::new(false),
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
@@ -5099,12 +5177,25 @@ mod tests {
         // 6. Active Studio assistant turn.
         handler.studio_assistant.set_active_turn_for_test(true);
         let err = handler
-            .dispatch("install_downloaded_update", allow_params)
+            .dispatch("install_downloaded_update", allow_params.clone())
             .await
             .unwrap_err();
         assert_eq!(err.code, -32600);
         assert!(err.message.contains("Studio assistant"), "unexpected: {err}");
         handler.studio_assistant.set_active_turn_for_test(false);
+
+        // 7. Concurrent / duplicate install_downloaded_update is rejected atomically.
+        handler.update_installing.store(true, Ordering::SeqCst);
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("already in progress"), "unexpected: {err}");
+        // Host ops must also be blocked while update installation is active.
+        let host_err = handler.begin_host_op().await.err().unwrap();
+        assert_eq!(host_err.code, -32600);
+        handler.update_installing.store(false, Ordering::SeqCst);
 
         if let Some(server) = handler.gateway.take() {
             server.shutdown().await;
@@ -5161,7 +5252,8 @@ mod tests {
         }
 
         // Launch-before-shutdown ordering: when allowStopRunningApps is true but
-        // installer verification fails, managed apps MUST remain running.
+        // installer verification fails, managed apps MUST remain running AND state
+        // must revert from ReadyToInstall back to Available so user can re-download.
         let err = handler
             .dispatch(
                 "install_downloaded_update",
@@ -5175,9 +5267,28 @@ mod tests {
             vec!["flatnotes".to_string(), "omni-tools".to_string()],
             "apps must remain running if installer verification/launch fails"
         );
+        let after_fail = handler
+            .dispatch("get_update_state", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(after_fail["status"], "available");
+        assert!(after_fail["downloadedUpdate"].is_null());
 
-        handler.supervisor.remove_running_app_for_test("flatnotes");
-        handler.supervisor.remove_running_app_for_test("omni-tools");
+        // Post-launch teardown stops managed apps WITHOUT cancelling shutdown synchronously,
+        // so IpcServer flushes the RPC response before shutdown fires after SHUTDOWN_FLUSH_DELAY.
+        handler.complete_update_install_shutdown().await;
+        assert!(handler.supervisor.running_app_ids().is_empty());
+        assert!(
+            !handler.shutdown.is_cancelled(),
+            "shutdown token must not be cancelled synchronously before IPC flush"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            handler.shutdown.cancelled(),
+        )
+        .await
+        .expect("shutdown token should cancel asynchronously after flush delay");
+
         if let Some(server) = handler.gateway.take() {
             server.shutdown().await;
         }
@@ -5236,5 +5347,56 @@ mod tests {
         if let Some(server) = handler.gateway.take() {
             server.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn set_kiln_root_same_channel_resets_updater_state() {
+        let (tmp, handler, _root_a) =
+            build_test_handler_with_ready_update(r"\\.\pipe\appkilnd-upd-root-switch", false).await;
+        let before = handler
+            .dispatch("get_update_state", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(before["channel"], "stable");
+        assert_eq!(before["status"], "ready_to_install");
+        assert!(before["downloadedUpdate"].is_object());
+
+        let root_b_path = tmp.path().join("KilnB");
+        handler
+            .dispatch(
+                "set_kiln_root",
+                json!({ "root": root_b_path.to_string_lossy() }),
+            )
+            .await
+            .unwrap();
+
+        let after = handler
+            .dispatch("get_update_state", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(after["channel"], "stable");
+        assert_eq!(after["status"], "idle");
+        assert!(after["availableRelease"].is_null());
+        assert!(after["downloadedUpdate"].is_null());
+        assert!(after["lastCheckedAt"].is_null());
+
+        if let Some(server) = handler.gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[test]
+    fn daemon_state_is_idle_respects_active_update_download() {
+        let state = DaemonState {
+            context: None,
+            explicit_root: true,
+            bootstrap_path: None,
+            idle_secs_override: None,
+            active_clients: HashMap::new(),
+            running_apps: HashMap::new(),
+            last_activity: Instant::now(),
+        };
+        assert!(state.is_idle(false, false, false, false, false, false, false));
+        assert!(!state.is_idle(false, false, false, false, false, false, true));
     }
 }

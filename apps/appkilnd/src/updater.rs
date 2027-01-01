@@ -2,10 +2,11 @@ use crate::daemon::current_utc_rfc3339;
 use kiln_core::{KilnRoot, Settings, UpdateChannel};
 use kiln_host::{
     check_github_releases, download_and_verify_installer, load_verified_cached_installer,
-    ChecksumStatus, DownloadedUpdateRecord, InstallerAssetInfo, ReleaseCandidate,
-    UpdateDownloadProgress, UpdateSourceConfig,
+    updates_root_dir, verify_downloaded_installer_on_disk, ChecksumStatus, DownloadedUpdateRecord,
+    InstallerAssetInfo, ReleaseCandidate, UpdateDownloadProgress, UpdateSourceConfig,
 };
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -167,13 +168,13 @@ impl InnerState {
         }
     }
 
-    fn reconcile_on_disk(&mut self, _root: &KilnRoot) {
+    fn reconcile_on_disk(&mut self, root: &KilnRoot) {
         if self.status == UpdateStateStatus::ReadyToInstall {
-            let exists = self
-                .downloaded_update
-                .as_ref()
-                .is_some_and(|rec| Path::new(&rec.file_path).is_file());
-            if !exists {
+            let valid = self.downloaded_update.as_ref().is_some_and(|rec| {
+                Path::new(&rec.file_path).is_file()
+                    && is_path_confined_to_updates_root(root, &rec.file_path)
+            });
+            if !valid {
                 self.downloaded_update = None;
                 self.status = if self.available_release.is_some() {
                     UpdateStateStatus::Available
@@ -183,6 +184,20 @@ impl InnerState {
             }
         }
     }
+}
+
+fn is_path_confined_to_updates_root(root: &KilnRoot, file_path: &str) -> bool {
+    if file_path.trim().is_empty() {
+        return false;
+    }
+    let updates_root = updates_root_dir(root);
+    let Ok(updates_canon) = fs::canonicalize(&updates_root) else {
+        return false;
+    };
+    let Ok(candidate_canon) = fs::canonicalize(Path::new(file_path)) else {
+        return false;
+    };
+    candidate_canon.starts_with(&updates_canon) && candidate_canon != updates_canon
 }
 
 pub struct UpdateCoordinator {
@@ -237,11 +252,77 @@ impl UpdateCoordinator {
         state.snapshot()
     }
 
-    pub fn reconcile_on_disk(&self, root: &KilnRoot) {
-        self.inner
+    pub async fn reconcile_verified_on_disk(&self, root: &KilnRoot) {
+        let candidate = {
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.reconcile_on_disk(root);
+            if state.status != UpdateStateStatus::ReadyToInstall {
+                return;
+            }
+            state.downloaded_update.clone()
+        };
+        let Some(record) = candidate else {
+            return;
+        };
+        let root_clone = root.clone();
+        let record_clone = record.clone();
+        let min_bytes = self.source.min_installer_bytes;
+        let is_valid = tokio::task::spawn_blocking(move || {
+            verify_downloaded_installer_on_disk(&root_clone, &record_clone, min_bytes).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if !is_valid {
+            self.invalidate_downloaded_update_matching(&record);
+        }
+    }
+
+    pub fn invalidate_downloaded_update_matching(&self, expected: &DownloadedUpdateRecord) {
+        let mut state = self
+            .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconcile_on_disk(root);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status != UpdateStateStatus::ReadyToInstall {
+            return;
+        }
+        let matches = state.downloaded_update.as_ref().is_some_and(|rec| {
+            rec.file_path == expected.file_path && rec.sha256 == expected.sha256
+        });
+        if matches {
+            state.downloaded_update = None;
+            state.download_progress = None;
+            state.status = if state.available_release.is_some() {
+                UpdateStateStatus::Available
+            } else {
+                UpdateStateStatus::Idle
+            };
+        }
+    }
+
+    pub fn reset_for_root_change(&self, next: &Settings) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.channel = next.update_channel;
+        state.auto_update_enabled = next.auto_update_enabled;
+        state.skipped_version = next.skipped_update_version.clone();
+        state.generation = state.generation.saturating_add(1);
+        if let Some(cancel) = state.active_download_cancel.take() {
+            cancel.cancel();
+        }
+        state.etag = None;
+        state.last_checked_at = None;
+        state.last_checked_instant = None;
+        state.available_release = None;
+        state.downloaded_update = None;
+        state.download_progress = None;
+        state.error = None;
+        state.no_releases_for_channel = false;
+        state.status = UpdateStateStatus::Idle;
     }
 
     pub fn on_settings_updated(&self, next: &Settings) {
@@ -457,11 +538,6 @@ impl UpdateCoordinator {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.reconcile_on_disk(&root);
             if state.status == UpdateStateStatus::Downloading {
-                return Ok(state.snapshot());
-            }
-            if state.status == UpdateStateStatus::ReadyToInstall
-                && state.downloaded_update.is_some()
-            {
                 return Ok(state.snapshot());
             }
             if state.status == UpdateStateStatus::Checking {
@@ -1234,5 +1310,92 @@ mod tests {
         assert_eq!(normalize_loopback_api_url("http://127.0.0.1:0/releases"), None);
         assert_eq!(normalize_loopback_api_url("http://127.0.0.1:80@evil.com/releases"), None);
         assert_eq!(normalize_loopback_api_url("http://127.0.0.1:notaport"), None);
+    }
+
+    #[tokio::test]
+    async fn root_change_same_channel_resets_state_and_confinement_rejects_foreign_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_a = KilnRoot::new(tmp.path().join("KilnA")).unwrap();
+        let root_b = KilnRoot::new(tmp.path().join("KilnB")).unwrap();
+        root_a.ensure_layout().unwrap();
+        root_b.ensure_layout().unwrap();
+        let settings = Settings::default();
+        let pe = make_fake_pe("ROOT-A", 1024);
+        let (_mock, source) = spawn_mock_server(pe, false).await;
+        let coord = UpdateCoordinator::new("0.1.0", &settings, source);
+        let ds_gate = Arc::new(tokio::sync::RwLock::new(()));
+
+        coord
+            .check_for_updates(Some(root_a.clone()), settings.clone(), true)
+            .await
+            .unwrap();
+        coord
+            .download_update(root_a.clone(), settings.clone(), Arc::clone(&ds_gate))
+            .await
+            .unwrap();
+        let ready = wait_for_status(&coord, &root_a, UpdateStateStatus::ReadyToInstall).await;
+        assert!(ready.downloaded_update.is_some());
+
+        // Confinement check: viewing Root A's downloaded record against Root B must invalidate it.
+        let foreign_snap = coord.snapshot(Some(&root_b));
+        assert_eq!(foreign_snap.status, UpdateStateStatus::Available);
+        assert!(foreign_snap.downloaded_update.is_none());
+
+        // Reset on same-channel root switch unconditionally clears release, etag, timestamps, and status.
+        coord.reset_for_root_change(&settings);
+        let reset_snap = coord.snapshot(Some(&root_b));
+        assert_eq!(reset_snap.channel, UpdateChannel::Stable);
+        assert_eq!(reset_snap.status, UpdateStateStatus::Idle);
+        assert!(reset_snap.available_release.is_none());
+        assert!(reset_snap.downloaded_update.is_none());
+        assert!(reset_snap.download_progress.is_none());
+        assert!(reset_snap.last_checked_at.is_none());
+        assert!(reset_snap.error.is_none());
+        assert!(!reset_snap.no_releases_for_channel);
+    }
+
+    #[tokio::test]
+    async fn tampered_installer_on_disk_reverts_ready_to_install_to_available_and_redownloads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        root.ensure_layout().unwrap();
+        let settings = Settings::default();
+        let pe = make_fake_pe("VALID-PE", 1024);
+        let (mock, source) = spawn_mock_server(pe, false).await;
+        let coord = UpdateCoordinator::new("0.1.0", &settings, source);
+        let ds_gate = Arc::new(tokio::sync::RwLock::new(()));
+
+        coord
+            .check_for_updates(Some(root.clone()), settings.clone(), true)
+            .await
+            .unwrap();
+        coord
+            .download_update(root.clone(), settings.clone(), Arc::clone(&ds_gate))
+            .await
+            .unwrap();
+        let ready = wait_for_status(&coord, &root, UpdateStateStatus::ReadyToInstall).await;
+        let exe_path = ready.downloaded_update.as_ref().unwrap().file_path.clone();
+        let dl_calls_before = mock.download_calls.load(Ordering::SeqCst);
+
+        // Tamper with the on-disk .exe without deleting it.
+        fs::write(&exe_path, b"CORRUPTED_NOT_MZ").unwrap();
+
+        coord.reconcile_verified_on_disk(&root).await;
+        let reverted = coord.snapshot(Some(&root));
+        assert_eq!(reverted.status, UpdateStateStatus::Available);
+        assert!(reverted.downloaded_update.is_none());
+        assert_eq!(
+            reverted.available_release.as_ref().unwrap().version,
+            "0.2.0"
+        );
+
+        // User can immediately re-download after corruption is detected.
+        coord
+            .download_update(root.clone(), settings.clone(), Arc::clone(&ds_gate))
+            .await
+            .unwrap();
+        let redownloaded = wait_for_status(&coord, &root, UpdateStateStatus::ReadyToInstall).await;
+        assert!(redownloaded.downloaded_update.is_some());
+        assert_eq!(mock.download_calls.load(Ordering::SeqCst), dl_calls_before + 1);
     }
 }

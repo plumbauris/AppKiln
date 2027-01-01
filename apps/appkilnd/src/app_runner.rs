@@ -347,14 +347,6 @@ impl ManagedAppSupervisor {
             .insert(app_id.to_string(), entry);
     }
 
-    #[cfg(test)]
-    pub(crate) fn remove_running_app_for_test(&self, app_id: &str) {
-        self.apps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(app_id);
-    }
-
     pub fn app_state_snapshot(&self, app_id: &str) -> Option<(ServeMode, bool)> {
         let guard = self
             .apps
