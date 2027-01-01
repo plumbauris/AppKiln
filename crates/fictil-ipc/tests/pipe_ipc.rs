@@ -191,3 +191,34 @@ async fn shutdown_cancels_stalled_response_write() {
     srv_result.unwrap().unwrap();
     drop(raw_client);
 }
+
+#[tokio::test]
+async fn named_pipe_transport_abstraction_binds_connects_and_validates_endpoints() {
+    use fictil_ipc::{IpcEndpoint, IpcTransport, NamedPipeTransport};
+
+    let default_ep = NamedPipeTransport::default_endpoint().unwrap();
+    assert_eq!(default_ep.as_display_str(), default_pipe_name().unwrap());
+
+    let bad_transport = NamedPipeTransport::new(IpcEndpoint::WindowsNamedPipe("   ".into()));
+    assert!(bad_transport.bind_server().is_err());
+
+    let pipe_name = format!(r"\\.\pipe\fictild-transport-{}", uuid::Uuid::new_v4());
+    let transport = NamedPipeTransport::new(IpcEndpoint::WindowsNamedPipe(pipe_name.clone()));
+    assert_eq!(transport.endpoint().as_display_str(), pipe_name);
+
+    let server = transport.bind_server().unwrap();
+    let shutdown = CancellationToken::new();
+    let srv_handle = tokio::spawn(server.serve(Arc::new(EchoHandler), shutdown.clone()));
+
+    let mut client = transport
+        .connect_with_retry(Duration::from_secs(2))
+        .await
+        .unwrap();
+    let resp = client.call("ping", json!({ "via": "transport" })).await.unwrap();
+    assert_eq!(resp["pong"], json!(true));
+    assert_eq!(resp["echo"]["via"], json!("transport"));
+
+    drop(client);
+    shutdown.cancel();
+    srv_handle.await.unwrap().unwrap();
+}
