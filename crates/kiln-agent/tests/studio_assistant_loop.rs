@@ -250,6 +250,7 @@ impl StudioScopedApprovalPrompter for RecordingScopedPrompter {
 struct MockHostActions {
     sandboxes: Mutex<HashMap<String, StudioAppSandboxTarget>>,
     busy_apps: Mutex<HashMap<String, String>>,
+    delete_sandbox_on_uninstall: Mutex<bool>,
     secret_to_leak: Option<String>,
     imported_requests: Mutex<Vec<StudioImportAppRequest>>,
     network_updates: Mutex<Vec<(Option<String>, Option<bool>)>>,
@@ -279,6 +280,10 @@ impl MockHostActions {
             .lock()
             .unwrap()
             .insert(app_id.to_string(), reason.to_string());
+    }
+
+    fn set_delete_sandbox_on_uninstall(&self, enabled: bool) {
+        *self.delete_sandbox_on_uninstall.lock().unwrap() = enabled;
     }
 }
 
@@ -371,6 +376,17 @@ impl StudioHostActions for MockHostActions {
     }
 
     async fn uninstall_app(&self, app_id: &str) -> Result<Value, AgentError> {
+        if *self.delete_sandbox_on_uninstall.lock().unwrap() {
+            if let Some(target) = self.sandboxes.lock().unwrap().remove(app_id) {
+                if target.sandbox_dir.exists() {
+                    fs::remove_dir_all(&target.sandbox_dir).map_err(|e| {
+                        AgentError::ToolExecution(format!(
+                            "failed to remove sandbox for '{app_id}': {e}"
+                        ))
+                    })?;
+                }
+            }
+        }
         self.uninstalled.lock().unwrap().push(app_id.to_string());
         Ok(json!({ "app_id": app_id, "status": "uninstalled" }))
     }
@@ -1005,6 +1021,130 @@ async fn post_approval_busy_recheck_blocks_write_patch_and_manifest() {
             results["op"]
         );
     }
+}
+
+#[tokio::test]
+async fn post_approval_busy_recheck_blocks_run_command() {
+    let (_tmp, target, engine) = setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+    let host = MockHostActions::new(None);
+    host.register_sandbox(target);
+
+    let host_hook = Arc::clone(&host);
+    let prompter = Arc::new(HookedScopedPrompter {
+        on_request: Arc::new(move |_scope, _req| {
+            host_hook.set_busy("app_a", "launched during approval");
+        }),
+        decision: ApprovalDecision::AllowOnce,
+        recorded: Mutex::new(Vec::new()),
+    });
+
+    let driver = FakeSandboxDriver::new();
+    let provider = ScriptedProvider::from_responses(vec![
+        tool_response(vec![call(
+            "cmd1",
+            "app_run_command",
+            json!({ "app_id": "app_a", "cmd": "mytool", "args": ["check"] }),
+        )]),
+        text_response("Stopped because app became busy."),
+    ]);
+
+    let (orch, events) = build_orchestrator(
+        provider.clone(),
+        host,
+        prompter.clone(),
+        driver.clone(),
+        SecretRedactor::default(),
+    );
+    let outcome = orch
+        .run_turn(
+            base_req("Run command while user launches app"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        prompter.recorded.lock().unwrap().len(),
+        1,
+        "app_run_command must reach approval prompt and fail on post-approval recheck"
+    );
+    assert!(
+        driver.exec_calls().is_empty(),
+        "app_run_command must not spawn when app became busy during approval"
+    );
+    assert!(!outcome.mutated_state);
+    assert!(outcome.snapshots.is_empty());
+    assert_eq!(engine.list_snapshots().unwrap().len(), 1);
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, StudioAssistantEvent::StateMutated)));
+
+    let results = extract_tool_results(&provider.requests()[1]);
+    assert!(
+        results["cmd1"].1 && results["cmd1"].0.contains("launched during approval"),
+        "unexpected app_run_command result: {:?}",
+        results["cmd1"]
+    );
+}
+
+#[tokio::test]
+async fn same_turn_edit_then_uninstall_skips_snapshot_and_avoids_zombie_dir() {
+    let (_tmp, target, _engine) = setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+    let sandbox_dir = target.sandbox_dir.clone();
+    let host = MockHostActions::new(None);
+    host.register_sandbox(target);
+    host.set_delete_sandbox_on_uninstall(true);
+
+    let provider = ScriptedProvider::from_responses(vec![
+        tool_response(vec![
+            call(
+                "w1",
+                "app_write_file",
+                json!({ "app_id": "app_a", "path": "src/temp.ts", "content": "export const tmp = 1;\n" }),
+            ),
+            call("u1", "uninstall_app", json!({ "app_id": "app_a" })),
+        ]),
+        text_response("Edited then uninstalled app_a."),
+    ]);
+
+    let (orch, events) = build_orchestrator(
+        provider.clone(),
+        host.clone(),
+        RecordingScopedPrompter::uniform(ApprovalDecision::AllowOnce),
+        FakeSandboxDriver::new(),
+        SecretRedactor::default(),
+    );
+    let outcome = orch
+        .run_turn(
+            base_req("Edit then uninstall app_a"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let results = extract_tool_results(&provider.requests()[1]);
+    assert!(!results["w1"].1, "app_write_file failed: {}", results["w1"].0);
+    assert!(!results["u1"].1, "uninstall_app failed: {}", results["u1"].0);
+    assert!(outcome.mutated_state);
+    assert!(
+        outcome.snapshots.is_empty(),
+        "uninstalled app must not be snapshotted at turn end"
+    );
+    assert_eq!(host.uninstalled.lock().unwrap().as_slice(), &["app_a"]);
+    assert!(
+        !sandbox_dir.exists(),
+        "sandbox directory must not be recreated after uninstall_app: {}",
+        sandbox_dir.display()
+    );
+    assert!(
+        !events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            StudioAssistantEvent::SnapshotCommitted { app_id, .. } if app_id == "app_a"
+        )),
+        "must not emit SnapshotCommitted for uninstalled app"
+    );
 }
 
 #[tokio::test]

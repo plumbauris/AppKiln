@@ -202,6 +202,7 @@ export function App() {
           setConfiguredSecretKeys([]);
           setStudioView("home");
           setAssistantOpen(false);
+          setAssistantStatusSummary({ running: false, pendingApproval: false });
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -224,6 +225,7 @@ export function App() {
       setConfiguredSecretKeys([]);
       setStudioView("home");
       setAssistantOpen(false);
+      setAssistantStatusSummary({ running: false, pendingApproval: false });
       return;
     }
     void refreshSecretKeys();
@@ -233,7 +235,7 @@ export function App() {
   useEffect(() => {
     if (!isConfigured || studioView !== "home") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || !stageOverlayStack.isEmpty()) return;
       const target = event.target as HTMLElement | null;
       const hasActiveHotkeyRecorder = Boolean(
         document.querySelector('[data-kiln-hotkey-recording="true"]'),

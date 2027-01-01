@@ -1470,6 +1470,7 @@ export function StudioDashboard({
         <StudioAssistantPanel
           open={viewMode === "home" && assistantOpen}
           apps={apps}
+          appsLoaded={!appsLoading}
           activeJobs={activeJobsByApp}
           lastPhases={lastPhasesByApp}
           settings={settings}

@@ -234,6 +234,8 @@ impl ApprovalPrompter for DenyAllPrompter {
 
 struct ScopedExecApprovalAdapter {
     scope_key: String,
+    host: Arc<dyn StudioHostActions>,
+    app_id: String,
     in_turn_trusted: Arc<Mutex<HashSet<String>>>,
     prompter: Arc<dyn StudioScopedApprovalPrompter>,
     global_redactor: SecretRedactor,
@@ -254,6 +256,8 @@ impl ApprovalPrompter for ScopedExecApprovalAdapter {
             req,
         )
         .await?;
+        // Re-check writability immediately after approval returns to narrow the TOCTOU window.
+        self.host.resolve_app_sandbox(&self.app_id, true).await?;
         // Always return AllowOnce so ToolPolicyGate's internal trusted_sessions stays empty
         // and cannot bypass per-scope or allow_trust_session enforcement.
         Ok(ApprovalDecision::AllowOnce)
@@ -878,6 +882,7 @@ impl StudioAssistantOrchestrator {
             .await?;
 
         let value = self.deps.host.uninstall_app(&app_id).await?;
+        state.touched_sandboxes.remove(&app_id.to_ascii_lowercase());
         state.mutated_state = true;
         state.affected_apps.insert(app_id.clone());
         self.emit(StudioAssistantEvent::StateMutated);
@@ -943,6 +948,8 @@ impl StudioAssistantOrchestrator {
             let exec_scope = format!("sandbox:{scope_id}:exec");
             let adapter = Arc::new(ScopedExecApprovalAdapter {
                 scope_key: exec_scope,
+                host: Arc::clone(&self.deps.host),
+                app_id: target.app_id.clone(),
                 in_turn_trusted: Arc::clone(&state.in_turn_trusted),
                 prompter: Arc::clone(&self.deps.approval_prompter),
                 global_redactor: self.deps.redactor.clone(),
@@ -1336,7 +1343,7 @@ impl StudioAssistantOrchestrator {
     ) -> Result<Vec<StudioAppSnapshotRef>, AgentError> {
         let mut committed = Vec::new();
         for entry in touched.values() {
-            if !entry.toolbox.has_written_files() {
+            if !entry.toolbox.has_written_files() || !entry.sandbox_dir.is_dir() {
                 continue;
             }
             let app_id = entry.app_id.clone();

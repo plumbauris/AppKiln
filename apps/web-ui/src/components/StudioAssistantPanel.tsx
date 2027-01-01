@@ -60,6 +60,7 @@ export interface StudioAssistantTroubleshootTrigger {
 export interface StudioAssistantPanelProps {
   open: boolean;
   apps: AppRecord[];
+  appsLoaded?: boolean;
   activeJobs: Record<string, string>;
   lastPhases: Record<string, OnboardingPhase["phase"]>;
   settings: Settings;
@@ -95,6 +96,7 @@ interface SubmitPromptOptions {
 export function StudioAssistantPanel({
   open,
   apps,
+  appsLoaded = true,
   activeJobs,
   lastPhases,
   settings,
@@ -308,13 +310,13 @@ export function StudioAssistantPanel({
 
   // Auto-clear focusedAppId if the app disappeared (e.g. uninstalled) while idle.
   useEffect(() => {
-    if (!focusedAppId || isBusy || sending) {
+    if (!appsLoaded || !focusedAppId || isBusy || sending) {
       return;
     }
     if (!apps.some((app) => app.id === focusedAppId)) {
       setFocusedAppId("");
     }
-  }, [apps, focusedAppId, isBusy, sending]);
+  }, [apps, appsLoaded, focusedAppId, isBusy, sending]);
 
   // Reset manual tool-trace collapse state when a new run starts or errors appear.
   const toolActivities = session?.tool_activities ?? [];
@@ -501,7 +503,7 @@ export function StudioAssistantPanel({
       stickToBottomRef.current = true;
       if (mutationEpochRef.current === actionEpoch) {
         mutationEpochRef.current += 1;
-        applySnapshot(snap, { resetSeq: true });
+        applySnapshot(snap);
       }
     } catch (err) {
       if (!mountedRef.current) {
