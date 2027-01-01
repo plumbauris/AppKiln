@@ -130,7 +130,8 @@ export function StudioAssistantPanel({
   const [toolsManualOpen, setToolsManualOpen] = useState<boolean | null>(null);
 
   const mountedRef = useRef(true);
-  const fetchSeqRef = useRef(0);
+  const pollSeqRef = useRef(0);
+  const mutationEpochRef = useRef(0);
   const lastMutationSeqRef = useRef<number | null>(null);
   const adoptedInitialFocusRef = useRef(false);
   const lastHandledTriggerSeqRef = useRef(0);
@@ -207,16 +208,25 @@ export function StudioAssistantPanel({
     if (!inDesktop) {
       return null;
     }
-    const seq = ++fetchSeqRef.current;
+    const pollSeq = ++pollSeqRef.current;
+    const epochAtStart = mutationEpochRef.current;
     try {
       const snap = await getStudioAssistantSession();
-      if (!mountedRef.current || fetchSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        pollSeqRef.current !== pollSeq ||
+        mutationEpochRef.current !== epochAtStart
+      ) {
         return null;
       }
       applySnapshot(snap);
       return snap;
     } catch (err) {
-      if (!mountedRef.current || fetchSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        pollSeqRef.current !== pollSeq ||
+        mutationEpochRef.current !== epochAtStart
+      ) {
         return null;
       }
       setSessionError(
@@ -359,7 +369,7 @@ export function StudioAssistantPanel({
       sendingRef.current = true;
       setSending(true);
       setActionError(null);
-      const reqSeq = ++fetchSeqRef.current;
+      const actionEpoch = ++mutationEpochRef.current;
 
       try {
         const snap = await sendStudioAssistantMessage({
@@ -368,21 +378,27 @@ export function StudioAssistantPanel({
           attachDiagnostics: options?.attachDiagnostics ?? false,
           uiLanguage: locale,
         });
-        if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+        if (!mountedRef.current) {
           return;
         }
         if (options?.clearComposer !== false) {
           setDraft("");
         }
         stickToBottomRef.current = true;
-        applySnapshot(snap);
+        if (mutationEpochRef.current === actionEpoch) {
+          mutationEpochRef.current += 1;
+          applySnapshot(snap);
+        }
       } catch (err) {
-        if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+        if (!mountedRef.current) {
           return;
         }
         setActionError(
           `${t("studioAssistant.errors.sendFailed")}: ${extractErrorMessage(err)}`,
         );
+        if (mutationEpochRef.current === actionEpoch) {
+          mutationEpochRef.current += 1;
+        }
       } finally {
         sendingRef.current = false;
         if (mountedRef.current) {
@@ -443,20 +459,26 @@ export function StudioAssistantPanel({
     if (cancelling) return;
     setCancelling(true);
     setActionError(null);
-    const reqSeq = ++fetchSeqRef.current;
+    const actionEpoch = ++mutationEpochRef.current;
     try {
       const snap = await cancelStudioAssistantTurn();
-      if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+      if (!mountedRef.current) {
         return;
       }
-      applySnapshot(snap);
+      if (mutationEpochRef.current === actionEpoch) {
+        mutationEpochRef.current += 1;
+        applySnapshot(snap);
+      }
     } catch (err) {
-      if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+      if (!mountedRef.current) {
         return;
       }
       setActionError(
         `${t("studioAssistant.errors.cancelFailed")}: ${extractErrorMessage(err)}`,
       );
+      if (mutationEpochRef.current === actionEpoch) {
+        mutationEpochRef.current += 1;
+      }
     } finally {
       if (mountedRef.current) {
         setCancelling(false);
@@ -469,22 +491,28 @@ export function StudioAssistantPanel({
     setResetting(true);
     setActionError(null);
     setToolsManualOpen(null);
-    const reqSeq = ++fetchSeqRef.current;
+    const actionEpoch = ++mutationEpochRef.current;
     try {
       const snap = await resetStudioAssistantSession(focusedAppId || null);
-      if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+      if (!mountedRef.current) {
         return;
       }
       setDraft("");
       stickToBottomRef.current = true;
-      applySnapshot(snap, { resetSeq: true });
+      if (mutationEpochRef.current === actionEpoch) {
+        mutationEpochRef.current += 1;
+        applySnapshot(snap, { resetSeq: true });
+      }
     } catch (err) {
-      if (!mountedRef.current || fetchSeqRef.current !== reqSeq) {
+      if (!mountedRef.current) {
         return;
       }
       setActionError(
         `${t("studioAssistant.errors.resetFailed")}: ${extractErrorMessage(err)}`,
       );
+      if (mutationEpochRef.current === actionEpoch) {
+        mutationEpochRef.current += 1;
+      }
     } finally {
       if (mountedRef.current) {
         setResetting(false);
@@ -761,7 +789,6 @@ export function StudioAssistantPanel({
             onChange={(e) => void handleModelSelectionChange(e.target.value)}
             className="kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border)",
               backgroundColor: "var(--kiln-bg)",
             }}
           >
@@ -797,7 +824,6 @@ export function StudioAssistantPanel({
                   }
                   className="kiln-input min-h-9 max-w-[116px] shrink-0 rounded-lg px-2 py-1 text-xs disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-border)",
                     backgroundColor: "var(--kiln-bg)",
                   }}
                 >
@@ -833,7 +859,6 @@ export function StudioAssistantPanel({
               }}
               className="kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-border)",
                 backgroundColor: "var(--kiln-bg)",
               }}
             >
