@@ -10,7 +10,7 @@ pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 780;
 pub const MIN_BORDER_WIDTH_PX: u32 = 1;
 pub const DEFAULT_BORDER_WIDTH_PX: u32 = 2;
-pub const MAX_BORDER_WIDTH_PX: u32 = 4;
+pub const MAX_BORDER_WIDTH_PX: u32 = 8;
 
 #[derive(Debug, Error)]
 pub enum WindowError {

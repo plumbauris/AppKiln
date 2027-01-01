@@ -31,7 +31,8 @@ use kiln_sandbox::{RuntimeCatalog, RuntimeKind, RuntimeManager, WinUserlandSandb
 use kiln_snapshot::{RollbackReport, SnapshotEngine};
 use kiln_window::{
     sample_system_wallpaper_theme, warm_clay_fallback_tokens, BorderStyle, BrowserErrorEntry,
-    PickedElementInfo, RunnerEventPayload, WallpaperThemeTokens, WindowMode,
+    PickedElementInfo, RunnerEventPayload, WallpaperThemeTokens, WindowMode, MAX_BORDER_WIDTH_PX,
+    MIN_BORDER_WIDTH_PX,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -780,6 +781,13 @@ impl DaemonHandler {
             }
             next.download_dir = normalize_download_dir(next.download_dir.as_deref())
                 .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            next.border_width_px = next
+                .border_width_px
+                .clamp(MIN_BORDER_WIDTH_PX, MAX_BORDER_WIDTH_PX);
+            next.pill_hotkey = next.pill_hotkey.trim().to_string();
+            if patch.contains_key("pillHotkey") && next.pill_hotkey.is_empty() {
+                return Err(RpcError::invalid_params("pillHotkey must not be empty"));
+            }
             // Keep autostart_enabled strictly under set_autostart RPC so settings.json
             // never drifts out of sync with HKCU\...\Run\AppKiln.
             next.autostart_enabled = ctx.settings.autostart_enabled;

@@ -164,6 +164,10 @@ fn render_bridge_script(nonce: &str, border_visible: bool, border_width_px: u32)
     BRIDGE_SCRIPT_TEMPLATE
         .replace("__KILN_NONCE__", nonce)
         .replace(
+            "__KILN_MAX_BORDER_WIDTH__",
+            &kiln_window::MAX_BORDER_WIDTH_PX.to_string(),
+        )
+        .replace(
             "__KILN_BORDER_VISIBLE__",
             if border_visible { "true" } else { "false" },
         )
@@ -1169,5 +1173,26 @@ mod tests {
         assert_eq!(file_name, "mermaid-diagram.png");
         assert_eq!(final_path, custom.join("mermaid-diagram.png"));
         assert_eq!(folder_label, custom.to_string_lossy());
+    }
+
+    #[test]
+    fn render_bridge_script_embeds_widened_border_bounds_and_clamps_width() {
+        let script_max = render_bridge_script("nonce-1", true, kiln_window::MAX_BORDER_WIDTH_PX);
+        assert!(script_max.contains(&format!(
+            "Number(\"{}\") || 8",
+            kiln_window::MAX_BORDER_WIDTH_PX
+        )));
+        assert!(script_max.contains(&format!(
+            "Number(\"{}\") || 2",
+            kiln_window::MAX_BORDER_WIDTH_PX
+        )));
+
+        let script_clamped =
+            render_bridge_script("nonce-2", false, kiln_window::MAX_BORDER_WIDTH_PX + 20);
+        assert!(script_clamped.contains(&format!(
+            "Number(\"{}\") || 2",
+            kiln_window::MAX_BORDER_WIDTH_PX
+        )));
+        assert!(script_clamped.contains("let borderVisible = false;"));
     }
 }

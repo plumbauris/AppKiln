@@ -2,9 +2,17 @@ import { describe, expect, it } from "vitest";
 import en from "../i18n/locales/en.json";
 import zhCN from "../i18n/locales/zh-CN.json";
 import {
+  DEFAULT_BORDER_WIDTH_PX,
+  DEFAULT_PILL_HOTKEY,
+  MAX_BORDER_WIDTH_PX,
+  MIN_BORDER_WIDTH_PX,
   PILL_HOTKEY_PRESETS,
   applyThemeToDocument,
+  clampBorderWidthPx,
   classifyOmniInput,
+  formatHotkeyFromKeyboardEvent,
+  normalizePillHotkeyInput,
+  parseBorderWidthInput,
   startThemeSubscription,
   validatePillHotkeyInput,
 } from "../lib/theme";
@@ -169,6 +177,166 @@ describe("validatePillHotkeyInput", () => {
     expect(validatePillHotkeyInput("Alt+Bogus")).toBe("invalid_token");
     expect(validatePillHotkeyInput("Alt+")).toBe("invalid_token");
     expect(validatePillHotkeyInput("Ctrl+K+J")).toBe("invalid_token");
+  });
+
+  it("normalizes valid hotkey inputs into canonical modifier order and casing", () => {
+    expect(DEFAULT_PILL_HOTKEY).toBe("Alt+Shift+K");
+    expect(normalizePillHotkeyInput("shift + control + k")).toBe("Ctrl+Shift+K");
+    expect(normalizePillHotkeyInput("win + alt + f12")).toBe("Alt+Win+F12");
+    expect(normalizePillHotkeyInput("alt + space")).toBe("Alt+Space");
+    expect(normalizePillHotkeyInput("ctrl + pgdn")).toBe("Ctrl+PageDown");
+    expect(normalizePillHotkeyInput("ctrl + backquote")).toBe("Ctrl+`");
+    expect(normalizePillHotkeyInput("invalid")).toBe("invalid");
+  });
+});
+
+describe("formatHotkeyFromKeyboardEvent", () => {
+  it("captures valid modifier + key combos in canonical form accepted by validator", () => {
+    const cases = [
+      {
+        event: {
+          ctrlKey: false,
+          altKey: true,
+          shiftKey: true,
+          metaKey: false,
+          code: "KeyK",
+          key: "K",
+        },
+        expected: "Alt+Shift+K",
+      },
+      {
+        event: {
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+          code: "KeyP",
+          key: "π",
+        },
+        expected: "Ctrl+Alt+P",
+      },
+      {
+        event: {
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+          metaKey: false,
+          code: "F12",
+          key: "F12",
+        },
+        expected: "Ctrl+F12",
+      },
+      {
+        event: {
+          ctrlKey: false,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+          code: "Space",
+          key: " ",
+        },
+        expected: "Alt+Space",
+      },
+      {
+        event: {
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: true,
+          metaKey: false,
+          code: "Backquote",
+          key: "~",
+        },
+        expected: "Ctrl+Shift+`",
+      },
+      {
+        event: {
+          ctrlKey: false,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+          code: "ArrowUp",
+          key: "ArrowUp",
+        },
+        expected: "Alt+Up",
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = formatHotkeyFromKeyboardEvent(tc.event);
+      expect(res).toEqual({ kind: "captured", hotkey: tc.expected });
+      if (res.kind === "captured") {
+        expect(validatePillHotkeyInput(res.hotkey), res.hotkey).toBeNull();
+      }
+    }
+  });
+
+  it("handles bare Escape cancel, lone modifiers, missing modifier, and unsupported keys", () => {
+    expect(
+      formatHotkeyFromKeyboardEvent({
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        code: "Escape",
+        key: "Escape",
+      }),
+    ).toEqual({ kind: "cancel" });
+
+    expect(
+      formatHotkeyFromKeyboardEvent({
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: false,
+        metaKey: false,
+        code: "AltLeft",
+        key: "Alt",
+      }),
+    ).toEqual({ kind: "modifiers_only", modifiers: ["Ctrl", "Alt"] });
+
+    expect(
+      formatHotkeyFromKeyboardEvent({
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        code: "KeyK",
+        key: "k",
+      }),
+    ).toEqual({ kind: "missing_modifier" });
+
+    expect(
+      formatHotkeyFromKeyboardEvent({
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        code: "CapsLock",
+        key: "CapsLock",
+      }),
+    ).toEqual({ kind: "unsupported_key" });
+  });
+});
+
+describe("border width helpers", () => {
+  it("clamps and parses custom pixel widths within 1..=8", () => {
+    expect(MIN_BORDER_WIDTH_PX).toBe(1);
+    expect(DEFAULT_BORDER_WIDTH_PX).toBe(2);
+    expect(MAX_BORDER_WIDTH_PX).toBe(8);
+
+    expect(clampBorderWidthPx(0)).toBe(1);
+    expect(clampBorderWidthPx(-3)).toBe(1);
+    expect(clampBorderWidthPx(1)).toBe(1);
+    expect(clampBorderWidthPx(5.4)).toBe(5);
+    expect(clampBorderWidthPx(8)).toBe(8);
+    expect(clampBorderWidthPx(99)).toBe(8);
+    expect(clampBorderWidthPx(Number.NaN)).toBe(2);
+
+    expect(parseBorderWidthInput("")).toBeNull();
+    expect(parseBorderWidthInput("abc")).toBeNull();
+    expect(parseBorderWidthInput("-2")).toBeNull();
+    expect(parseBorderWidthInput("0")).toBe(1);
+    expect(parseBorderWidthInput(" 6 ")).toBe(6);
+    expect(parseBorderWidthInput("20")).toBe(8);
   });
 });
 

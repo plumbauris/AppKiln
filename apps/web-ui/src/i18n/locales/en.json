@@ -164,8 +164,11 @@
       "description": "Show a subtle frame around managed app windows. Changes broadcast live to open runners.",
       "visibleLabel": "Show sandbox micro-border",
       "widthLabel": "Border width",
-      "width1px": "1px subtle",
-      "width2px": "2px crisp"
+      "widthInputLabel": "Border width in pixels",
+      "widthRangeHint": "Customize between {{min}}–{{max}} px.",
+      "decreaseWidth": "Decrease border width",
+      "increaseWidth": "Increase border width",
+      "resetWidth": "Default 2px"
     },
     "downloads": {
       "title": "App download folder",
@@ -200,7 +203,24 @@
       "autoTileHint": "Automatically tile the app and Companion window side-by-side when opened (saved preference for an upcoming release).",
       "hotkeyLabel": "Global open hotkey",
       "hotkeyHint": "Press from anywhere on Windows to open or focus the AppKiln home window.",
-      "hotkeyConflict": "Hotkey {{hotkey}} is already in use or failed to register. Choose another preset.",
+      "hotkeyRecordCta": "Record",
+      "hotkeyRecordAria": "Record global open hotkey, currently {{hotkey}}",
+      "hotkeyRecordingPrompt": "Press shortcut…",
+      "hotkeyRecordingHint": "Press any shortcut to save, or Esc to cancel. Use Type for Win-key combos.",
+      "hotkeyManualEdit": "Type",
+      "hotkeyManualLabel": "Custom global hotkey",
+      "hotkeyManualPlaceholder": "e.g. Alt+Shift+K or Win+Shift+K",
+      "hotkeyManualHint": "Combine Ctrl, Alt, Shift, or Win with letters, digits, Space, or function keys (e.g. Ctrl+Alt+P, Alt+F12).",
+      "hotkeySave": "Save",
+      "hotkeyResetDefault": "Reset",
+      "hotkeyErrors": {
+        "empty": "Enter a shortcut such as Alt+Shift+K.",
+        "missing_modifier": "Include at least one modifier key (Ctrl, Alt, Shift, or Win).",
+        "duplicate_modifier": "Remove duplicate modifier keys.",
+        "invalid_token": "Invalid format. Use Modifier+Key (for example Ctrl+Alt+P or Alt+Space).",
+        "unsupported_key": "Unsupported key. Use letters, digits, arrows, Space, or F1–F24."
+      },
+      "hotkeyConflict": "Hotkey {{hotkey}} is already in use or failed to register. Choose another shortcut.",
       "backdropWin11": "Host: Win11 native Acrylic/Mica backdrop",
       "backdropWin10": "Host: Win10 frosted fallback backdrop"
     },

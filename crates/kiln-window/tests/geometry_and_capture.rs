@@ -4,6 +4,7 @@ use kiln_window::{
     get_window_dpi, BorderStyle, BrowserErrorEntry, BrowserErrorKind, CaptureSource, DockSide,
     ElementRect, NativeWindowTracker, OverlayRunnerConfig, PickedElementInfo, RectPx,
     RunnerEventPayload, WebRunnerConfig, WindowBoundsSnapshot, WindowMode, WindowTrackerEvent,
+    MAX_BORDER_WIDTH_PX,
 };
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -149,8 +150,14 @@ fn overlay_and_web_runner_configs_validate_and_serialize_cli_args() {
     };
     assert!(bad.validate().is_err());
 
+    let max_border = OverlayRunnerConfig {
+        border_width_px: MAX_BORDER_WIDTH_PX,
+        ..overlay.clone()
+    };
+    max_border.validate().unwrap();
+
     let bad_border = OverlayRunnerConfig {
-        border_width_px: 5,
+        border_width_px: MAX_BORDER_WIDTH_PX + 1,
         ..overlay
     };
     assert!(bad_border.validate().is_err());
@@ -174,14 +181,16 @@ fn overlay_and_web_runner_configs_validate_and_serialize_cli_args() {
     assert!(!default_args.iter().any(|a| a == "--border-visible"));
 
     web.daemon_pipe = Some(r"\\.\pipe\appkilnd-web".into());
-    web.border_width_px = 4;
+    web.border_width_px = MAX_BORDER_WIDTH_PX;
     web.border_visible = false;
     web.validate().unwrap();
     let custom_args = web.to_cli_args();
     assert!(custom_args
         .windows(2)
         .any(|w| w == ["--pipe", r"\\.\pipe\appkilnd-web"]));
-    assert!(custom_args.windows(2).any(|w| w == ["--border-width", "4"]));
+    assert!(custom_args
+        .windows(2)
+        .any(|w| w == ["--border-width", &MAX_BORDER_WIDTH_PX.to_string()]));
     assert!(custom_args
         .windows(2)
         .any(|w| w == ["--border-visible", "false"]));

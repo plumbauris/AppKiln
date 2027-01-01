@@ -36,11 +36,35 @@ const DYNAMIC_CSS_VARS = [
 
 export const EVENT_THEME_UPDATED = "kiln://theme-updated";
 
+export const DEFAULT_PILL_HOTKEY = "Alt+Shift+K";
+
 export const PILL_HOTKEY_PRESETS = [
   "Alt+Shift+K",
   "Ctrl+Shift+K",
   "Alt+Space",
 ] as const;
+
+export const MIN_BORDER_WIDTH_PX = 1;
+export const DEFAULT_BORDER_WIDTH_PX = 2;
+export const MAX_BORDER_WIDTH_PX = 8;
+
+export function clampBorderWidthPx(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return DEFAULT_BORDER_WIDTH_PX;
+  }
+  return Math.min(
+    MAX_BORDER_WIDTH_PX,
+    Math.max(MIN_BORDER_WIDTH_PX, Math.round(raw)),
+  );
+}
+
+export function parseBorderWidthInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  return clampBorderWidthPx(Number(trimmed));
+}
 
 function defaultDocumentTarget(): ThemeStyleTarget | null {
   if (typeof document === "undefined") {
@@ -174,62 +198,78 @@ const MODIFIER_ALIASES: Record<string, string> = {
   meta: "win",
 };
 
-const NAMED_TRIGGER_KEYS = new Set([
-  "space",
-  "tab",
-  "enter",
-  "return",
-  "esc",
-  "escape",
-  "backspace",
-  "delete",
-  "del",
-  "insert",
-  "ins",
-  "home",
-  "end",
-  "pageup",
-  "pgup",
-  "pagedown",
-  "pgdn",
-  "up",
-  "down",
-  "left",
-  "right",
-  "backquote",
-  "grave",
-  "tilde",
-  "`",
-  "minus",
-  "-",
-  "equal",
-  "=",
-  "comma",
-  ",",
-  "period",
-  ".",
-  "slash",
-  "/",
-  "backslash",
-  "\\",
-  "semicolon",
-  ";",
-  "quote",
-  "'",
-  "bracketleft",
-  "[",
-  "bracketright",
-  "]",
-]);
+const CANONICAL_MODIFIER_ORDER = ["ctrl", "alt", "shift", "win"] as const;
 
-function isValidTriggerKey(lower: string): boolean {
-  if (/^[a-z0-9]$/.test(lower)) {
-    return true;
+const CANONICAL_MODIFIER_DISPLAY: Record<string, string> = {
+  ctrl: "Ctrl",
+  alt: "Alt",
+  shift: "Shift",
+  win: "Win",
+};
+
+const CANONICAL_NAMED_TRIGGER_KEYS: Record<string, string> = {
+  space: "Space",
+  tab: "Tab",
+  enter: "Enter",
+  return: "Enter",
+  esc: "Esc",
+  escape: "Esc",
+  backspace: "Backspace",
+  delete: "Delete",
+  del: "Delete",
+  insert: "Insert",
+  ins: "Insert",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pgup: "PageUp",
+  pagedown: "PageDown",
+  pgdn: "PageDown",
+  up: "Up",
+  down: "Down",
+  left: "Left",
+  right: "Right",
+  backquote: "`",
+  grave: "`",
+  tilde: "`",
+  "`": "`",
+  minus: "-",
+  "-": "-",
+  equal: "=",
+  "=": "=",
+  comma: ",",
+  ",": ",",
+  period: ".",
+  ".": ".",
+  slash: "/",
+  "/": "/",
+  backslash: "\\",
+  "\\": "\\",
+  semicolon: ";",
+  ";": ";",
+  quote: "'",
+  "'": "'",
+  bracketleft: "[",
+  "[": "[",
+  bracketright: "]",
+  "]": "]",
+};
+
+function canonicalizeTriggerKey(lower: string): string | null {
+  if (/^[a-z]$/.test(lower)) {
+    return lower.toUpperCase();
+  }
+  if (/^[0-9]$/.test(lower)) {
+    return lower;
   }
   if (/^f([1-9]|1[0-9]|2[0-4])$/.test(lower)) {
-    return true;
+    return lower.toUpperCase();
   }
-  return NAMED_TRIGGER_KEYS.has(lower);
+  return CANONICAL_NAMED_TRIGGER_KEYS[lower] ?? null;
+}
+
+function isValidTriggerKey(lower: string): boolean {
+  return canonicalizeTriggerKey(lower) !== null;
 }
 
 /**
@@ -274,6 +314,167 @@ export function validatePillHotkeyInput(raw: string): PillHotkeyValidationError 
   }
 
   return null;
+}
+
+/**
+ * Normalizes a valid hotkey string into canonical modifier order and key casing
+ * (e.g. `"shift + ctrl + k"` -> `"Ctrl+Shift+K"`). Invalid inputs return trimmed.
+ */
+export function normalizePillHotkeyInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (validatePillHotkeyInput(trimmed) !== null) {
+    return trimmed;
+  }
+
+  const seenModifiers = new Set<string>();
+  let trigger = "";
+
+  for (const rawPart of trimmed.split("+")) {
+    const lower = rawPart.trim().toLowerCase();
+    const canonicalMod = MODIFIER_ALIASES[lower];
+    if (canonicalMod) {
+      seenModifiers.add(canonicalMod);
+    } else {
+      trigger = canonicalizeTriggerKey(lower) ?? rawPart.trim();
+    }
+  }
+
+  const orderedMods = CANONICAL_MODIFIER_ORDER.filter((m) =>
+    seenModifiers.has(m),
+  ).map((m) => CANONICAL_MODIFIER_DISPLAY[m]);
+
+  return [...orderedMods, trigger].join("+");
+}
+
+export interface HotkeyKeyboardEventLike {
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+  code: string;
+  key: string;
+}
+
+export type HotkeyCaptureResult =
+  | { kind: "cancel" }
+  | { kind: "modifiers_only"; modifiers: string[] }
+  | { kind: "missing_modifier" }
+  | { kind: "unsupported_key" }
+  | { kind: "captured"; hotkey: string };
+
+const LONE_MODIFIER_CODES = new Set([
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+]);
+
+const LONE_MODIFIER_KEYS = new Set([
+  "Control",
+  "Alt",
+  "Shift",
+  "Meta",
+  "OS",
+  "AltGraph",
+]);
+
+const CODE_TO_TRIGGER_KEY: Record<string, string> = {
+  Space: "Space",
+  Tab: "Tab",
+  Enter: "Enter",
+  Escape: "Esc",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Insert: "Insert",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  BracketLeft: "[",
+  BracketRight: "]",
+};
+
+function mapKeyboardCodeToTriggerKey(code: string): string | null {
+  if (/^Key[A-Z]$/.test(code)) {
+    return code.slice(3);
+  }
+  if (/^Digit[0-9]$/.test(code)) {
+    return code.slice(5);
+  }
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) {
+    return code;
+  }
+  return CODE_TO_TRIGGER_KEY[code] ?? null;
+}
+
+function mapFallbackKeyToTriggerKey(key: string): string | null {
+  if (key === " ") {
+    return "Space";
+  }
+  if (key.startsWith("Arrow")) {
+    return canonicalizeTriggerKey(key.slice(5).toLowerCase());
+  }
+  return canonicalizeTriggerKey(key.toLowerCase());
+}
+
+/**
+ * Converts a browser `KeyboardEvent` into a canonical Win32 hotkey string
+ * compatible with `validatePillHotkeyInput` and `appkiln-studio::pill::parse_hotkey`.
+ */
+export function formatHotkeyFromKeyboardEvent(
+  event: HotkeyKeyboardEventLike,
+): HotkeyCaptureResult {
+  const modifiers: string[] = [];
+  if (event.ctrlKey) modifiers.push("Ctrl");
+  if (event.altKey) modifiers.push("Alt");
+  if (event.shiftKey) modifiers.push("Shift");
+  if (event.metaKey) modifiers.push("Win");
+
+  const code = event.code || "";
+  const key = event.key || "";
+
+  if (LONE_MODIFIER_CODES.has(code) || LONE_MODIFIER_KEYS.has(key)) {
+    return { kind: "modifiers_only", modifiers };
+  }
+
+  if ((code === "Escape" || key === "Escape") && modifiers.length === 0) {
+    return { kind: "cancel" };
+  }
+
+  const trigger = code
+    ? mapKeyboardCodeToTriggerKey(code)
+    : mapFallbackKeyToTriggerKey(key);
+
+  if (!trigger) {
+    return { kind: "unsupported_key" };
+  }
+  if (modifiers.length === 0) {
+    return { kind: "missing_modifier" };
+  }
+
+  return {
+    kind: "captured",
+    hotkey: [...modifiers, trigger].join("+"),
+  };
 }
 
 export interface ThemeSubscriptionDeps {

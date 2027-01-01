@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AiProviderForm } from "./AiProviderForm";
 import { DiskSaverPanel } from "./DiskSaverPanel";
@@ -44,7 +45,17 @@ import type {
   ThemeMode,
   ThemeTokensResponse,
 } from "../lib/kilnApi";
-import { PILL_HOTKEY_PRESETS } from "../lib/theme";
+import {
+  DEFAULT_BORDER_WIDTH_PX,
+  DEFAULT_PILL_HOTKEY,
+  MAX_BORDER_WIDTH_PX,
+  MIN_BORDER_WIDTH_PX,
+  clampBorderWidthPx,
+  formatHotkeyFromKeyboardEvent,
+  normalizePillHotkeyInput,
+  parseBorderWidthInput,
+  validatePillHotkeyInput,
+} from "../lib/theme";
 
 export interface SettingsViewProps {
   activeSection: SettingsSection;
@@ -101,11 +112,31 @@ export function SettingsView({
   const mountedRef = useRef(true);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const borderSaveTimerRef = useRef<number | null>(null);
+  const borderPendingWidthRef = useRef<number | null>(null);
+  const hotkeyInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hotkeyInputId = useId();
+  const hotkeyHintId = useId();
+  const hotkeyErrorId = useId();
+  const borderSliderId = useId();
+  const borderInputId = useId();
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [switchingLang, setSwitchingLang] = useState(false);
   const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir ?? "");
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [heldModifiers, setHeldModifiers] = useState<string[]>([]);
+  const [editingHotkeyText, setEditingHotkeyText] = useState(false);
+  const [hotkeyTextDraft, setHotkeyTextDraft] = useState(settings.pillHotkey);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [borderWidthDraft, setBorderWidthDraft] = useState(() =>
+    clampBorderWidthPx(settings.borderWidthPx),
+  );
+  const [borderWidthText, setBorderWidthText] = useState(() =>
+    String(clampBorderWidthPx(settings.borderWidthPx)),
+  );
   const [refreshingWallpaper, setRefreshingWallpaper] = useState(false);
   const [installingRuntime, setInstallingRuntime] = useState<RuntimeKind | null>(null);
   const [launchingDemo, setLaunchingDemo] = useState(false);
@@ -119,12 +150,43 @@ export function SettingsView({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (borderSaveTimerRef.current !== null) {
+        window.clearTimeout(borderSaveTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
     setDownloadDirDraft(settings.downloadDir ?? "");
   }, [settings.downloadDir]);
+
+  useEffect(() => {
+    const clamped = clampBorderWidthPx(settings.borderWidthPx);
+    setBorderWidthDraft(clamped);
+    setBorderWidthText(String(clamped));
+  }, [settings.borderWidthPx]);
+
+  useEffect(() => {
+    if (!editingHotkeyText) {
+      setHotkeyTextDraft(settings.pillHotkey);
+    }
+  }, [settings.pillHotkey, editingHotkeyText]);
+
+  useEffect(() => {
+    if (activeSection !== "appearance") {
+      setRecordingHotkey(false);
+      setHeldModifiers([]);
+      setEditingHotkeyText(false);
+      setHotkeyError(null);
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    if (editingHotkeyText) {
+      hotkeyInputRef.current?.focus();
+      hotkeyInputRef.current?.select();
+    }
+  }, [editingHotkeyText]);
 
   useEffect(() => {
     if (contentScrollRef.current) {
@@ -134,23 +196,26 @@ export function SettingsView({
 
   const aiKeyConfigured = hasConfiguredAiKey(settings, configuredSecretKeys);
 
-  async function runPrefUpdate(task: () => Promise<Settings>, after?: (next: Settings) => void) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await task();
-      onSettingsChange(next);
-      after?.(next);
-    } catch (err) {
-      if (mountedRef.current) {
-        setActionError(extractErrorMessage(err));
+  const runPrefUpdate = useCallback(
+    async (task: () => Promise<Settings>, after?: (next: Settings) => void) => {
+      setActionError(null);
+      setSavingPrefs(true);
+      try {
+        const next = await task();
+        onSettingsChange(next);
+        after?.(next);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setSavingPrefs(false);
+        }
       }
-    } finally {
-      if (mountedRef.current) {
-        setSavingPrefs(false);
-      }
-    }
-  }
+    },
+    [onSettingsChange],
+  );
 
   async function handleLanguageClick(nextLang: SupportedLocale) {
     if (switchingLang || nextLang === currentLocale) return;
@@ -262,16 +327,223 @@ export function SettingsView({
     void runPrefUpdate(() => saveSettings({ autoTileCompanion: checked }));
   }
 
-  function handlePillHotkeyPreset(preset: string) {
-    void runPrefUpdate(() => saveSettings({ pillHotkey: preset }));
+  const commitPillHotkey = useCallback(
+    (hotkey: string) => {
+      const normalized = normalizePillHotkeyInput(hotkey);
+      setHotkeyError(null);
+      setRecordingHotkey(false);
+      setHeldModifiers([]);
+      setEditingHotkeyText(false);
+      if (normalized === settings.pillHotkey) {
+        return;
+      }
+      void runPrefUpdate(() => saveSettings({ pillHotkey: normalized }));
+    },
+    [runPrefUpdate, settings.pillHotkey],
+  );
+
+  useEffect(() => {
+    if (!recordingHotkey) return;
+
+    const readHeldModifiers = (event: KeyboardEvent) => {
+      const mods: string[] = [];
+      if (event.ctrlKey) mods.push("Ctrl");
+      if (event.altKey) mods.push("Alt");
+      if (event.shiftKey) mods.push("Shift");
+      if (event.metaKey) mods.push("Win");
+      return mods;
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+
+      const res = formatHotkeyFromKeyboardEvent({
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+        code: event.code,
+        key: event.key,
+      });
+
+      if (res.kind === "cancel") {
+        setRecordingHotkey(false);
+        setHeldModifiers([]);
+        setHotkeyError(null);
+        return;
+      }
+      if (res.kind === "modifiers_only") {
+        setHeldModifiers(res.modifiers);
+        setHotkeyError(null);
+        return;
+      }
+      if (res.kind === "missing_modifier") {
+        setHeldModifiers([]);
+        setHotkeyError(t("dashboard.desktop.hotkeyErrors.missing_modifier"));
+        return;
+      }
+      if (res.kind === "unsupported_key") {
+        setHeldModifiers(readHeldModifiers(event));
+        setHotkeyError(t("dashboard.desktop.hotkeyErrors.unsupported_key"));
+        return;
+      }
+      commitPillHotkey(res.hotkey);
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      setHeldModifiers(readHeldModifiers(event));
+    };
+
+    const onWindowBlur = () => {
+      setRecordingHotkey(false);
+      setHeldModifiers([]);
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [recordingHotkey, commitPillHotkey, t]);
+
+  function handleStartHotkeyRecord() {
+    if (savingPrefs) return;
+    setEditingHotkeyText(false);
+    setHotkeyError(null);
+    setHeldModifiers([]);
+    setRecordingHotkey((prev) => !prev);
+  }
+
+  function handleStartHotkeyManualEdit() {
+    if (savingPrefs) return;
+    setRecordingHotkey(false);
+    setHeldModifiers([]);
+    setHotkeyError(null);
+    setHotkeyTextDraft(settings.pillHotkey);
+    setEditingHotkeyText(true);
+  }
+
+  function handleCancelHotkeyManualEdit() {
+    setEditingHotkeyText(false);
+    setHotkeyError(null);
+    setHotkeyTextDraft(settings.pillHotkey);
+  }
+
+  function handleSubmitHotkeyManualEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const validationErr = validatePillHotkeyInput(hotkeyTextDraft);
+    if (validationErr) {
+      setHotkeyError(t(`dashboard.desktop.hotkeyErrors.${validationErr}`));
+      hotkeyInputRef.current?.focus();
+      return;
+    }
+    commitPillHotkey(hotkeyTextDraft);
+  }
+
+  function handleHotkeyManualKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleCancelHotkeyManualEdit();
+    }
   }
 
   function handleBorderVisibleToggle(checked: boolean) {
     void runPrefUpdate(() => saveSettings({ borderVisible: checked }));
   }
 
-  function handleBorderWidthChange(widthPx: 1 | 2) {
-    void runPrefUpdate(() => saveSettings({ borderWidthPx: widthPx }));
+  const commitBorderWidth = useCallback(
+    (nextWidth: number) => {
+      if (borderSaveTimerRef.current !== null) {
+        window.clearTimeout(borderSaveTimerRef.current);
+        borderSaveTimerRef.current = null;
+      }
+      borderPendingWidthRef.current = null;
+      const clamped = clampBorderWidthPx(nextWidth);
+      setBorderWidthDraft(clamped);
+      setBorderWidthText(String(clamped));
+      if (clamped === clampBorderWidthPx(settings.borderWidthPx)) {
+        return;
+      }
+      void runPrefUpdate(() => saveSettings({ borderWidthPx: clamped }));
+    },
+    [runPrefUpdate, settings.borderWidthPx],
+  );
+
+  function scheduleBorderWidthCommit(nextWidth: number) {
+    const clamped = clampBorderWidthPx(nextWidth);
+    setBorderWidthDraft(clamped);
+    setBorderWidthText(String(clamped));
+    borderPendingWidthRef.current = clamped;
+    if (borderSaveTimerRef.current !== null) {
+      window.clearTimeout(borderSaveTimerRef.current);
+    }
+    borderSaveTimerRef.current = window.setTimeout(() => {
+      borderSaveTimerRef.current = null;
+      const pending = borderPendingWidthRef.current;
+      if (pending !== null) {
+        commitBorderWidth(pending);
+      }
+    }, 160);
+  }
+
+  function flushPendingBorderWidth() {
+    if (borderPendingWidthRef.current !== null) {
+      commitBorderWidth(borderPendingWidthRef.current);
+    }
+  }
+
+  function handleBorderTextChange(raw: string) {
+    const cleaned = raw.replace(/[^\d]/g, "").slice(0, 2);
+    setBorderWidthText(cleaned);
+    const parsed = parseBorderWidthInput(cleaned);
+    if (parsed !== null) {
+      setBorderWidthDraft(parsed);
+    }
+  }
+
+  function handleBorderTextCommit() {
+    const parsed = parseBorderWidthInput(borderWidthText);
+    if (parsed === null) {
+      const current = clampBorderWidthPx(settings.borderWidthPx);
+      setBorderWidthDraft(current);
+      setBorderWidthText(String(current));
+      return;
+    }
+    commitBorderWidth(parsed);
+  }
+
+  function handleBorderTextKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleBorderTextCommit();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      const current = clampBorderWidthPx(settings.borderWidthPx);
+      setBorderWidthDraft(current);
+      setBorderWidthText(String(current));
+      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      commitBorderWidth(borderWidthDraft + 1);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      commitBorderWidth(borderWidthDraft - 1);
+    }
   }
 
   async function handleInstallRuntime(kind: RuntimeKind) {
@@ -877,34 +1149,201 @@ export function SettingsView({
 
                 <div className="space-y-2 border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <h3 className="text-xs font-semibold">{t("dashboard.desktop.hotkeyLabel")}</h3>
                       <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
                         {t("dashboard.desktop.hotkeyHint")}
                       </p>
                     </div>
-                    <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
-                      <legend className="visually-hidden">
-                        {t("dashboard.desktop.hotkeyLabel")}
-                      </legend>
-                      {PILL_HOTKEY_PRESETS.map((preset) => {
-                        const active = settings.pillHotkey === preset;
-                        return (
+
+                    {!editingHotkeyText ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={savingPrefs}
+                          aria-pressed={recordingHotkey}
+                          aria-label={
+                            recordingHotkey
+                              ? t("dashboard.desktop.hotkeyRecordingPrompt")
+                              : t("dashboard.desktop.hotkeyRecordAria", {
+                                  hotkey: settings.pillHotkey,
+                                })
+                          }
+                          onClick={handleStartHotkeyRecord}
+                          className="font-mono-tech inline-flex min-h-9 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={
+                            recordingHotkey
+                              ? {
+                                  backgroundColor: "var(--kiln-accent-soft)",
+                                  borderColor: "var(--kiln-accent)",
+                                  color: "var(--kiln-accent)",
+                                  boxShadow:
+                                    "0 0 0 2px color-mix(in oklab, var(--kiln-accent) 22%, transparent)",
+                                }
+                              : {
+                                  backgroundColor: "var(--kiln-bg)",
+                                  borderColor: "var(--kiln-border-strong)",
+                                  color: "var(--kiln-ink)",
+                                }
+                          }
+                        >
+                          {recordingHotkey ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="h-2 w-2 rounded-full motion-safe:animate-pulse"
+                                style={{ backgroundColor: "var(--kiln-accent)" }}
+                              />
+                              <span>
+                                {heldModifiers.length > 0
+                                  ? `${heldModifiers.join("+")}+…`
+                                  : t("dashboard.desktop.hotkeyRecordingPrompt")}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span>{settings.pillHotkey}</span>
+                              <span
+                                className="rounded px-1.5 py-0.5 font-sans text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--kiln-surface-muted)",
+                                  color: "var(--kiln-ink-muted)",
+                                }}
+                              >
+                                {t("dashboard.desktop.hotkeyRecordCta")}
+                              </span>
+                            </>
+                          )}
+                        </button>
+
+                        {recordingHotkey ? (
                           <button
-                            key={preset}
                             type="button"
-                            disabled={savingPrefs}
-                            aria-pressed={active}
-                            onClick={() => handlePillHotkeyPreset(preset)}
-                            className="font-mono-tech min-h-9 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
-                            style={toggleBtnStyle(active)}
+                            onClick={() => {
+                              setRecordingHotkey(false);
+                              setHeldModifiers([]);
+                              setHotkeyError(null);
+                            }}
+                            className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+                            style={{
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              borderColor: "var(--kiln-border)",
+                              color: "var(--kiln-ink)",
+                            }}
                           >
-                            {preset}
+                            {t("common.cancel")}
                           </button>
-                        );
-                      })}
-                    </fieldset>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={savingPrefs}
+                              onClick={handleStartHotkeyManualEdit}
+                              className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                              style={{
+                                backgroundColor: "var(--kiln-surface-muted)",
+                                borderColor: "var(--kiln-border)",
+                                color: "var(--kiln-ink)",
+                              }}
+                            >
+                              {t("dashboard.desktop.hotkeyManualEdit")}
+                            </button>
+
+                            {settings.pillHotkey !== DEFAULT_PILL_HOTKEY && (
+                              <button
+                                type="button"
+                                disabled={savingPrefs}
+                                onClick={() => commitPillHotkey(DEFAULT_PILL_HOTKEY)}
+                                className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                                style={{
+                                  backgroundColor: "var(--kiln-surface-muted)",
+                                  borderColor: "var(--kiln-border)",
+                                  color: "var(--kiln-ink-muted)",
+                                }}
+                              >
+                                {t("dashboard.desktop.hotkeyResetDefault")}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={handleSubmitHotkeyManualEdit}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <label htmlFor={hotkeyInputId} className="visually-hidden">
+                          {t("dashboard.desktop.hotkeyManualLabel")}
+                        </label>
+                        <input
+                          ref={hotkeyInputRef}
+                          id={hotkeyInputId}
+                          type="text"
+                          value={hotkeyTextDraft}
+                          disabled={savingPrefs}
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          placeholder={t("dashboard.desktop.hotkeyManualPlaceholder")}
+                          aria-invalid={hotkeyError ? "true" : undefined}
+                          aria-describedby={
+                            hotkeyError ? `${hotkeyHintId} ${hotkeyErrorId}` : hotkeyHintId
+                          }
+                          onChange={(e) => {
+                            setHotkeyTextDraft(e.target.value);
+                            if (hotkeyError) setHotkeyError(null);
+                          }}
+                          onKeyDown={handleHotkeyManualKeyDown}
+                          className="kiln-input font-mono-tech min-h-9 w-48 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingPrefs}
+                          className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          style={toggleBtnStyle(true)}
+                        >
+                          {t("dashboard.desktop.hotkeySave")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingPrefs}
+                          onClick={handleCancelHotkeyManualEdit}
+                          className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
+                          style={{
+                            backgroundColor: "var(--kiln-surface-muted)",
+                            borderColor: "var(--kiln-border)",
+                            color: "var(--kiln-ink)",
+                          }}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                      </form>
+                    )}
                   </div>
+
+                  {(recordingHotkey || editingHotkeyText) && (
+                    <p
+                      id={hotkeyHintId}
+                      className="text-[11px]"
+                      style={{ color: "var(--kiln-ink-muted)" }}
+                    >
+                      {recordingHotkey
+                        ? t("dashboard.desktop.hotkeyRecordingHint")
+                        : t("dashboard.desktop.hotkeyManualHint")}
+                    </p>
+                  )}
+
+                  {hotkeyError && (
+                    <p
+                      id={hotkeyErrorId}
+                      role="alert"
+                      className="text-xs font-medium"
+                      style={{ color: "var(--kiln-danger)" }}
+                    >
+                      {hotkeyError}
+                    </p>
+                  )}
 
                   {settings.pillEnabled && pillState && !pillState.hotkey_registered && (
                     <div
@@ -933,7 +1372,11 @@ export function SettingsView({
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold">{t("dashboard.border.title")}</h2>
                     <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-                      {t("dashboard.border.description")}
+                      {t("dashboard.border.description")}{" "}
+                      {t("dashboard.border.widthRangeHint", {
+                        min: MIN_BORDER_WIDTH_PX,
+                        max: MAX_BORDER_WIDTH_PX,
+                      })}
                     </p>
                   </div>
 
@@ -950,27 +1393,126 @@ export function SettingsView({
                       <span>{t("dashboard.border.visibleLabel")}</span>
                     </label>
 
-                    <fieldset className="flex items-center gap-1.5 border-0 p-0">
-                      <legend className="visually-hidden">
+                    <div
+                      className="flex flex-wrap items-center gap-2.5"
+                      style={{ opacity: settings.borderVisible ? 1 : 0.55 }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-6 w-5 items-center justify-center"
+                      >
+                        <span
+                          className="w-full rounded-full transition-all"
+                          style={{
+                            height: `${borderWidthDraft}px`,
+                            backgroundColor: settings.borderVisible
+                              ? "var(--kiln-accent)"
+                              : "var(--kiln-border-strong)",
+                          }}
+                        />
+                      </span>
+
+                      <label htmlFor={borderSliderId} className="visually-hidden">
                         {t("dashboard.border.widthLabel")}
-                      </legend>
-                      {([1, 2] as const).map((widthPx) => {
-                        const active = settings.borderWidthPx === widthPx;
-                        return (
-                          <button
-                            key={widthPx}
-                            type="button"
-                            disabled={savingPrefs || !settings.borderVisible}
-                            aria-pressed={active}
-                            onClick={() => handleBorderWidthChange(widthPx)}
-                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
-                            style={toggleBtnStyle(active)}
-                          >
-                            {t(`dashboard.border.width${widthPx}px`)}
-                          </button>
-                        );
-                      })}
-                    </fieldset>
+                      </label>
+                      <input
+                        id={borderSliderId}
+                        type="range"
+                        min={MIN_BORDER_WIDTH_PX}
+                        max={MAX_BORDER_WIDTH_PX}
+                        step={1}
+                        value={borderWidthDraft}
+                        disabled={savingPrefs || !settings.borderVisible}
+                        aria-valuetext={`${borderWidthDraft}px`}
+                        onChange={(e) => scheduleBorderWidthCommit(Number(e.target.value))}
+                        onPointerUp={flushPendingBorderWidth}
+                        onBlur={flushPendingBorderWidth}
+                        className="kiln-slider w-24 sm:w-28"
+                        style={
+                          {
+                            "--attr-min": MIN_BORDER_WIDTH_PX,
+                            "--attr-max": MAX_BORDER_WIDTH_PX,
+                            "--control-value": borderWidthDraft,
+                          } as CSSProperties
+                        }
+                      />
+
+                      <div className="kiln-stepper-shell inline-flex min-h-9 items-center overflow-hidden rounded-lg">
+                        <button
+                          type="button"
+                          disabled={
+                            savingPrefs ||
+                            !settings.borderVisible ||
+                            borderWidthDraft <= MIN_BORDER_WIDTH_PX
+                          }
+                          aria-label={t("dashboard.border.decreaseWidth")}
+                          onClick={() => commitBorderWidth(borderWidthDraft - 1)}
+                          className="inline-flex h-9 w-8 items-center justify-center border-r text-sm font-semibold transition disabled:opacity-40"
+                          style={{
+                            borderColor: "var(--kiln-border)",
+                            color: "var(--kiln-ink)",
+                          }}
+                        >
+                          −
+                        </button>
+                        <label htmlFor={borderInputId} className="visually-hidden">
+                          {t("dashboard.border.widthInputLabel")}
+                        </label>
+                        <input
+                          id={borderInputId}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          disabled={savingPrefs || !settings.borderVisible}
+                          value={borderWidthText}
+                          onChange={(e) => handleBorderTextChange(e.target.value)}
+                          onBlur={handleBorderTextCommit}
+                          onKeyDown={handleBorderTextKeyDown}
+                          className="font-mono-tech h-9 w-9 bg-transparent text-center text-xs font-semibold disabled:cursor-not-allowed"
+                          style={{ color: "var(--kiln-ink)" }}
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="font-mono-tech pr-2 text-[11px]"
+                          style={{ color: "var(--kiln-ink-muted)" }}
+                        >
+                          px
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            savingPrefs ||
+                            !settings.borderVisible ||
+                            borderWidthDraft >= MAX_BORDER_WIDTH_PX
+                          }
+                          aria-label={t("dashboard.border.increaseWidth")}
+                          onClick={() => commitBorderWidth(borderWidthDraft + 1)}
+                          className="inline-flex h-9 w-8 items-center justify-center border-l text-sm font-semibold transition disabled:opacity-40"
+                          style={{
+                            borderColor: "var(--kiln-border)",
+                            color: "var(--kiln-ink)",
+                          }}
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      {borderWidthDraft !== DEFAULT_BORDER_WIDTH_PX && (
+                        <button
+                          type="button"
+                          disabled={savingPrefs || !settings.borderVisible}
+                          onClick={() => commitBorderWidth(DEFAULT_BORDER_WIDTH_PX)}
+                          className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50"
+                          style={{
+                            backgroundColor: "var(--kiln-surface-muted)",
+                            borderColor: "var(--kiln-border)",
+                            color: "var(--kiln-ink-muted)",
+                          }}
+                        >
+                          {t("dashboard.border.resetWidth")}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </section>

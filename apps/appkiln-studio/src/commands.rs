@@ -625,6 +625,9 @@ pub async fn save_settings(
     pill: State<'_, Arc<PillWindowController>>,
     settings: Value,
 ) -> Result<Settings, String> {
+    if let Some(raw_hotkey) = settings.get("pillHotkey").and_then(Value::as_str) {
+        crate::pill::parse_hotkey(raw_hotkey)?;
+    }
     let val = rpc_call(&state, "update_settings", settings).await?;
     let next: Settings =
         serde_json::from_value(val).map_err(|e| format!("invalid settings payload: {e}"))?;

@@ -3,8 +3,9 @@
   if (Object.prototype.hasOwnProperty.call(window, "__kilnApplyCmd")) return;
 
   const NONCE = "__KILN_NONCE__";
+  const MAX_BORDER_WIDTH = Math.max(1, Number("__KILN_MAX_BORDER_WIDTH__") || 8);
   let borderVisible = __KILN_BORDER_VISIBLE__;
-  let borderWidth = Math.max(1, Math.min(4, Number("__KILN_BORDER_WIDTH__") || 2));
+  let borderWidth = Math.max(1, Math.min(MAX_BORDER_WIDTH, Number("__KILN_BORDER_WIDTH__") || 2));
 
   const MAX_MSG_LEN = 1024;
   const MAX_TEXT_LEN = 200;
@@ -777,7 +778,7 @@
       }
       if (cmd.type === "set_border_style") {
         borderVisible = Boolean(cmd.visible);
-        borderWidth = Math.max(1, Math.min(4, Number(cmd.width_px) || borderWidth));
+        borderWidth = Math.max(1, Math.min(MAX_BORDER_WIDTH, Number(cmd.width_px) || borderWidth));
         ensureMounted();
         applyBorder();
         return true;

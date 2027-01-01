@@ -939,3 +939,58 @@ async fn retry_onboarding_restarts_incomplete_app_and_rejects_ready_or_missing()
 
     shutdown_daemon(client, daemon, daemon_pid).await;
 }
+
+#[tokio::test]
+async fn update_settings_clamps_custom_border_width_and_rejects_blank_hotkey() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local_app_data = tmp.path().join("LocalAppData");
+    let root = tmp.path().join("Kiln");
+    let kiln_root = KilnRoot::new(root.clone()).unwrap();
+    kiln_root.ensure_layout().unwrap();
+
+    let pipe = unique_pipe("custom-hotkey-border");
+    let daemon = spawn_daemon(&pipe, Some(&root), &local_app_data, None, 20);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let status = client.call("get_status", json!({})).await.unwrap();
+    let daemon_pid = status["pid"].as_u64().unwrap() as u32;
+
+    // Valid custom hotkey & widened border width (6px) persist cleanly.
+    let updated = client
+        .call(
+            "update_settings",
+            json!({ "pillHotkey": "  Ctrl+Alt+P  ", "borderWidthPx": 6 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["pillHotkey"], "Ctrl+Alt+P");
+    assert_eq!(updated["borderWidthPx"], 6);
+
+    // Out-of-bounds border widths clamp into 1..=8.
+    let clamped_high = client
+        .call("update_settings", json!({ "borderWidthPx": 99 }))
+        .await
+        .unwrap();
+    assert_eq!(clamped_high["borderWidthPx"], 8);
+
+    let clamped_low = client
+        .call("update_settings", json!({ "borderWidthPx": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(clamped_low["borderWidthPx"], 1);
+
+    // Blank pillHotkey is rejected without mutating saved hotkey.
+    let blank_err = client
+        .call("update_settings", json!({ "pillHotkey": "   " }))
+        .await
+        .unwrap_err();
+    assert!(
+        blank_err.to_string().contains("pillHotkey must not be empty"),
+        "unexpected blank hotkey error: {blank_err}"
+    );
+    let after = client.call("get_settings", json!({})).await.unwrap();
+    assert_eq!(after["pillHotkey"], "Ctrl+Alt+P");
+
+    shutdown_daemon(client, daemon, daemon_pid).await;
+}
