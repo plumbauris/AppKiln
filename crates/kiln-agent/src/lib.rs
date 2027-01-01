@@ -8,6 +8,7 @@ pub mod policy;
 pub mod provider;
 pub mod recipes;
 pub mod scanner;
+pub mod studio_assistant;
 pub mod tools;
 
 pub use backend::AgentBackend;
@@ -44,4 +45,10 @@ pub use recipes::{
     find_curated_recipe, list_curated_recipes, parse_catalog_json, CuratedRecipeInfo,
 };
 pub use scanner::{scan_workspace, CompatibilityVerdict, ScanReport, SupportTier};
+pub use studio_assistant::{
+    StudioAppSandboxTarget, StudioAppSnapshotRef, StudioAssistantConfig, StudioAssistantDeps,
+    StudioAssistantEvent, StudioAssistantEventSink, StudioAssistantOrchestrator,
+    StudioAssistantTurnOutcome, StudioAssistantTurnRequest, StudioHostActions,
+    StudioImportAppRequest, StudioScopedApprovalPrompter, StudioStartedJobRef,
+};
 pub use tools::{BeforeFirstWriteHook, WorkspaceToolbox};
