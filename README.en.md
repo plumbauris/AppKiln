@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Version](https://img.shields.io/badge/Release-v0.2.1-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v0.2.2-green.svg)](./CHANGELOG.md)
 
 [简体中文](./README.md) | **English**
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.2.1 hardens three-protocol AI streaming/thinking replay and BYOK proxy forwarding, passes real-machine end-to-end verification across all 7 curated recipes + 2 blank templates, and adds local CLI bridging for Claude Code, OpenAI Codex, and Google Gemini CLIs.** Run `pnpm run bundle:nsis` on Windows to build a per-user NSIS installer and `SHA256SUMS.txt` locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
+> **AppKiln v0.2.2 ships M7 Smart Auto-Tile Pair for Companion windows with safe layout restoration, expands the Curated Gallery to 13 live-verified permissive open-source recipes, and adds automated Windows CI & dual-channel GitHub Release workflows.** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/AppKiln/releases) or run `pnpm run bundle:nsis` locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
 
 ## What Is AppKiln?
 

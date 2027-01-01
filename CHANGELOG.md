@@ -3,6 +3,36 @@
 All notable changes to **AppKiln（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
 
+## [0.2.2] - 2027-01-02
+
+### 中文摘要
+
+AppKiln v0.2.2 功能完善与精选扩充版，聚焦 **M7 智能双窗临时并排、精选开源工坊扩充至 13 个真机验收配方，以及自动化 CI 与双渠道发版流水线**：
+
+- **M7 伴生窗智能双窗临时并排（Auto-Tile Pair）与安全还原**：
+  - 正式激活设置项 `autoTileCompanion`（默认开启）：当目标应用最大化或屏幕两侧不足以无遮挡贴靠伴生窗时，若显示器工作区满足最小宽度（`480dp + 340dp + 8dp` 间距 + 边距），自动温和还原最大化状态并将目标窗（约 66% 宽）与伴生窗（约 34% 宽，钳制在 `360–460 dp`）临时并排平铺，精准补偿 Windows DWM 隐形缩放边框。
+  - 关闭伴生窗、切换改造目标或 Studio 正常退出时，校验目标 `HWND`、所属 PID 及 `±24px` 位移容差后调用 `SetWindowPlacement` 精确还原原位（含恢复原本的最大化状态）；若用户在伴生期间手动拖动或缩放过目标窗，自动放弃还原以尊重用户排版。
+  - 扩展 `CompanionWindowState` 返回 `auto_tiled`，伴生窗顶栏同步展示「双窗并排」状态标识。
+- **精选工坊扩充至 13 个宽松协议开源配方（全部 6 个新配方真机全链路固化验收通过）**：
+  - 新增 `regex-vis`（MIT，正则可视化编辑器，静态构建秒启）、`svgomg`（MIT，可视化 SVG 压缩工坊，静态构建秒启）、`icones`（MIT，离线百套开源图标检索台，静态构建秒启）、`datasette`（Apache-2.0，本地 SQLite 数据探索与 JSON/CSV 发布台）、`sqlite-web`（MIT，轻量 SQLite 可视化管理器）及 `ttkbootstrap-showcase`（MIT，30+ 现代主题 Python 原生桌面组件集）。
+  - 同步放行绿灯白名单 `pnpm exec vite build`（与 `npx --no-install vite build` 对齐），解决部分上游 `package.json` 含类 Unix 环境变量前缀导致 Windows 静态构建被拦截的问题。
+- **GitHub Actions 自动化 CI 与双渠道自动发版**：
+  - 新增 `.github/workflows/ci.yml`（Windows x64 自动化 Web UI 测试/构建与全工作区 Rust 测试）与 `.github/workflows/release.yml`（推送 `v*` 标签自动校验版本号一致性、运行核心测试、打包 NSIS 安装包 + `SHA256SUMS.txt`、自动提取 `CHANGELOG.md` 对应章节并根据 SemVer 预发布后缀区分正式版 `Latest` 与预览版 `Pre-release`）。
+
+### English Summary
+
+AppKiln v0.2.2 feature and curated gallery release, delivering **M7 Smart Auto-Tile Pair, 6 newly live-verified permissive curated recipes (13 total), and automated Windows CI & dual-channel GitHub Releases**:
+
+- **M7 Smart Auto-Tile Pair & Safe Layout Restoration**:
+  - Activated the `autoTileCompanion` preference (enabled by default): when the target app is maximized or screen space on both sides is too tight for non-overlapping docking—and the monitor work area fits at least `480dp + 340dp + 8dp` gap plus outer margins—AppKiln gently un-maximizes and tiles the target window (~66% width) alongside Companion (~34% width, clamped to `360–460 dp`) with invisible DWM resize-border compensation.
+  - On Companion close, app switch, or normal Studio exit, AppKiln verifies HWND validity, owning PID, and a `±24px` drift tolerance before calling `SetWindowPlacement` to restore the original layout (including maximized state); if the user manually moved or resized the target window, restoration is skipped to respect user intent.
+  - Extended `CompanionWindowState` with `auto_tiled` and added an "Auto-tiled" status badge to the standalone Companion header.
+- **Curated Gallery Expanded to 13 Permissive Open-Source Recipes (6/6 New Recipes Live-Verified End-to-End)**:
+  - Added `regex-vis` (MIT, static dist), `svgomg` (MIT, static dist), `icones` (MIT, static dist), `datasette` (Apache-2.0, local SQLite explorer), `sqlite-web` (MIT, SQLite browser/editor), and `ttkbootstrap-showcase` (MIT, native Python desktop GUI).
+  - Green-lighted `pnpm exec vite build` in `ToolPolicyGate` (matching `npx --no-install vite build`) so static builds work cleanly on Windows even when upstream `package.json` `"build"` scripts use POSIX env prefixes.
+- **Automated Windows CI & Dual-Channel Release Workflows**:
+  - Added `.github/workflows/ci.yml` (Windows x64 Web UI tests/build + full Rust workspace test suite) and `.github/workflows/release.yml` (tag-triggered version consistency checks, sanity tests, NSIS + `SHA256SUMS.txt` build, automatic `CHANGELOG.md` notes extraction, and automatic Stable `Latest` vs Preview `Pre-release` publishing).
+
 ## [0.2.1] - 2027-01-01
 
 ### 中文摘要

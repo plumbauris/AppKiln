@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Version](https://img.shields.io/badge/Release-v0.2.1-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v0.2.2-green.svg)](./CHANGELOG.md)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.2.1 在 v0.2.0 基础上完成三协议流式推理/思考回放与 BYOK 代理加固、全部 7 个精选配方 + 2 个空白模板真机全链路固化验收，以及 Claude / Codex / Gemini 本地 CLI 桥接支持。** 可通过 `pnpm run bundle:nsis` 在本机生成当前用户版 NSIS 安装包与 `SHA256SUMS.txt`。完整功能演进见 [更新日志](./CHANGELOG.md)。
+> **AppKiln v0.2.2 新增 M7 伴生窗智能双窗临时并排与安全还原、精选工坊扩充至 13 个真机全链路验收开源配方，并上线 Windows 自动化 CI 与双渠道发版流水线。** 可直接从 [GitHub Releases](https://github.com/plumbauris/AppKiln/releases) 下载当前用户版 NSIS 安装包，或通过 `pnpm run bundle:nsis` 本地打包。完整功能演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 AppKiln（软陶）？
 

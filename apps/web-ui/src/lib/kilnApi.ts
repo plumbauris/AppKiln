@@ -1815,7 +1815,7 @@ export interface InstallUpdateResult {
 
 const PREVIEW_APP_META: AppMeta = {
   appName: "AppKiln",
-  version: "0.2.1",
+  version: "0.2.2",
   buildArch: "x86_64",
   osPlatform: "windows",
   license: "Apache-2.0",

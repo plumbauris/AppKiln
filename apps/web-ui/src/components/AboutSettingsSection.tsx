@@ -138,7 +138,7 @@ export function AboutSettingsSection({
   }, [updateState?.status]);
 
   const currentVersion =
-    appMeta?.version ?? updateState?.currentVersion ?? "0.2.1";
+    appMeta?.version ?? updateState?.currentVersion ?? "0.2.2";
   const activeChannel: UpdateChannel =
     updateState?.channel ?? settings.updateChannel ?? "stable";
   const autoUpdateEnabled = settings.autoUpdateEnabled ?? true;
