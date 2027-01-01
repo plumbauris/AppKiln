@@ -124,6 +124,13 @@ impl ScriptedProvider {
         })
     }
 
+    fn from_steps(steps: Vec<LlmStepFn>) -> Arc<Self> {
+        Arc::new(Self {
+            recorded_requests: Mutex::new(Vec::new()),
+            steps: Mutex::new(steps.into()),
+        })
+    }
+
     fn requests(&self) -> Vec<LlmRequest> {
         self.recorded_requests.lock().unwrap().clone()
     }
@@ -794,4 +801,265 @@ async fn host_action_tools_emit_state_mutation_and_started_job_and_git_snapshot(
     assert!(recorded_events
         .iter()
         .any(|e| matches!(e, StudioAssistantEvent::SnapshotCommitted { app_id, .. } if app_id == "app_a")));
+}
+
+struct HookedScopedPrompter {
+    on_request: Arc<dyn Fn(&str, &ApprovalRequest) + Send + Sync>,
+    decision: ApprovalDecision,
+    recorded: Mutex<Vec<(String, ApprovalRequest)>>,
+}
+
+#[async_trait]
+impl StudioScopedApprovalPrompter for HookedScopedPrompter {
+    async fn request_scoped_approval(
+        &self,
+        scope_key: &str,
+        req: ApprovalRequest,
+    ) -> Result<ApprovalDecision, AgentError> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .push((scope_key.to_string(), req.clone()));
+        (self.on_request)(scope_key, &req);
+        Ok(self.decision)
+    }
+}
+
+#[tokio::test]
+async fn mid_turn_provider_error_and_cancellation_commit_snapshots_for_written_files() {
+    // Sub-case A: provider error on step 2 after step 1 wrote a file.
+    let (_tmp_err, target_err, engine_err) =
+        setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+    let host_err = MockHostActions::new(None);
+    host_err.register_sandbox(target_err);
+    let provider_err = ScriptedProvider::from_steps(vec![
+        Box::new(|_req, _sink, _cancel| {
+            Ok(tool_response(vec![call(
+                "w1",
+                "app_write_file",
+                json!({ "app_id": "app_a", "path": "src/partial.ts", "content": "export const p = 1;\n" }),
+            )]))
+        }),
+        Box::new(|_req, _sink, _cancel| Err(AgentError::Transport("provider boom".into()))),
+    ]);
+    let (orch_err, events_err) = build_orchestrator(
+        provider_err,
+        host_err,
+        RecordingScopedPrompter::uniform(ApprovalDecision::AllowOnce),
+        FakeSandboxDriver::new(),
+        SecretRedactor::default(),
+    );
+    let err = orch_err
+        .run_turn(base_req("Write then fail"), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Transport(_)), "unexpected err: {err:?}");
+    assert_eq!(
+        engine_err.list_snapshots().unwrap().len(),
+        2,
+        "snapshot must commit for already-written files on mid-turn provider error"
+    );
+    {
+        let evs = events_err.lock().unwrap();
+        let snap_pos = evs
+            .iter()
+            .position(|e| matches!(e, StudioAssistantEvent::SnapshotCommitted { app_id, .. } if app_id == "app_a"))
+            .expect("missing SnapshotCommitted before TurnFailed");
+        let fail_pos = evs
+            .iter()
+            .position(|e| matches!(e, StudioAssistantEvent::TurnFailed { .. }))
+            .expect("missing TurnFailed");
+        assert!(snap_pos < fail_pos);
+    }
+
+    // Sub-case B: cancellation on step 2 after step 1 wrote a file.
+    let (_tmp_cancel, target_cancel, engine_cancel) =
+        setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+    let host_cancel = MockHostActions::new(None);
+    host_cancel.register_sandbox(target_cancel);
+    let provider_cancel = ScriptedProvider::from_steps(vec![
+        Box::new(|_req, _sink, _cancel| {
+            Ok(tool_response(vec![call(
+                "w1",
+                "app_write_file",
+                json!({ "app_id": "app_a", "path": "src/partial.ts", "content": "export const p = 2;\n" }),
+            )]))
+        }),
+        Box::new(|_req, _sink, cancel| {
+            cancel.cancel();
+            Err(AgentError::Cancelled)
+        }),
+    ]);
+    let (orch_cancel, events_cancel) = build_orchestrator(
+        provider_cancel,
+        host_cancel,
+        RecordingScopedPrompter::uniform(ApprovalDecision::AllowOnce),
+        FakeSandboxDriver::new(),
+        SecretRedactor::default(),
+    );
+    let cancel_err = orch_cancel
+        .run_turn(base_req("Write then cancel"), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(cancel_err, AgentError::Cancelled));
+    assert_eq!(
+        engine_cancel.list_snapshots().unwrap().len(),
+        2,
+        "snapshot must commit for already-written files on mid-turn cancellation"
+    );
+    {
+        let evs = events_cancel.lock().unwrap();
+        let snap_pos = evs
+            .iter()
+            .position(|e| matches!(e, StudioAssistantEvent::SnapshotCommitted { app_id, .. } if app_id == "app_a"))
+            .expect("missing SnapshotCommitted before TurnCancelled");
+        let cancel_pos = evs
+            .iter()
+            .position(|e| matches!(e, StudioAssistantEvent::TurnCancelled))
+            .expect("missing TurnCancelled");
+        assert!(snap_pos < cancel_pos);
+    }
+}
+
+#[tokio::test]
+async fn post_approval_busy_recheck_blocks_write_patch_and_manifest() {
+    let mut renamed_manifest = KilnManifest::sample_web("app_a", "Should Not Write");
+    renamed_manifest.name = "Should Not Write".into();
+
+    let cases = [
+        call(
+            "op",
+            "app_write_file",
+            json!({ "app_id": "app_a", "path": "src/new.ts", "content": "nope" }),
+        ),
+        call(
+            "op",
+            "app_patch_file",
+            json!({ "app_id": "app_a", "path": "src/index.ts", "old_text": "hello", "new_text": "bye" }),
+        ),
+        call(
+            "op",
+            "app_write_manifest",
+            json!({ "app_id": "app_a", "manifest": renamed_manifest }),
+        ),
+    ];
+
+    for tool_call in cases {
+        let tool_name = tool_call.name.clone();
+        let (_tmp, target, engine) =
+            setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+        let ws = target.sandbox_dir.join("workspace");
+        let manifest_path = target.sandbox_dir.join("kiln.manifest.json");
+        let orig_index = fs::read_to_string(ws.join("src/index.ts")).unwrap();
+        let orig_manifest = fs::read_to_string(&manifest_path).unwrap();
+        let host = MockHostActions::new(None);
+        host.register_sandbox(target);
+
+        let host_hook = Arc::clone(&host);
+        let prompter = Arc::new(HookedScopedPrompter {
+            on_request: Arc::new(move |_scope, _req| {
+                host_hook.set_busy("app_a", "launched during approval");
+            }),
+            decision: ApprovalDecision::AllowOnce,
+            recorded: Mutex::new(Vec::new()),
+        });
+
+        let provider = ScriptedProvider::from_responses(vec![
+            tool_response(vec![tool_call]),
+            text_response("Stopped because app became busy."),
+        ]);
+
+        let (orch, events) = build_orchestrator(
+            provider.clone(),
+            host,
+            prompter.clone(),
+            FakeSandboxDriver::new(),
+            SecretRedactor::default(),
+        );
+        let outcome = orch
+            .run_turn(base_req("Modify while user launches app"), CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            prompter.recorded.lock().unwrap().len(),
+            1,
+            "{tool_name} must reach approval prompt and fail on post-approval recheck"
+        );
+        assert!(!outcome.mutated_state, "{tool_name} must not mutate state");
+        assert!(outcome.snapshots.is_empty(), "{tool_name} must not commit snapshot");
+        assert_eq!(engine.list_snapshots().unwrap().len(), 1);
+        assert!(!ws.join("src/new.ts").exists());
+        assert_eq!(fs::read_to_string(ws.join("src/index.ts")).unwrap(), orig_index);
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), orig_manifest);
+        assert!(!events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, StudioAssistantEvent::StateMutated)));
+
+        let results = extract_tool_results(&provider.requests()[1]);
+        assert!(
+            results["op"].1 && results["op"].0.contains("launched during approval"),
+            "{tool_name} unexpected result: {:?}",
+            results["op"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn write_manifest_emits_state_mutated_even_if_save_approved_start_fails() {
+    let (_tmp, target, engine) =
+        setup_app_sandbox("app_a", "Demo A", AppState::Draft, None);
+    let sandbox_dir = target.sandbox_dir.clone();
+    // Place a directory at .kiln/approved_start.json so save_approved_start fails after write_manifest writes.
+    fs::create_dir_all(sandbox_dir.join(".kiln/approved_start.json")).unwrap();
+
+    let host = MockHostActions::new(None);
+    host.register_sandbox(target.clone());
+
+    let mut yellow_manifest = target.manifest.clone();
+    yellow_manifest.start = ManifestCommand {
+        cmd: "node".into(),
+        args: vec!["-e".into(), "require('./srv')".into()],
+        cwd: Some(".".into()),
+        env: BTreeMap::new(),
+    };
+
+    let provider = ScriptedProvider::from_responses(vec![
+        tool_response(vec![call(
+            "m1",
+            "app_write_manifest",
+            json!({ "app_id": "app_a", "manifest": yellow_manifest }),
+        )]),
+        text_response("Manifest wrote, approved_start failed."),
+    ]);
+
+    let (orch, events) = build_orchestrator(
+        provider.clone(),
+        host,
+        RecordingScopedPrompter::uniform(ApprovalDecision::AllowOnce),
+        FakeSandboxDriver::new(),
+        SecretRedactor::default(),
+    );
+    let outcome = orch
+        .run_turn(base_req("Update yellow start"), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let results = extract_tool_results(&provider.requests()[1]);
+    assert!(
+        results["m1"].1,
+        "expected tool error when save_approved_start fails: {}",
+        results["m1"].0
+    );
+    assert!(outcome.mutated_state, "mutated_state must be true after manifest write");
+    assert!(outcome.affected_apps.contains(&"app_a".to_string()));
+    assert_eq!(outcome.snapshots.len(), 1);
+    assert_eq!(engine.list_snapshots().unwrap().len(), 2);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, StudioAssistantEvent::StateMutated)));
 }

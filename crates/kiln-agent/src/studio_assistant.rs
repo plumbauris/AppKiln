@@ -295,6 +295,49 @@ impl StudioAssistantOrchestrator {
         req: StudioAssistantTurnRequest,
         cancel: &CancellationToken,
     ) -> Result<StudioAssistantTurnOutcome, AgentError> {
+        let mut state = TurnState::new();
+        let mut assistant_text = String::new();
+        let loop_res = self
+            .run_agent_loop(&req, &mut state, &mut assistant_text, cancel)
+            .await;
+        let commit_summary =
+            build_commit_summary(&assistant_text, &req.user_prompt, &self.deps.redactor);
+
+        match loop_res {
+            Ok(()) => {
+                let snapshots = self
+                    .commit_touched_snapshots(&state.touched_sandboxes, &commit_summary)
+                    .await?;
+                Ok(StudioAssistantTurnOutcome {
+                    assistant_text,
+                    affected_apps: state.affected_apps.into_iter().collect(),
+                    snapshots,
+                    started_jobs: state.started_jobs,
+                    mutated_state: state.mutated_state,
+                })
+            }
+            Err(err) => {
+                if state
+                    .touched_sandboxes
+                    .values()
+                    .any(|entry| entry.toolbox.has_written_files())
+                {
+                    let _ = self
+                        .commit_touched_snapshots(&state.touched_sandboxes, &commit_summary)
+                        .await;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn run_agent_loop(
+        &self,
+        req: &StudioAssistantTurnRequest,
+        state: &mut TurnState,
+        assistant_text: &mut String,
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
         let redactor = &self.deps.redactor;
         let system_prompt =
             build_studio_system_prompt(req.focused_app_id.as_deref(), &req.ui_language);
@@ -303,12 +346,10 @@ impl StudioAssistantOrchestrator {
             self.deps.config.max_history_messages,
             redactor,
         );
-        messages.push(build_user_message(&req, redactor));
+        messages.push(build_user_message(req, redactor));
 
         let tools = studio_tool_definitions();
         let max_turns = self.deps.config.max_agent_turns.max(1);
-        let mut state = TurnState::new();
-        let mut assistant_text = String::new();
 
         for _turn in 0..max_turns {
             ensure_not_cancelled(cancel)?;
@@ -364,7 +405,7 @@ impl StudioAssistantOrchestrator {
 
             let redacted_text = redactor.redact(&resp.text);
             if !redacted_text.is_empty() {
-                assistant_text = redacted_text.clone();
+                *assistant_text = redacted_text.clone();
             }
 
             let mut assistant_parts = Vec::new();
@@ -397,7 +438,7 @@ impl StudioAssistantOrchestrator {
                 let exec_res = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-                    res = self.execute_tool(&call.name, call.arguments, &mut state) => res,
+                    res = self.execute_tool(&call.name, call.arguments, state) => res,
                 };
                 let (content, target_app_id, is_error) = match exec_res {
                     Ok(out) => (redactor.redact(&out.content), out.target_app_id, false),
@@ -428,19 +469,7 @@ impl StudioAssistantOrchestrator {
         }
 
         ensure_not_cancelled(cancel)?;
-
-        let commit_summary = build_commit_summary(&assistant_text, &req.user_prompt, redactor);
-        let snapshots = self
-            .commit_touched_snapshots(&state.touched_sandboxes, &commit_summary)
-            .await?;
-
-        Ok(StudioAssistantTurnOutcome {
-            assistant_text,
-            affected_apps: state.affected_apps.into_iter().collect(),
-            snapshots,
-            started_jobs: state.started_jobs,
-            mutated_state: state.mutated_state,
-        })
+        Ok(())
     }
 
     async fn execute_tool(
@@ -968,7 +997,7 @@ impl StudioAssistantOrchestrator {
             .ok_or_else(|| AgentError::ToolExecution("missing string field 'content'".into()))?
             .to_string();
 
-        let (scope_id, app_state) = self.ensure_writable_sandbox(&app_id, state).await?;
+        let (scope_id, _app_state) = self.ensure_writable_sandbox(&app_id, state).await?;
         let (canonical_app_id, app_redactor) = {
             let entry = &state.touched_sandboxes[&scope_id];
             entry.policy.check_write_path(&path)?;
@@ -995,12 +1024,21 @@ impl StudioAssistantOrchestrator {
         )
         .await?;
 
+        // Re-check writability immediately after approval returns to narrow the TOCTOU window.
+        let refreshed = self
+            .deps
+            .host
+            .resolve_app_sandbox(&canonical_app_id, true)
+            .await?;
+
         let entry = &state.touched_sandboxes[&scope_id];
         let mut out = entry
             .toolbox
             .execute("write_file", json!({ "path": path, "content": content }))
             .await?;
-        if app_state == AppState::Installed && entry.toolbox.current_manifest().build.is_some() {
+        if refreshed.app_state == AppState::Installed
+            && entry.toolbox.current_manifest().build.is_some()
+        {
             out.push_str(
                 "\nNote: This installed app defines manifest.build; call rebuild_app before launch_app so the running build reflects your edits.",
             );
@@ -1038,7 +1076,7 @@ impl StudioAssistantOrchestrator {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        let (scope_id, app_state) = self.ensure_writable_sandbox(&app_id, state).await?;
+        let (scope_id, _app_state) = self.ensure_writable_sandbox(&app_id, state).await?;
         let (canonical_app_id, app_redactor) = {
             let entry = &state.touched_sandboxes[&scope_id];
             entry.policy.check_read_path(&path)?;
@@ -1066,6 +1104,13 @@ impl StudioAssistantOrchestrator {
         )
         .await?;
 
+        // Re-check writability immediately after approval returns to narrow the TOCTOU window.
+        let refreshed = self
+            .deps
+            .host
+            .resolve_app_sandbox(&canonical_app_id, true)
+            .await?;
+
         let entry = &state.touched_sandboxes[&scope_id];
         let mut out = entry
             .toolbox
@@ -1079,7 +1124,9 @@ impl StudioAssistantOrchestrator {
                 }),
             )
             .await?;
-        if app_state == AppState::Installed && entry.toolbox.current_manifest().build.is_some() {
+        if refreshed.app_state == AppState::Installed
+            && entry.toolbox.current_manifest().build.is_some()
+        {
             out.push_str(
                 "\nNote: This installed app defines manifest.build; call rebuild_app before launch_app so the running build reflects your edits.",
             );
@@ -1198,18 +1245,26 @@ impl StudioAssistantOrchestrator {
         )
         .await?;
 
+        // Re-check writability immediately after approval returns to narrow the TOCTOU window.
+        self.deps
+            .host
+            .resolve_app_sandbox(&canonical_app_id, true)
+            .await?;
+
         let entry = &state.touched_sandboxes[&scope_id];
         let mut out = entry
             .toolbox
             .execute("write_manifest", json!({ "manifest": manifest_val }))
             .await?;
+        // Record mutation immediately once kiln.manifest.json is written, even if saving
+        // .kiln/approved_start.json fails afterwards.
+        state.mutated_state = true;
+        state.affected_apps.insert(canonical_app_id.clone());
+        self.emit(StudioAssistantEvent::StateMutated);
         if needs_start_approval {
             save_approved_start(&sandbox_dir, &manifest)?;
             out.push_str(" (updated .kiln/approved_start.json)");
         }
-        state.mutated_state = true;
-        state.affected_apps.insert(canonical_app_id.clone());
-        self.emit(StudioAssistantEvent::StateMutated);
 
         Ok(ToolOutcome {
             content: redact_with_optional(&self.deps.redactor, Some(&app_redactor), &out),
