@@ -248,6 +248,7 @@ export function StudioDashboard({
   const storageSeqRef = useRef(0);
   const recipesSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
+  const updateStateSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
   const updatePollInFlightRef = useRef(false);
   const omniSubmittingRef = useRef(false);
@@ -341,6 +342,11 @@ export function StudioDashboard({
     onActionableUpdateChange?.(actionableUpdate);
   }, [actionableUpdate, onActionableUpdateChange]);
 
+  const applyUpdateState = useCallback((next: UpdateStateSnapshot) => {
+    updateStateSeqRef.current += 1;
+    setUpdateState(next);
+  }, []);
+
   const applyPillSummary = useCallback((summary: PillSummary) => {
     setIconsByApp(buildIconsByApp(summary));
     setPillActiveJobs(summary.active_jobs);
@@ -433,18 +439,24 @@ export function StudioDashboard({
       })
       .catch(() => {});
 
+    const initialSeq = ++updateStateSeqRef.current;
     void getUpdateState()
       .then((snapshot) => {
-        if (active && mountedRef.current) {
+        if (
+          active &&
+          mountedRef.current &&
+          initialSeq === updateStateSeqRef.current
+        ) {
           setUpdateState(snapshot);
         }
       })
       .catch(() => {});
 
     const delayedTimer = window.setTimeout(() => {
+      const seq = ++updateStateSeqRef.current;
       void getUpdateState()
         .then((snapshot) => {
-          if (active && mountedRef.current) {
+          if (active && mountedRef.current && seq === updateStateSeqRef.current) {
             setUpdateState(snapshot);
           }
         })
@@ -465,9 +477,10 @@ export function StudioDashboard({
     const timer = window.setInterval(() => {
       if (updatePollInFlightRef.current) return;
       updatePollInFlightRef.current = true;
+      const seq = ++updateStateSeqRef.current;
       void getUpdateState()
         .then((snapshot) => {
-          if (active && mountedRef.current) {
+          if (active && mountedRef.current && seq === updateStateSeqRef.current) {
             setUpdateState(snapshot);
           }
         })
@@ -1158,7 +1171,7 @@ export function StudioDashboard({
               appCount={apps.length}
               onLanguageSwitch={onLanguageSwitch}
               onSettingsChange={onSettingsChange}
-              onUpdateStateChange={setUpdateState}
+              onUpdateStateChange={applyUpdateState}
               onSecretKeysChange={onSecretKeysChange}
               onThemePreviewChange={setThemePreview}
               onRefreshAll={handleRefreshAll}

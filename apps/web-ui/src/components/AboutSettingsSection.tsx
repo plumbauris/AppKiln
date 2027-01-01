@@ -143,7 +143,9 @@ export function AboutSettingsSection({
     updateState?.channel ?? settings.updateChannel ?? "stable";
   const autoUpdateEnabled = settings.autoUpdateEnabled ?? true;
   const skippedVersion =
-    updateState?.skippedVersion ?? settings.skippedUpdateVersion ?? null;
+    updateState !== null
+      ? updateState.skippedVersion
+      : (settings.skippedUpdateVersion ?? null);
   const updateStatus = updateState?.status ?? "idle";
   const isChecking = updateStatus === "checking" || busyAction === "check";
   const isDownloading = updateStatus === "downloading";
@@ -281,7 +283,12 @@ export function AboutSettingsSection({
   }
 
   async function handleChannelSwitch(nextChannel: UpdateChannel) {
-    if (nextChannel === activeChannel || savingPrefs || isDownloading) {
+    if (
+      nextChannel === activeChannel ||
+      savingPrefs ||
+      isDownloading ||
+      busyAction === "download"
+    ) {
       return;
     }
     setLocalError(null);
@@ -599,7 +606,12 @@ export function AboutSettingsSection({
           <h2 className="text-sm font-semibold">{t("about.updates.title")}</h2>
           <button
             type="button"
-            disabled={isChecking || isDownloading || savingPrefs}
+            disabled={
+              isChecking ||
+              isDownloading ||
+              busyAction === "download" ||
+              savingPrefs
+            }
             onClick={() => void handleCheckUpdates()}
             className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
@@ -664,7 +676,12 @@ export function AboutSettingsSection({
                   <button
                     key={channel}
                     type="button"
-                    disabled={savingPrefs || isChecking || isDownloading}
+                    disabled={
+                      savingPrefs ||
+                      isChecking ||
+                      isDownloading ||
+                      busyAction === "download"
+                    }
                     aria-pressed={active}
                     aria-describedby={channelDescId}
                     onClick={() => void handleChannelSwitch(channel)}
@@ -832,19 +849,23 @@ export function AboutSettingsSection({
                   >
                     <DownloadIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      {t("about.updates.download", {
-                        size: formatByteProgress(
-                          availableRelease.installerAsset.sizeBytes,
-                          null,
-                        ),
-                      })}
+                      {availableRelease.installerAsset.sizeBytes > 0
+                        ? t("about.updates.download", {
+                            size: formatByteProgress(
+                              availableRelease.installerAsset.sizeBytes,
+                              null,
+                            ),
+                          })
+                        : t("about.updates.downloadFallback")}
                     </span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     disabled={busyAction === "link"}
-                    onClick={() => void handleOpenUrl(availableRelease.htmlUrl)}
+                    onClick={() =>
+                      void handleOpenUrl(availableRelease.htmlUrl || releasesUrl)
+                    }
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                     style={{
                       backgroundColor: "var(--kiln-accent)",
@@ -882,7 +903,9 @@ export function AboutSettingsSection({
                   <button
                     type="button"
                     disabled={busyAction === "link"}
-                    onClick={() => void handleOpenUrl(availableRelease.htmlUrl)}
+                    onClick={() =>
+                      void handleOpenUrl(availableRelease.htmlUrl || releasesUrl)
+                    }
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
                     style={{ color: "var(--kiln-ink-muted)" }}
                   >

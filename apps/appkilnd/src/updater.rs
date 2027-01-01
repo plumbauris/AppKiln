@@ -253,7 +253,7 @@ impl UpdateCoordinator {
     }
 
     pub async fn reconcile_verified_on_disk(&self, root: &KilnRoot) {
-        let candidate = {
+        let (expected_gen, candidate) = {
             let mut state = self
                 .inner
                 .lock()
@@ -262,7 +262,7 @@ impl UpdateCoordinator {
             if state.status != UpdateStateStatus::ReadyToInstall {
                 return;
             }
-            state.downloaded_update.clone()
+            (state.generation, state.downloaded_update.clone())
         };
         let Some(record) = candidate else {
             return;
@@ -276,16 +276,20 @@ impl UpdateCoordinator {
         .await
         .unwrap_or(false);
         if !is_valid {
-            self.invalidate_downloaded_update_matching(&record);
+            self.invalidate_downloaded_update_matching(expected_gen, &record);
         }
     }
 
-    pub fn invalidate_downloaded_update_matching(&self, expected: &DownloadedUpdateRecord) {
+    pub fn invalidate_downloaded_update_matching(
+        &self,
+        expected_gen: u64,
+        expected: &DownloadedUpdateRecord,
+    ) {
         let mut state = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.status != UpdateStateStatus::ReadyToInstall {
+        if state.generation != expected_gen || state.status != UpdateStateStatus::ReadyToInstall {
             return;
         }
         let matches = state.downloaded_update.as_ref().is_some_and(|rec| {
@@ -1395,7 +1399,30 @@ mod tests {
             .await
             .unwrap();
         let redownloaded = wait_for_status(&coord, &root, UpdateStateStatus::ReadyToInstall).await;
-        assert!(redownloaded.downloaded_update.is_some());
+        let redownloaded_rec = redownloaded.downloaded_update.as_ref().unwrap();
         assert_eq!(mock.download_calls.load(Ordering::SeqCst), dl_calls_before + 1);
+
+        // A stale generation must not invalidate the current ReadyToInstall record.
+        let current_gen = {
+            coord
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .generation
+        };
+        let matching_rec = {
+            coord
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .downloaded_update
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(matching_rec.file_path, redownloaded_rec.file_path);
+        coord.invalidate_downloaded_update_matching(current_gen.wrapping_add(1), &matching_rec);
+        let still_ready = coord.snapshot(Some(&root));
+        assert_eq!(still_ready.status, UpdateStateStatus::ReadyToInstall);
+        assert!(still_ready.downloaded_update.is_some());
     }
 }

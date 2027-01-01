@@ -887,6 +887,11 @@ impl DaemonHandler {
         let force = optional_bool(&params, "force")?.unwrap_or(false);
         let (root, settings) = {
             let mut state = self.state.lock().await;
+            if self.update_installing.load(Ordering::SeqCst) {
+                return Err(RpcError::invalid_request(
+                    "an update installation is currently in progress",
+                ));
+            }
             state.touch_activity();
             match state.context.as_ref() {
                 Some(ctx) => (Some(ctx.root.clone()), ctx.settings.clone()),
@@ -904,7 +909,17 @@ impl DaemonHandler {
     }
 
     async fn handle_download_update(&self) -> Result<Value, RpcError> {
-        let (root, settings, _, _) = self.snapshot_context().await?;
+        let (root, settings) = {
+            let mut state = self.state.lock().await;
+            if self.update_installing.load(Ordering::SeqCst) {
+                return Err(RpcError::invalid_request(
+                    "an update installation is currently in progress",
+                ));
+            }
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            (ctx.root.clone(), ctx.settings.clone())
+        };
         let snap = self
             .updater
             .download_update(root, settings, Arc::clone(&self.disk_saver_gate))
@@ -992,6 +1007,11 @@ impl DaemonHandler {
             )
         };
 
+        let record = self
+            .updater
+            .ready_download_record(&root)
+            .map_err(update_err_to_rpc)?;
+
         let running_ids = self.supervisor.running_app_ids();
         if !running_ids.is_empty() && !allow_stop_running_apps {
             let names: Vec<String> = {
@@ -1018,10 +1038,6 @@ impl DaemonHandler {
             )));
         }
 
-        let record = self
-            .updater
-            .ready_download_record(&root)
-            .map_err(update_err_to_rpc)?;
         let min_installer_bytes = self.updater.source_config().min_installer_bytes;
         let launch_root = root.clone();
         let launch_record = record.clone();
@@ -1087,6 +1103,11 @@ impl DaemonHandler {
 
         let root = {
             let mut state = self.state.lock().await;
+            if self.update_installing.load(Ordering::SeqCst) {
+                return Err(RpcError::invalid_request(
+                    "an update installation is currently in progress",
+                ));
+            }
             state.touch_activity();
             let ctx = require_context_mut(&mut state)?;
             let mut next = ctx.settings.clone();
@@ -1568,9 +1589,7 @@ impl DaemonHandler {
     }
 
     async fn handle_open_companion_session(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (root, settings, _, registry, _host_guard) = self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let maint_guard = self
             .companion
@@ -1586,7 +1605,6 @@ impl DaemonHandler {
                 "app '{app_id}' is currently closing or rebuilding"
             )));
         }
-        let (root, settings, _, registry) = self.snapshot_context().await?;
         let sandbox_dir = root
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -1645,9 +1663,7 @@ impl DaemonHandler {
     }
 
     async fn handle_close_companion_session(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (root, settings, _, _, _host_guard) = self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let Some((plan, _maint_guard)) = self
             .companion
@@ -1673,7 +1689,6 @@ impl DaemonHandler {
         }
 
         let rebuild = if plan.should_rebuild {
-            let (root, settings, _, _) = self.snapshot_context().await?;
             match self
                 .supervisor
                 .rebuild_and_switch_to_static(&root, &settings, &app_id)
@@ -1749,9 +1764,8 @@ impl DaemonHandler {
     }
 
     async fn handle_send_companion_message(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (root, settings, runtime_manager, registry, _host_guard) =
+            self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         if self.supervisor.is_deleting(&app_id) {
             return Err(RpcError::invalid_request(format!(
@@ -1773,7 +1787,6 @@ impl DaemonHandler {
             })?),
         };
 
-        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
         if screenshot_png_base64
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
@@ -1866,6 +1879,7 @@ impl DaemonHandler {
                 ui_language,
             })
             .map_err(RpcError::invalid_request)?;
+        drop(_host_guard);
 
         self.touch_activity().await;
         Ok(json!({ "turn_id": turn_id }))
@@ -2041,9 +2055,7 @@ impl DaemonHandler {
     }
 
     async fn handle_trigger_app_rebuild(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (root, settings, _, _, _host_guard) = self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let _maint_guard = self
             .companion
@@ -2059,7 +2071,6 @@ impl DaemonHandler {
                 "app '{app_id}' is already rebuilding"
             )));
         }
-        let (root, settings, _, _) = self.snapshot_context().await?;
         let outcome = self
             .supervisor
             .rebuild_and_switch_to_static(&root, &settings, &app_id)
@@ -2108,13 +2119,11 @@ impl DaemonHandler {
     }
 
     async fn handle_rollback_app_snapshot(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (root, settings, runtime_manager, registry, _host_guard) =
+            self.begin_host_op().await?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
         let target_rev = required_non_empty_str(&params, "target_rev")?.to_string();
         let restore_data = optional_bool(&params, "restore_data")?.unwrap_or(false);
-        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
         let sandbox_dir = root
             .try_sandbox_dir(&app_id)
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -3005,12 +3014,9 @@ impl DaemonHandler {
     }
 
     async fn handle_ensure_runtime(&self, params: Value) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
+        let (_, settings, runtime_manager, _, _host_guard) = self.begin_host_op().await?;
         let raw_kind = required_non_empty_str(&params, "kind")?;
         let kind = parse_runtime_kind(raw_kind)?;
-        let (_, settings, runtime_manager, _) = self.snapshot_context().await?;
         let binary_path = runtime_manager
             .ensure_runtime_with_options(
                 kind,
@@ -5205,6 +5211,34 @@ mod tests {
             launch_err.message.contains("update installation"),
             "unexpected: {launch_err}"
         );
+        for (method, params) in [
+            ("check_for_updates", json!({ "force": true })),
+            ("download_update", json!({})),
+            ("skip_update_version", json!({ "version": "0.2.0" })),
+            ("open_companion_session", json!({ "app_id": "demo" })),
+            ("close_companion_session", json!({ "app_id": "demo" })),
+            (
+                "send_companion_message",
+                json!({ "app_id": "demo", "prompt": "hi" }),
+            ),
+            ("trigger_app_rebuild", json!({ "app_id": "demo" })),
+            (
+                "rollback_app_snapshot",
+                json!({ "app_id": "demo", "target_rev": "HEAD" }),
+            ),
+            ("ensure_runtime", json!({ "kind": "node" })),
+        ] {
+            let blocked_err = handler.dispatch(method, params).await.unwrap_err();
+            assert_eq!(
+                blocked_err.code, -32600,
+                "{method} returned unexpected code: {blocked_err}"
+            );
+            assert_eq!(
+                blocked_err.message,
+                "an update installation is currently in progress",
+                "{method} returned unexpected message: {blocked_err}"
+            );
+        }
         assert_eq!(handler.in_flight_host_ops.load(Ordering::SeqCst), 0);
         handler.update_installing.store(false, Ordering::SeqCst);
 
@@ -5284,6 +5318,23 @@ mod tests {
             .unwrap();
         assert_eq!(after_fail["status"], "available");
         assert!(after_fail["downloadedUpdate"].is_null());
+
+        // With no ready installer left (even while managed apps are running),
+        // missing-installer error must fire BEFORE RUNNING_APPS_CONFIRM_REQUIRED.
+        let missing_err = handler
+            .dispatch("install_downloaded_update", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(missing_err.code, -32600);
+        assert_eq!(
+            missing_err.message,
+            "no verified update installer is ready to install"
+        );
+        assert_eq!(
+            handler.supervisor.running_app_ids(),
+            vec!["flatnotes".to_string(), "omni-tools".to_string()],
+            "apps must remain running when no ready installer exists"
+        );
 
         // Post-launch teardown stops managed apps WITHOUT cancelling shutdown synchronously,
         // so IpcServer flushes the RPC response before shutdown fires after SHUTDOWN_FLUSH_DELAY.
