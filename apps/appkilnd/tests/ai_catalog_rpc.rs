@@ -745,3 +745,77 @@ async fn fetch_provider_models_uses_override_key_or_saved_secret_against_mock_se
     openai_task.abort();
     anthropic_task.abort();
 }
+
+#[tokio::test]
+async fn send_companion_message_rejects_screenshot_when_active_model_disables_image_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-ai-vision-guard-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 20);
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    let current = client.call("get_settings", json!({})).await.unwrap();
+    let mut providers = current["ai"]["providers"].as_array().unwrap().clone();
+    providers.push(json!({
+        "id": "text-only-provider",
+        "displayName": "Text Only Provider",
+        "protocol": "openai_compatible",
+        "baseUrl": "http://127.0.0.1:9999/v1",
+        "secretKeyName": "AI_PROVIDER_KEY_TEXT_ONLY",
+        "retryPolicy": "default_transient",
+        "models": [
+            {
+                "id": "text-only-model",
+                "displayName": "Text Only Model",
+                "inputs": { "image": false }
+            }
+        ]
+    }));
+    client
+        .call(
+            "update_settings",
+            json!({
+                "ai": {
+                    "providers": providers,
+                    "activeProviderId": "text-only-provider",
+                    "activeModelId": "text-only-model"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+    let err = client
+        .call(
+            "send_companion_message",
+            json!({
+                "app_id": "demo-app",
+                "prompt": "Inspect this screenshot",
+                "screenshot_png_base64": "iVBORw0KGgo="
+            }),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        kiln_ipc::IpcError::Rpc(rpc) => {
+            assert_eq!(rpc.code, kiln_ipc::protocol::INVALID_REQUEST_CODE);
+            assert!(
+                rpc.message.contains("image input"),
+                "expected image input rejection message, got: {}",
+                rpc.message
+            );
+        }
+        other => panic!("expected Rpc invalid_request error, got: {other:?}"),
+    }
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}

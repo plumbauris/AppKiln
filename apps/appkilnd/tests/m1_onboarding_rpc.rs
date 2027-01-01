@@ -1234,7 +1234,8 @@ async fn launch_app_rejects_tampered_yellow_start_and_byok_live_updates_and_stat
         seen_auth_2.lock().unwrap()
     );
 
-    // Switching to Anthropic flips byok_supported to false and active proxy returns 501.
+    // Switching to Anthropic flips byok_supported to false, while an already-running
+    // OpenAI-compatible BYOK proxy preserves its existing upstream (Design Spec §4.1 Ruling #1).
     client
         .call(
             "update_settings",
@@ -1248,7 +1249,7 @@ async fn launch_app_rejects_tampered_yellow_start_and_byok_live_updates_and_stat
         .unwrap();
     assert_eq!(sec_status_ant["byok_supported"], false);
     let p3: Value = http.get(&origin).send().await.unwrap().json().await.unwrap();
-    assert_eq!(p3["status"], 501);
+    assert_eq!(p3["status"], 200);
 
     // Stop app, tamper with kiln.manifest.json start args without updating approved_start.json -> rejected.
     client.call("stop_app", json!({ "app_id": app_id })).await.unwrap();
