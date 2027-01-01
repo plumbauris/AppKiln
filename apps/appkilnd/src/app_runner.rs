@@ -2460,27 +2460,24 @@ fn build_byok_upstream_config(
     root: &KilnRoot,
     settings: &Settings,
 ) -> Result<ByokUpstreamConfig, String> {
-    let api_key = SecretStore::get_secret(
-        &root.secrets_path(),
-        settings.ai.provider.secret_key_name(),
-    )
-    .map_err(|e| format!("failed to read global AI secret: {e}"))?
-    .unwrap_or_default();
+    let resolved = settings.ai.resolve_active();
+    let api_key = SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
+        .map_err(|e| format!("failed to read global AI secret: {e}"))?
+        .unwrap_or_default();
 
-    let base_url = settings
-        .ai
+    let base_url = resolved
         .base_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_byok_base_url(settings.ai.provider))
+        .unwrap_or_else(|| default_byok_base_url(resolved.protocol))
         .to_string();
 
     Ok(ByokUpstreamConfig {
-        provider: settings.ai.provider,
+        provider: resolved.protocol,
         base_url,
         api_key,
-        default_model: (!settings.ai.model.trim().is_empty()).then(|| settings.ai.model.clone()),
+        default_model: (!resolved.model_id.trim().is_empty()).then_some(resolved.model_id),
     })
 }
 

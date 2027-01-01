@@ -5,12 +5,12 @@ use crate::pill::{
 use crate::tray::{
     refresh_tray_menu, show_or_create_studio_window, ClosePolicyInputs, EVENT_SETTINGS_UPDATED,
 };
-use kiln_core::{KilnRoot, Settings, UiLanguage};
+use kiln_core::{AiProviderKind, KilnRoot, Settings, UiLanguage};
 use kiln_ipc::{DaemonStatus, IpcClient, IpcError};
 use kiln_sandbox::RuntimeStatus;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::size_of;
@@ -1119,12 +1119,78 @@ pub async fn ensure_runtime(state: State<'_, StudioState>, kind: String) -> Resu
     rpc_call(&state, "ensure_runtime", json!({ "kind": trimmed })).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedModelInfo {
+    pub id: String,
+    pub display_name: String,
+}
+
 #[tauri::command]
 pub async fn list_secret_keys(state: State<'_, StudioState>) -> Result<Value, String> {
     let val = rpc_call(&state, "list_secret_keys", json!({})).await?;
     val.get("keys")
         .cloned()
         .ok_or_else(|| "missing 'keys' field in list_secret_keys response".to_string())
+}
+
+#[tauri::command]
+pub async fn list_secret_hints(
+    state: State<'_, StudioState>,
+) -> Result<BTreeMap<String, String>, String> {
+    let val = rpc_call(&state, "list_secret_hints", json!({})).await?;
+    let hints = val
+        .get("hints")
+        .cloned()
+        .ok_or_else(|| "missing 'hints' field in list_secret_hints response".to_string())?;
+    serde_json::from_value(hints)
+        .map_err(|e| format!("invalid list_secret_hints payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn delete_secret(state: State<'_, StudioState>, key: String) -> Result<Value, String> {
+    let trimmed = require_non_empty(&key, "key")?;
+    rpc_call(&state, "delete_secret", json!({ "key": trimmed })).await
+}
+
+#[tauri::command]
+pub async fn fetch_provider_models(
+    state: State<'_, StudioState>,
+    protocol: AiProviderKind,
+    base_url: Option<String>,
+    secret_key_name: Option<String>,
+    api_key_override: Option<String>,
+) -> Result<Vec<FetchedModelInfo>, String> {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "protocol".into(),
+        serde_json::to_value(protocol).map_err(|e| format!("invalid protocol value: {e}"))?,
+    );
+    if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("base_url".into(), json!(url));
+    }
+    if let Some(key_name) = secret_key_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        params.insert("secret_key_name".into(), json!(key_name));
+    }
+    // Never log api_key_override.
+    if let Some(override_key) = api_key_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        params.insert("api_key_override".into(), json!(override_key));
+    }
+    let val = rpc_call(&state, "fetch_provider_models", Value::Object(params)).await?;
+    let models = val
+        .get("models")
+        .cloned()
+        .ok_or_else(|| "missing 'models' field in fetch_provider_models response".to_string())?;
+    serde_json::from_value(models)
+        .map_err(|e| format!("invalid fetch_provider_models payload: {e}"))
 }
 
 // --- M2 Companion Window & Live Editing Commands ---

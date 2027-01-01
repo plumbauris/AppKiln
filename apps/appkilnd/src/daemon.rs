@@ -9,12 +9,13 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use kiln_agent::{
-    build_provider_with_proxy, import_source_with_options, list_builtin_templates,
-    list_curated_recipes, scan_workspace, touches_dependency_manifest, ApprovalDecision,
-    ApprovalRequest, ImportResult, ImportSource, LlmProvider, SecretSubmission,
+    build_provider_for_target, fetch_provider_models, import_source_with_options,
+    list_builtin_templates, list_curated_recipes, scan_workspace, touches_dependency_manifest,
+    AgentError, ApprovalDecision, ApprovalRequest, ImportResult, ImportSource, LlmProvider,
+    SecretSubmission,
 };
 use kiln_core::{
-    normalize_download_dir, AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError,
+    normalize_download_dir, AiConfig, AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError,
     KilnManifest, KilnRoot, RegistryDb, SecretRequirement, SecretStore, Settings, SourceMeta,
     ThemeMode, UiLanguage,
 };
@@ -759,19 +760,40 @@ impl DaemonHandler {
             let prev_download_dir = ctx.settings.download_dir.clone();
             let mut merged = serde_json::to_value(&ctx.settings)
                 .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))?;
-            merge_json_object(&mut merged, patch);
+            let legacy_ai_patch = patch
+                .get("ai")
+                .and_then(Value::as_object)
+                .and_then(|ai_obj| parse_legacy_flat_ai_patch(ai_obj).transpose())
+                .transpose()?;
+            if legacy_ai_patch.is_some() {
+                let mut non_ai_patch = patch.clone();
+                non_ai_patch.remove("ai");
+                merge_json_object(&mut merged, &non_ai_patch);
+            } else {
+                merge_json_object(&mut merged, patch);
+            }
             let mut next: Settings = serde_json::from_value(merged).map_err(|e| {
                 RpcError::invalid_params(format!("invalid settings payload: {e}"))
             })?;
+            if let Some((provider, model, base_url)) = legacy_ai_patch {
+                next.ai.apply_legacy_flat_patch(provider, model, base_url);
+            }
             next.download_dir = normalize_download_dir(next.download_dir.as_deref())
                 .map_err(|e| RpcError::invalid_params(e.to_string()))?;
             // Keep autostart_enabled strictly under set_autostart RPC so settings.json
             // never drifts out of sync with HKCU\...\Run\AppKiln.
             next.autostart_enabled = ctx.settings.autostart_enabled;
             if patch.contains_key("ai") {
-                self.supervisor
-                    .sync_byok_upstreams(&ctx.root, &next)
-                    .map_err(RpcError::invalid_params)?;
+                next.ai
+                    .normalize_and_validate()
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                // Design Ruling #1: only sync running OpenAI-compatible BYOK upstreams;
+                // switching active provider to Anthropic or Gemini must not disrupt live apps.
+                if next.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible {
+                    self.supervisor
+                        .sync_byok_upstreams(&ctx.root, &next)
+                        .map_err(RpcError::invalid_params)?;
+                }
             }
             let settings_path = settings_file_path(&ctx.root);
             next.save(&settings_path)
@@ -1401,6 +1423,15 @@ impl DaemonHandler {
         };
 
         let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        if screenshot_png_base64
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && !settings.ai.resolve_active().inputs.image
+        {
+            return Err(RpcError::invalid_request(
+                "Active AI model does not accept image inputs; remove the screenshot or enable image input for this model in Settings.",
+            ));
+        }
         let driver = self
             .supervisor
             .driver()
@@ -1775,7 +1806,7 @@ impl DaemonHandler {
         let configured_keys = SecretStore::list_keys(&secrets_path)
             .map_err(|e| RpcError::internal(format!("failed to list app secrets: {e}")))?;
         let byok_proxy_enabled = self.supervisor.is_byok_enabled(&root, &app_id);
-        let byok_supported = settings.ai.provider == AiProviderKind::OpenAiCompatible;
+        let byok_supported = settings.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible;
 
         let mut required: Vec<SecretRequirement> = read_manifest_if_present(&sandbox_dir)
             .map(|m| m.required_secrets)
@@ -1805,6 +1836,47 @@ impl DaemonHandler {
         let (root, _, _, _) = self.snapshot_context().await?;
         self.supervisor.revoke_byok_proxy(&root, &app_id);
         Ok(json!({ "ok": true }))
+    }
+
+    async fn handle_fetch_provider_models(&self, params: Value) -> Result<Value, RpcError> {
+        let protocol_val = params
+            .get("protocol")
+            .cloned()
+            .ok_or_else(|| RpcError::invalid_params("missing required field 'protocol'"))?;
+        let protocol: AiProviderKind = serde_json::from_value(protocol_val)
+            .map_err(|e| RpcError::invalid_params(format!("invalid protocol: {e}")))?;
+        let base_url = optional_trimmed_str_alias(&params, "base_url", "baseUrl")?;
+        let secret_key_name =
+            optional_trimmed_str_alias(&params, "secret_key_name", "secretKeyName")?;
+        // Never log or persist api_key_override.
+        let api_key_override =
+            optional_trimmed_str_alias(&params, "api_key_override", "apiKeyOverride")?;
+
+        // Snapshot context and release self.state lock BEFORE performing network I/O.
+        let (root, settings, _, _) = self.snapshot_context().await?;
+        let api_key = if let Some(override_key) = api_key_override {
+            override_key
+        } else {
+            let key_name = secret_key_name
+                .as_deref()
+                .unwrap_or_else(|| protocol.secret_key_name());
+            SecretStore::get_secret(&root.secrets_path(), key_name)
+                .map_err(|e| RpcError::internal(format!("failed to read secret: {e}")))?
+                .unwrap_or_default()
+        };
+
+        let models = fetch_provider_models(
+            protocol,
+            base_url.as_deref(),
+            api_key,
+            settings.inherit_system_proxy,
+        )
+        .await
+        .map_err(|err| match err {
+            AgentError::InvalidConfig(msg) => RpcError::invalid_params(msg),
+            other => RpcError::internal(other.to_string()),
+        })?;
+        Ok(json!({ "models": models }))
     }
 
     async fn handle_install_app(&self, params: Value) -> Result<Value, RpcError> {
@@ -2511,14 +2583,36 @@ impl DaemonHandler {
                     KilnCoreError::InvalidSecretKey(msg) => RpcError::invalid_params(msg),
                     other => RpcError::internal(format!("failed to save secret: {other}")),
                 })?;
-                if matches!(
-                    key.to_ascii_uppercase().as_str(),
-                    "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" | "GEMINI_API_KEY"
-                ) {
+                let active = ctx.settings.ai.resolve_active();
+                if active.protocol == AiProviderKind::OpenAiCompatible
+                    && (matches!(
+                        key.to_ascii_uppercase().as_str(),
+                        "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" | "GEMINI_API_KEY"
+                    ) || key == active.secret_key_name)
+                {
                     self.supervisor
                         .sync_byok_upstreams(&ctx.root, &ctx.settings)
                         .map_err(RpcError::internal)?;
                 }
+                Ok(json!({ "ok": true, "key": key }))
+            }
+            "delete_secret" => {
+                let key = required_non_empty_str(&params, "key")?;
+                let ctx = require_context(state)?;
+                if !AiConfig::is_valid_provider_secret_key_for_delete(key) {
+                    return Err(RpcError::invalid_params(format!(
+                        "secret key '{key}' is not eligible for deletion; only unused AI_PROVIDER_KEY_* secrets may be deleted"
+                    )));
+                }
+                if ctx.settings.ai.references_secret_key(key) {
+                    return Err(RpcError::invalid_request(format!(
+                        "secret key '{key}' is still referenced by a saved AI provider"
+                    )));
+                }
+                SecretStore::delete_secret(&ctx.root.secrets_path(), key).map_err(|e| match e {
+                    KilnCoreError::InvalidSecretKey(msg) => RpcError::invalid_params(msg),
+                    other => RpcError::internal(format!("failed to delete secret: {other}")),
+                })?;
                 Ok(json!({ "ok": true, "key": key }))
             }
             "list_secret_keys" => {
@@ -2526,6 +2620,12 @@ impl DaemonHandler {
                 let keys = SecretStore::list_keys(&ctx.root.secrets_path())
                     .map_err(|e| RpcError::internal(format!("failed to list secrets: {e}")))?;
                 Ok(json!({ "keys": keys }))
+            }
+            "list_secret_hints" => {
+                let ctx = require_context(state)?;
+                let hints = SecretStore::list_key_hints(&ctx.root.secrets_path())
+                    .map_err(|e| RpcError::internal(format!("failed to list secret hints: {e}")))?;
+                Ok(json!({ "hints": hints }))
             }
             "runtime_status" => {
                 let ctx = require_context(state)?;
@@ -2666,6 +2766,7 @@ impl RpcHandler for DaemonHandler {
             "get_app_logs" => self.handle_get_app_logs(params).await,
             "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
             "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
+            "fetch_provider_models" => self.handle_fetch_provider_models(params).await,
             "delete_app" => self.handle_delete_app(params).await,
             "install_app" => self.handle_install_app(params).await,
             "update_app_shortcuts" => self.handle_update_app_shortcuts(params).await,
@@ -2861,12 +2962,56 @@ fn resolve_initial_context(
 }
 
 fn build_optional_provider(root: &KilnRoot, settings: &Settings) -> Option<Arc<dyn LlmProvider>> {
-    let key_name = settings.ai.provider.secret_key_name();
-    let api_key = SecretStore::get_secret(&root.secrets_path(), key_name)
+    let resolved = settings.ai.resolve_active();
+    let api_key = SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
         .ok()
         .flatten()
         .unwrap_or_default();
-    build_provider_with_proxy(&settings.ai, api_key, settings.inherit_system_proxy).ok()
+    build_provider_for_target(&resolved, api_key, settings.inherit_system_proxy).ok()
+}
+
+type LegacyFlatAiPatch = (Option<AiProviderKind>, Option<String>, Option<Option<String>>);
+
+fn parse_legacy_flat_ai_patch(
+    ai_obj: &serde_json::Map<String, Value>,
+) -> Result<Option<LegacyFlatAiPatch>, RpcError> {
+    let has_flat = ai_obj.contains_key("provider")
+        || ai_obj.contains_key("model")
+        || ai_obj.contains_key("baseUrl");
+    let has_catalog = ai_obj.contains_key("providers")
+        || ai_obj.contains_key("activeProviderId")
+        || ai_obj.contains_key("activeModelId");
+    if !has_flat || has_catalog {
+        return Ok(None);
+    }
+
+    let provider = match ai_obj.get("provider") {
+        None | Some(Value::Null) => None,
+        Some(val) => Some(serde_json::from_value::<AiProviderKind>(val.clone()).map_err(|e| {
+            RpcError::invalid_params(format!("invalid ai.provider value: {e}"))
+        })?),
+    };
+    let model = match ai_obj.get("model") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(RpcError::invalid_params(
+                "field 'ai.model' must be a string",
+            ));
+        }
+    };
+    let base_url = match ai_obj.get("baseUrl") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => {
+            return Err(RpcError::invalid_params(
+                "field 'ai.baseUrl' must be a string or null",
+            ));
+        }
+    };
+
+    Ok(Some((provider, model, base_url)))
 }
 
 fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {
@@ -3347,6 +3492,18 @@ fn optional_trimmed_str(params: &Value, field: &str) -> Result<Option<String>, R
         Some(_) => Err(RpcError::invalid_params(format!(
             "field '{field}' must be a string"
         ))),
+    }
+}
+
+fn optional_trimmed_str_alias(
+    params: &Value,
+    primary: &str,
+    alias: &str,
+) -> Result<Option<String>, RpcError> {
+    if params.get(primary).is_some_and(|v| !v.is_null()) {
+        optional_trimmed_str(params, primary)
+    } else {
+        optional_trimmed_str(params, alias)
     }
 }
 
