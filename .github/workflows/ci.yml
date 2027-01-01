@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-windows:
+    name: Windows x64 Build & Test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/web-ui/pnpm-lock.yaml
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Web UI dependencies
+        run: pnpm --dir apps/web-ui install --frozen-lockfile
+
+      - name: Run Web UI tests & production build
+        run: |
+          pnpm --dir apps/web-ui test
+          pnpm --dir apps/web-ui build
+
+      - name: Run Rust workspace tests
+        run: |
+          cargo test --locked --workspace --exclude appkiln-runner
+          cargo test --locked -p appkiln-runner --bin appkiln-runner
+          cargo test --locked -p appkiln-runner --tests --no-run
