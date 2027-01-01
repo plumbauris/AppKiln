@@ -14,12 +14,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::size_of;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, HWND,
 };
@@ -32,9 +32,10 @@ use windows::Win32::System::Threading::{
     PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
-    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
+    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UNREGISTER_TIMEOUT: Duration = Duration::from_millis(500);
@@ -1751,6 +1752,419 @@ pub async fn reset_studio_assistant_session(
     rpc_call(&state, "reset_studio_assistant_session", params).await
 }
 
+const APP_NAME: &str = "AppKiln";
+const APP_LICENSE: &str = "Apache-2.0";
+const APP_REPO_URL: &str = "https://github.com/plumbauris/AppKiln";
+const APP_RELEASES_URL: &str = "https://github.com/plumbauris/AppKiln/releases";
+const APP_ISSUES_URL: &str = "https://github.com/plumbauris/AppKiln/issues";
+const APP_LICENSE_URL: &str = "https://github.com/plumbauris/AppKiln/blob/main/LICENSE";
+const ALLOWED_GITHUB_REPO_PATH: &str = "/plumbauris/AppKiln";
+const ALLOWED_GITHUB_REPO_PREFIX: &str = "/plumbauris/AppKiln/";
+const INSTALL_EXIT_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppMeta {
+    pub app_name: String,
+    pub version: String,
+    pub build_arch: String,
+    pub os_platform: String,
+    pub license: String,
+    pub repo_url: String,
+    pub releases_url: String,
+    pub issues_url: String,
+    pub license_url: String,
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_verbatim_drive_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 7
+        && raw.starts_with(r"\\?\")
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes[6] == b'\\' || bytes[6] == b'/')
+    {
+        return PathBuf::from(&raw[4..]);
+    }
+    path.to_path_buf()
+}
+
+fn validate_allowed_external_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("external URL must not contain control characters".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("external URL must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("external URL must not contain whitespace".to_string());
+    }
+    if trimmed.contains('\\') || trimmed.contains('@') || trimmed.contains('"') {
+        return Err("external URL contains forbidden characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("%5c") || lower.contains("%00") {
+        return Err("external URL contains forbidden escape sequence".to_string());
+    }
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .ok_or_else(|| "external URL must use https:// scheme".to_string())?;
+    let slash_idx = after_scheme
+        .find('/')
+        .ok_or_else(|| "external URL must target the AppKiln GitHub repository".to_string())?;
+    let host = &after_scheme[..slash_idx];
+    let rest = &after_scheme[slash_idx..];
+    if !host.eq_ignore_ascii_case("github.com") {
+        return Err("external URL host must be github.com".to_string());
+    }
+    if rest != ALLOWED_GITHUB_REPO_PATH && !rest.starts_with(ALLOWED_GITHUB_REPO_PREFIX) {
+        return Err("external URL must stay within https://github.com/plumbauris/AppKiln".to_string());
+    }
+    let path_only = rest.split(['?', '#']).next().unwrap_or(rest);
+    if path_only.to_ascii_lowercase().contains("%2f") {
+        return Err("external URL path must not contain encoded slashes".to_string());
+    }
+    for seg in path_only.split('/') {
+        let decoded = seg.to_ascii_lowercase().replace("%2e", ".");
+        if decoded == ".." {
+            return Err("external URL path must not contain traversal segments".to_string());
+        }
+    }
+    Ok(format!("https://github.com{rest}"))
+}
+
+fn verify_dir_not_reparse(dir: &Path, label: &str) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed to inspect {label} ({}): {e}", dir.display()))?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(format!(
+            "{label} must not be a symlink or reparse point: {}",
+            dir.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{label} is not a directory: {}", dir.display()));
+    }
+    Ok(())
+}
+
+fn verify_no_reparse_in_relative_path(base_dir: &Path, rel: &Path) -> Result<(), String> {
+    let mut cursor = base_dir.to_path_buf();
+    for component in rel.components() {
+        match component {
+            Component::Normal(part) => {
+                cursor.push(part);
+                let meta = fs::symlink_metadata(&cursor)
+                    .map_err(|e| format!("failed to inspect {}: {e}", cursor.display()))?;
+                if is_reparse_or_symlink(&meta) {
+                    return Err(format!(
+                        "path component must not be a symlink or reparse point: {}",
+                        cursor.display()
+                    ));
+                }
+            }
+            Component::CurDir => continue,
+            _ => {
+                return Err(format!(
+                    "unsupported path component in installer path: {}",
+                    rel.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_kiln_root_dir_for_open(raw_root: &str) -> Result<PathBuf, String> {
+    if raw_root.chars().any(|c| c.is_control()) {
+        return Err("kiln_root must not contain control characters".to_string());
+    }
+    let trimmed = raw_root.trim();
+    let root_path = Path::new(trimmed);
+    KilnRoot::validate_path(root_path).map_err(|e| e.to_string())?;
+    verify_dir_not_reparse(root_path, "kiln_root")?;
+    Ok(root_path.to_path_buf())
+}
+
+fn validate_update_installer_reveal_path(
+    kiln_root: &Path,
+    raw_path: &str,
+) -> Result<PathBuf, String> {
+    if raw_path.chars().any(|c| c.is_control()) {
+        return Err("installer path must not contain control characters".to_string());
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("installer path must not be empty".to_string());
+    }
+    if trimmed.contains('"') {
+        return Err("installer path must not contain quotes".to_string());
+    }
+    let target = Path::new(trimmed);
+    if !target.is_absolute() {
+        return Err("installer path must be absolute".to_string());
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("installer path must not contain '..' segments".to_string());
+    }
+    let is_exe = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return Err("installer path must refer to a .exe file".to_string());
+    }
+
+    verify_dir_not_reparse(kiln_root, "kiln_root")?;
+    let temp_dir = kiln_root.join("temp");
+    verify_dir_not_reparse(&temp_dir, "kiln temp directory")?;
+    let updates_dir = temp_dir.join("updates");
+    verify_dir_not_reparse(&updates_dir, "updates directory")?;
+
+    let target_meta = fs::symlink_metadata(target)
+        .map_err(|e| format!("failed to inspect installer {}: {e}", target.display()))?;
+    if is_reparse_or_symlink(&target_meta) {
+        return Err("installer file must not be a symlink or reparse point".to_string());
+    }
+    if !target_meta.is_file() {
+        return Err("installer path must refer to a regular file".to_string());
+    }
+
+    let canon_updates_dir = fs::canonicalize(&updates_dir)
+        .map_err(|e| format!("failed to resolve updates directory: {e}"))?;
+    let norm_target = strip_verbatim_drive_prefix(target);
+    let norm_updates = strip_verbatim_drive_prefix(&updates_dir);
+    let norm_canon_updates = strip_verbatim_drive_prefix(&canon_updates_dir);
+
+    if let Ok(rel) = norm_target.strip_prefix(&norm_updates) {
+        verify_no_reparse_in_relative_path(&updates_dir, rel)?;
+    } else if let Ok(rel) = norm_target.strip_prefix(&norm_canon_updates) {
+        verify_no_reparse_in_relative_path(&canon_updates_dir, rel)?;
+    } else {
+        return Err("installer path is outside kiln_root/temp/updates".to_string());
+    }
+
+    let canon_target = fs::canonicalize(target)
+        .map_err(|e| format!("failed to resolve installer path: {e}"))?;
+    if !canon_target.starts_with(&canon_updates_dir) || canon_target == canon_updates_dir {
+        return Err("installer path escapes kiln_root/temp/updates".to_string());
+    }
+    if !canon_target.is_file()
+        || !canon_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err("resolved installer path must be a regular .exe file".to_string());
+    }
+
+    let display_path = strip_verbatim_drive_prefix(&canon_target);
+    let display_str = display_path.to_string_lossy();
+    if display_str.contains('"') || display_str.chars().any(|c| c.is_control()) {
+        return Err("resolved installer path contains forbidden characters".to_string());
+    }
+    Ok(display_path)
+}
+
+fn resolve_explorer_exe() -> String {
+    if let Some(sys_root) = std::env::var_os("SystemRoot") {
+        let candidate = Path::new(&sys_root).join("explorer.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "explorer.exe".to_string()
+}
+
+fn shell_execute_open_sta(target: &str, params: Option<&str>) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = com_hr.is_ok();
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(should_uninit);
+
+    let target_wide: Vec<u16> = std::ffi::OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let params_wide: Option<Vec<u16>> = params.map(|p| {
+        std::ffi::OsStr::new(p)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+    let params_ptr = params_wide
+        .as_ref()
+        .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+
+    // SAFETY: `target_wide` and optional `params_wide` are valid null-terminated UTF-16 buffers
+    // kept alive across the `ShellExecuteW` call.
+    let result = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(target_wide.as_ptr()),
+            params_ptr,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code <= 32 {
+        return Err(format!("ShellExecuteW failed with code {code}"));
+    }
+    Ok(())
+}
+
+async fn get_configured_kiln_root_str(state: &StudioState) -> Result<String, String> {
+    let status_val = rpc_call(state, "get_status", json!({})).await?;
+    let status: DaemonStatus = serde_json::from_value(status_val)
+        .map_err(|e| format!("invalid daemon status payload: {e}"))?;
+    state.set_kiln_root_configured(status.kiln_root.is_some());
+    status
+        .kiln_root
+        .ok_or_else(|| "kiln_root is not configured".to_string())
+}
+
+#[tauri::command]
+pub fn get_app_meta() -> AppMeta {
+    AppMeta {
+        app_name: APP_NAME.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build_arch: std::env::consts::ARCH.to_string(),
+        os_platform: std::env::consts::OS.to_string(),
+        license: APP_LICENSE.to_string(),
+        repo_url: APP_REPO_URL.to_string(),
+        releases_url: APP_RELEASES_URL.to_string(),
+        issues_url: APP_ISSUES_URL.to_string(),
+        license_url: APP_LICENSE_URL.to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn get_update_state(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "get_update_state", json!({})).await
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, StudioState>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    rpc_call(
+        &state,
+        "check_for_updates",
+        json!({ "force": force.unwrap_or(false) }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn download_update(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "download_update", json!({})).await
+}
+
+#[tauri::command]
+pub async fn cancel_update_download(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "cancel_update_download", json!({})).await
+}
+
+#[tauri::command]
+pub async fn install_downloaded_update(
+    app_handle: AppHandle,
+    state: State<'_, StudioState>,
+    allow_stop_running_apps: Option<bool>,
+) -> Result<Value, String> {
+    let val = rpc_call(
+        &state,
+        "install_downloaded_update",
+        json!({ "allowStopRunningApps": allow_stop_running_apps.unwrap_or(false) }),
+    )
+    .await?;
+
+    if val.get("launched").and_then(Value::as_bool) == Some(true) {
+        let handle = app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(INSTALL_EXIT_DELAY).await;
+            if let Some(studio_state) = handle.try_state::<StudioState>() {
+                studio_state.set_explicit_quit(true);
+            }
+            handle.exit(0);
+        });
+    }
+
+    Ok(val)
+}
+
+#[tauri::command]
+pub async fn skip_update_version(
+    state: State<'_, StudioState>,
+    version: Option<String>,
+) -> Result<Value, String> {
+    rpc_call(&state, "skip_update_version", json!({ "version": version })).await
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_allowed_external_url(&url)?;
+    tokio::task::spawn_blocking(move || shell_execute_open_sta(&validated, None))
+        .await
+        .map_err(|e| format!("open external URL task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn open_kiln_root_dir(state: State<'_, StudioState>) -> Result<(), String> {
+    let root_str = get_configured_kiln_root_str(&state).await?;
+    let root_dir = validate_kiln_root_dir_for_open(&root_str)?;
+    let dir_str = root_dir.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || shell_execute_open_sta(&dir_str, None))
+        .await
+        .map_err(|e| format!("open kiln root task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn reveal_update_installer(
+    state: State<'_, StudioState>,
+    file_path: String,
+) -> Result<(), String> {
+    let root_str = get_configured_kiln_root_str(&state).await?;
+    let validated = validate_update_installer_reveal_path(Path::new(&root_str), &file_path)?;
+    let path_str = validated.to_string_lossy().into_owned();
+    let explorer_exe = resolve_explorer_exe();
+    let params = format!("/select,\"{path_str}\"");
+    tokio::task::spawn_blocking(move || shell_execute_open_sta(&explorer_exe, Some(&params)))
+        .await
+        .map_err(|e| format!("reveal installer task failed: {e}"))?
+}
+
 #[tauri::command]
 pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
     state.set_explicit_quit(true);
@@ -2016,5 +2430,210 @@ mod tests {
             json!({ "focused_app_id": "demoapp" })
         );
         assert!(build_reset_studio_assistant_session_params(Some("bad/id")).is_err());
+    }
+
+    struct ScopedTempDir(PathBuf);
+
+    impl ScopedTempDir {
+        fn new(prefix: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("appkiln-studio-{prefix}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn validate_allowed_external_url_enforces_exact_repo_prefix() {
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/plumbauris/AppKiln").unwrap(),
+            "https://github.com/plumbauris/AppKiln"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/plumbauris/AppKiln/").unwrap(),
+            "https://github.com/plumbauris/AppKiln/"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/plumbauris/AppKiln/releases").unwrap(),
+            "https://github.com/plumbauris/AppKiln/releases"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/plumbauris/AppKiln/issues").unwrap(),
+            "https://github.com/plumbauris/AppKiln/issues"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/plumbauris/AppKiln/blob/main/LICENSE")
+                .unwrap(),
+            "https://github.com/plumbauris/AppKiln/blob/main/LICENSE"
+        );
+        assert_eq!(
+            validate_allowed_external_url(
+                "https://GITHUB.COM/plumbauris/AppKiln/releases/tag/v0.2.0"
+            )
+            .unwrap(),
+            "https://github.com/plumbauris/AppKiln/releases/tag/v0.2.0"
+        );
+        assert_eq!(
+            validate_allowed_external_url(
+                "https://github.com/plumbauris/AppKiln/compare/v0.1.0...v0.2.0"
+            )
+            .unwrap(),
+            "https://github.com/plumbauris/AppKiln/compare/v0.1.0...v0.2.0"
+        );
+
+        let rejected = [
+            "",
+            "   ",
+            "http://github.com/plumbauris/AppKiln",
+            "HTTPS://github.com/plumbauris/AppKiln",
+            "https://github.com/plumbauris/AppKiln-evil",
+            "https://github.com/plumbauris/AppKiln-evil/releases",
+            "https://github.com/plumbauris/AppKiln.evil",
+            "https://github.com/plumbauris/appkiln",
+            "https://github.com/other/AppKiln",
+            "https://github.com:443/plumbauris/AppKiln",
+            "https://github.com.evil.com/plumbauris/AppKiln",
+            "https://user@github.com/plumbauris/AppKiln",
+            "https://github.com/plumbauris/AppKiln/issues?x=a@b",
+            "https://github.com/plumbauris/AppKiln/../other",
+            "https://github.com/plumbauris/AppKiln/releases/..",
+            "https://github.com/plumbauris/AppKiln/%2e%2e/other",
+            "https://github.com/plumbauris/AppKiln/.%2e/other",
+            "https://github.com/plumbauris/AppKiln\\releases",
+            "https://github.com/plumbauris/AppKiln/%5creleases",
+            "https://github.com/plumbauris/AppKiln\n",
+            "https://github.com/plumbauris/AppKiln\r\n/releases",
+            "https://github.com/plumbauris/AppKiln\0",
+            "https://github.com/plumbauris/AppKiln/releases extra",
+            "https://github.com/plumbauris/AppKiln/releases\"bad",
+            "javascript:alert(1)",
+            "file:///C:/Windows/System32/cmd.exe",
+        ];
+        for bad in rejected {
+            assert!(
+                validate_allowed_external_url(bad).is_err(),
+                "expected URL to be rejected: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_update_installer_reveal_path_enforces_updates_root_and_exe() {
+        let tmp = ScopedTempDir::new("reveal");
+        let kiln_root = tmp.path().join("Kiln");
+        let updates_dir = kiln_root.join("temp").join("updates");
+        let version_dir = updates_dir.join("v0.2.0");
+        fs::create_dir_all(&version_dir).unwrap();
+
+        let valid_exe = version_dir.join("AppKiln-0.2.0-setup.exe");
+        fs::write(&valid_exe, b"MZ").unwrap();
+        let valid_upper_exe = version_dir.join("AppKiln-0.2.0-setup.EXE");
+        fs::write(&valid_upper_exe, b"MZ").unwrap();
+        let not_exe = version_dir.join("SHA256SUMS.txt");
+        fs::write(&not_exe, b"abc").unwrap();
+
+        let outside_exe = tmp.path().join("outside.exe");
+        fs::write(&outside_exe, b"MZ").unwrap();
+
+        let resolved = validate_update_installer_reveal_path(
+            &kiln_root,
+            &valid_exe.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.file_name().and_then(|n| n.to_str()),
+            Some("AppKiln-0.2.0-setup.exe")
+        );
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "returned path should strip extended verbatim prefix for Explorer"
+        );
+        assert!(validate_update_installer_reveal_path(
+            &kiln_root,
+            &valid_upper_exe.to_string_lossy(),
+        )
+        .is_ok());
+
+        // Verbatim prefix input should also work when pointing inside updates dir.
+        let verbatim_input = format!(r"\\?\{}", valid_exe.to_string_lossy());
+        assert!(validate_update_installer_reveal_path(&kiln_root, &verbatim_input).is_ok());
+
+        // Rejected cases: empty, control chars, quote, traversal, non-exe, dir, outside, missing.
+        assert!(validate_update_installer_reveal_path(&kiln_root, "").is_err());
+        assert!(validate_update_installer_reveal_path(&kiln_root, "   ").is_err());
+        assert!(validate_update_installer_reveal_path(
+            &kiln_root,
+            &format!("{}\0", valid_exe.to_string_lossy())
+        )
+        .is_err());
+        assert!(validate_update_installer_reveal_path(
+            &kiln_root,
+            &format!("{}\n", valid_exe.to_string_lossy())
+        )
+        .is_err());
+        assert!(validate_update_installer_reveal_path(
+            &kiln_root,
+            &format!("{}\"", valid_exe.to_string_lossy())
+        )
+        .is_err());
+        let traversal = format!(
+            "{}\\v0.2.0\\..\\v0.2.0\\AppKiln-0.2.0-setup.exe",
+            updates_dir.to_string_lossy()
+        );
+        assert!(validate_update_installer_reveal_path(&kiln_root, &traversal).is_err());
+        assert!(validate_update_installer_reveal_path(&kiln_root, &not_exe.to_string_lossy())
+            .is_err());
+        assert!(validate_update_installer_reveal_path(&kiln_root, &version_dir.to_string_lossy())
+            .is_err());
+        assert!(validate_update_installer_reveal_path(&kiln_root, &updates_dir.to_string_lossy())
+            .is_err());
+        assert!(validate_update_installer_reveal_path(&kiln_root, &outside_exe.to_string_lossy())
+            .is_err());
+        assert!(validate_update_installer_reveal_path(
+            &kiln_root,
+            &version_dir.join("missing.exe").to_string_lossy()
+        )
+        .is_err());
+
+        // Reparse point (junction) inside updates dir must be rejected even if it targets inside updates dir.
+        #[cfg(windows)]
+        {
+            let junction_dir = updates_dir.join("junction-link");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junction_dir.to_string_lossy(),
+                    &version_dir.to_string_lossy(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                status.status.success(),
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+            let via_junction = junction_dir.join("AppKiln-0.2.0-setup.exe");
+            assert!(
+                validate_update_installer_reveal_path(&kiln_root, &via_junction.to_string_lossy())
+                    .is_err(),
+                "path traversing junction inside updates root must be rejected"
+            );
+            // Remove junction link safely before dropping temp dir.
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "rmdir", &junction_dir.to_string_lossy()])
+                .output();
+        }
     }
 }

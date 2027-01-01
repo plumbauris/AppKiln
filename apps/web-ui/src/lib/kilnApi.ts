@@ -209,6 +209,19 @@ export const AI_OPENAI_PRESETS: readonly AiPreset[] = [
 
 export type ThemeMode = "wallpaper_dynamic" | "warm_clay";
 
+export type UpdateChannel = "stable" | "preview";
+
+export type UpdateStatusKind =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready_to_install"
+  | "error";
+
+export type ChecksumStatus = "verified" | "unavailable";
+
 export interface Settings {
   language: UiLanguage;
   mirrorPreset: MirrorPreset;
@@ -226,6 +239,9 @@ export interface Settings {
   pillHotkey: string;
   autostartEnabled: boolean;
   autoTileCompanion: boolean;
+  autoUpdateEnabled?: boolean;
+  updateChannel?: UpdateChannel;
+  skippedUpdateVersion?: string | null;
 }
 
 export interface DaemonStatus {
@@ -1669,4 +1685,180 @@ export async function resetStudioAssistantSession(
       focusedAppId: focusedAppId ?? null,
     },
   );
+}
+
+// --- About & Auto-Update Types & RPC Bridges ---
+
+export interface AppMeta {
+  appName: string;
+  version: string;
+  buildArch: string;
+  osPlatform: string;
+  license: string;
+  repoUrl: string;
+  releasesUrl: string;
+  issuesUrl: string;
+  licenseUrl: string;
+}
+
+export interface UpdateInstallerAssetInfo {
+  name: string;
+  sizeBytes: number;
+  hasChecksumAnchor: boolean;
+}
+
+export interface UpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  name: string;
+  notes: string;
+  publishedAt: string | null;
+  htmlUrl: string;
+  isPrerelease: boolean;
+  installerAsset: UpdateInstallerAssetInfo | null;
+}
+
+export interface UpdateDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+}
+
+export interface DownloadedUpdateInfo {
+  version: string;
+  filePath: string;
+  fileSizeBytes: number;
+  sha256: string;
+  checksumStatus: ChecksumStatus;
+}
+
+export interface UpdateStateSnapshot {
+  currentVersion: string;
+  channel: UpdateChannel;
+  autoUpdateEnabled: boolean;
+  skippedVersion: string | null;
+  status: UpdateStatusKind;
+  noReleasesForChannel: boolean;
+  lastCheckedAt: string | null;
+  availableRelease: UpdateReleaseInfo | null;
+  downloadProgress: UpdateDownloadProgress | null;
+  downloadedUpdate: DownloadedUpdateInfo | null;
+  error: string | null;
+}
+
+export interface InstallUpdateResult {
+  launched: boolean;
+  installerPath: string;
+}
+
+const PREVIEW_APP_META: AppMeta = {
+  appName: "AppKiln",
+  version: "0.1.0",
+  buildArch: "x86_64",
+  osPlatform: "windows",
+  license: "Apache-2.0",
+  repoUrl: "https://github.com/plumbauris/AppKiln",
+  releasesUrl: "https://github.com/plumbauris/AppKiln/releases",
+  issuesUrl: "https://github.com/plumbauris/AppKiln/issues",
+  licenseUrl: "https://github.com/plumbauris/AppKiln/blob/main/LICENSE",
+};
+
+function makePreviewUpdateState(
+  overrides: Partial<UpdateStateSnapshot> = {},
+): UpdateStateSnapshot {
+  return {
+    currentVersion: PREVIEW_APP_META.version,
+    channel: "stable",
+    autoUpdateEnabled: true,
+    skippedVersion: null,
+    status: "idle",
+    noReleasesForChannel: false,
+    lastCheckedAt: null,
+    availableRelease: null,
+    downloadProgress: null,
+    downloadedUpdate: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+export async function getAppMeta(): Promise<AppMeta> {
+  if (!isDesktopRuntime()) {
+    return { ...PREVIEW_APP_META };
+  }
+  return invoke<AppMeta>("get_app_meta");
+}
+
+export async function getUpdateState(): Promise<UpdateStateSnapshot> {
+  if (!isDesktopRuntime()) {
+    return makePreviewUpdateState();
+  }
+  return invoke<UpdateStateSnapshot>("get_update_state");
+}
+
+export async function checkForUpdates(
+  force = false,
+): Promise<UpdateStateSnapshot> {
+  if (!isDesktopRuntime()) {
+    return makePreviewUpdateState({
+      status: "up_to_date",
+      lastCheckedAt: new Date().toISOString(),
+    });
+  }
+  return invoke<UpdateStateSnapshot>("check_for_updates", { force });
+}
+
+export async function downloadUpdate(): Promise<UpdateStateSnapshot> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Update downloads require the desktop runtime.");
+  }
+  return invoke<UpdateStateSnapshot>("download_update");
+}
+
+export async function cancelUpdateDownload(): Promise<UpdateStateSnapshot> {
+  if (!isDesktopRuntime()) {
+    return makePreviewUpdateState();
+  }
+  return invoke<UpdateStateSnapshot>("cancel_update_download");
+}
+
+export async function installDownloadedUpdate(
+  allowStopRunningApps = false,
+): Promise<InstallUpdateResult> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Installing updates requires the desktop runtime.");
+  }
+  return invoke<InstallUpdateResult>("install_downloaded_update", {
+    allowStopRunningApps,
+  });
+}
+
+export async function skipUpdateVersion(
+  version: string | null,
+): Promise<UpdateStateSnapshot> {
+  if (!isDesktopRuntime()) {
+    return makePreviewUpdateState({ skippedVersion: version });
+  }
+  return invoke<UpdateStateSnapshot>("skip_update_version", { version });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Opening external links requires the desktop runtime.");
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
+export async function openKilnRootDir(): Promise<void> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Opening the Kiln root directory requires the desktop runtime.");
+  }
+  return invoke<void>("open_kiln_root_dir");
+}
+
+export async function revealUpdateInstaller(filePath: string): Promise<void> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Revealing the installer requires the desktop runtime.");
+  }
+  return invoke<void>("reveal_update_installer", { filePath });
 }
