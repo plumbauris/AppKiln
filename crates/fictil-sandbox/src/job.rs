@@ -7,8 +7,11 @@ use std::path::Path;
 use std::ptr::{addr_of, null_mut};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, HANDLE,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE, TRUE,
+    CloseHandle, GetLastError, BOOL, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, HANDLE, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE, TRUE, WPARAM,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
 };
 use windows::Win32::Security::{SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES};
 use windows::Win32::Storage::FileSystem::{
@@ -542,6 +545,41 @@ pub(crate) fn open_inheritable_nul_input() -> Result<OwnedHandle, SandboxError> 
         ));
     }
     Ok(OwnedHandle(handle))
+}
+
+/// Posts `WM_CLOSE` asynchronously to all top-level windows belonging to any PID in `pids`.
+/// Returns the number of top-level windows to which `WM_CLOSE` was successfully posted.
+pub fn post_wm_close_to_pids(pids: &[u32]) -> usize {
+    if pids.is_empty() {
+        return 0;
+    }
+
+    struct EnumState<'a> {
+        pids: &'a [u32],
+        posted: usize,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut EnumState<'_>);
+        let mut window_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+        if window_pid != 0 && state.pids.contains(&window_pid) {
+            if PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() {
+                state.posted += 1;
+            }
+        }
+        TRUE
+    }
+
+    let mut state = EnumState { pids, posted: 0 };
+    // SAFETY: `state` outlives the synchronous `EnumWindows` callback traversal.
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            LPARAM((&mut state as *mut EnumState<'_>) as isize),
+        )
+    };
+    state.posted
 }
 
 /// Returns `true` when `pid` refers to a currently running Windows process.

@@ -5,8 +5,8 @@ use crate::driver::{
 use crate::env::EnvBuilder;
 use crate::job::{
     build_command_line_utf16, build_env_block, inheritable_security_attributes,
-    open_inheritable_log_file, open_inheritable_nul_input, to_wide_null, JobObjectGuard,
-    OwnedHandle, ProcThreadAttributeListGuard,
+    open_inheritable_log_file, open_inheritable_nul_input, post_wm_close_to_pids, to_wide_null,
+    JobObjectGuard, OwnedHandle, ProcThreadAttributeListGuard,
 };
 use crate::port::PortBroker;
 use crate::registry::DRIVER_ID_WIN_APPCONTAINER;
@@ -923,6 +923,47 @@ impl SandboxDriver for WinAppContainerSandbox {
                 .ok_or_else(|| SandboxError::NotFound(handle_id.to_string()))?
         };
         job.terminate_tree()
+    }
+
+    async fn graceful_stop(
+        &self,
+        handle_id: &SandboxHandleId,
+        timeout_budget: Duration,
+    ) -> Result<(), SandboxError> {
+        if !timeout_budget.is_zero() {
+            let pids = self.list_pids(handle_id).await?;
+            if pids.is_empty() {
+                let mut jobs = self
+                    .active_jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                jobs.remove(handle_id);
+                return Ok(());
+            }
+            let posted = post_wm_close_to_pids(&pids);
+            if posted > 0 {
+                let deadline = tokio::time::Instant::now() + timeout_budget;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    match self.list_pids(handle_id).await {
+                        Ok(remaining) if remaining.is_empty() => {
+                            let mut jobs = self
+                                .active_jobs
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            jobs.remove(handle_id);
+                            return Ok(());
+                        }
+                        Err(SandboxError::NotFound(_)) => return Ok(()),
+                        _ => {}
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
+            }
+        }
+        self.terminate_tree(handle_id).await
     }
 
     fn update_settings(&self, next: Settings) {

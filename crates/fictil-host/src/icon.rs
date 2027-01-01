@@ -81,6 +81,7 @@ const PNG_CANDIDATES: &[&str] = &[
 pub enum IconSource {
     ExtractedIco,
     ConvertedPng,
+    ExtractedPe,
     GeneratedFallback,
 }
 
@@ -145,6 +146,14 @@ pub fn ensure_app_icon(
             if let Some((ico_bytes, source)) = discover_nested_workspace_icon(&workspace_dir) {
                 write_atomic(&icon_path, &ico_bytes)?;
                 return Ok(AppIconResult { icon_path, source });
+            }
+
+            if let Some(ico_bytes) = discover_workspace_pe_icon(&workspace_dir) {
+                write_atomic(&icon_path, &ico_bytes)?;
+                return Ok(AppIconResult {
+                    icon_path,
+                    source: IconSource::ExtractedPe,
+                });
             }
         }
     }
@@ -330,6 +339,33 @@ fn discover_nested_workspace_icon(workspace_dir: &Path) -> Option<(Vec<u8>, Icon
         }
     }
 
+    None
+}
+
+fn discover_workspace_pe_icon(workspace_dir: &Path) -> Option<Vec<u8>> {
+    let entries = fs::read_dir(workspace_dir).ok()?;
+    let mut exe_paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
+        .collect();
+    exe_paths.sort();
+
+    for exe_path in exe_paths {
+        let Ok(meta) = fs::symlink_metadata(&exe_path) else {
+            continue;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_file() {
+            continue;
+        }
+        if let Ok(Some(bytes)) = crate::pe_inspect::extract_pe_icon_bytes(&exe_path) {
+            return Some(bytes);
+        }
+    }
     None
 }
 

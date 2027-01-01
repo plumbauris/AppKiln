@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod disk_saver;
 pub mod icon;
+pub mod pe_inspect;
 pub mod shortcut;
 pub mod updater;
 
@@ -13,6 +14,10 @@ pub use disk_saver::{
     inspect_storage_usage, prune_disk_saver, AppStorageEntry, DiskSaverReport, StorageBreakdown,
 };
 pub use icon::{ensure_app_icon, is_generated_fallback_icon, AppIconResult, IconSource};
+pub use pe_inspect::{
+    extract_pe_icon_bytes, extract_pe_icon_to_ico, inspect_pe_file, PeMetadata, PeSignatureStatus,
+    PeSubsystem,
+};
 pub use shortcut::{
     create_app_shortcuts, read_shortcut_info, remove_shortcuts, sanitize_shortcut_stem,
     ShortcutMetadata, ShortcutOptions, ShortcutRequest, ShortcutRoots,

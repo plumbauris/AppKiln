@@ -30,6 +30,8 @@ pub struct StorageBreakdown {
     pub pnpm_store_bytes: u64,
     pub uv_cache_bytes: u64,
     pub uv_python_bytes: u64,
+    #[serde(default)]
+    pub toolchain_cache_bytes: u64,
     pub runtimes_bytes: u64,
     pub sandboxes_total_bytes: u64,
     pub temp_bytes: u64,
@@ -53,6 +55,11 @@ pub fn inspect_storage_usage(root: &FictilRoot) -> Result<StorageBreakdown, Host
     let pnpm_store_bytes = dir_size_no_follow(&store_dir.join("pnpm-store"));
     let uv_cache_bytes = dir_size_no_follow(&store_dir.join("uv-cache"));
     let uv_python_bytes = dir_size_no_follow(&store_dir.join("uv-python"));
+    let toolchain_cache_bytes = ["go-mod", "go-build", "cargo", "sccache", "nuget"]
+        .iter()
+        .fold(0u64, |acc, dir| {
+            acc.saturating_add(dir_size_no_follow(&store_dir.join(dir)))
+        });
     let runtimes_bytes = dir_size_no_follow(&root.runtimes_dir());
     let root_temp_bytes = dir_size_no_follow(&root.temp_dir());
 
@@ -94,6 +101,7 @@ pub fn inspect_storage_usage(root: &FictilRoot) -> Result<StorageBreakdown, Host
         pnpm_store_bytes,
         uv_cache_bytes,
         uv_python_bytes,
+        toolchain_cache_bytes,
         runtimes_bytes,
         sandboxes_total_bytes,
         temp_bytes,
@@ -149,6 +157,15 @@ pub fn prune_disk_saver(
     let mut temp_cleaned_bytes = 0u64;
     temp_cleaned_bytes = temp_cleaned_bytes
         .saturating_add(clean_dir_contents_no_follow(&root.temp_dir(), &mut warnings));
+
+    // When no apps are running, also reclaim regenerable native build caches (`go-build`, `sccache`).
+    if running_app_ids.is_empty() {
+        for build_cache in ["go-build", "sccache"] {
+            temp_cleaned_bytes = temp_cleaned_bytes.saturating_add(
+                clean_dir_contents_no_follow(&root.store_dir().join(build_cache), &mut warnings),
+            );
+        }
+    }
 
     let sandboxes_dir = root.sandboxes_dir();
     if is_real_dir(&sandboxes_dir) {

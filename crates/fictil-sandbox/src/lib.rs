@@ -23,7 +23,7 @@ pub use guard_client::{
     FictilGuardClient, GuardPolicySpec, GuardStatus, FICTIL_GUARD_PIPE_NAME,
     FICTIL_GUARD_SERVICE_NAME,
 };
-pub use job::{is_pid_alive, JobObjectGuard, SpawnedChild};
+pub use job::{is_pid_alive, post_wm_close_to_pids, JobObjectGuard, SpawnedChild};
 pub use port::PortBroker;
 pub use registry::{
     SandboxDriverRegistry, DRIVER_ID_HOST_TOOL, DRIVER_ID_WIN_APPCONTAINER, DRIVER_ID_WIN_USERLAND,
