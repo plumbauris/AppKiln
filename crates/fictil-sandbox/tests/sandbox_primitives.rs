@@ -274,3 +274,122 @@ fn job_object_spawn_child_with_log_captures_stdout_and_stderr_immediately() {
         "expected stderr in log, got: {content:?}"
     );
 }
+
+#[tokio::test]
+async fn sandbox_driver_registry_routes_multiple_drivers_and_falls_back_gracefully() {
+    use async_trait::async_trait;
+    use fictil_core::{FictilRoot, IsolationLevel, RuntimeSpec, Settings};
+    use fictil_sandbox::{
+        CommandOutput, CommandSpec, LaunchSpec, ProgressSink, RunningSandboxHandle,
+        SandboxCapabilities, SandboxContext, SandboxDriver, SandboxDriverRegistry, SandboxError,
+        SandboxHandleId, WinUserlandSandbox,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct MockAppContainerDriver {
+        terminated: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl SandboxDriver for MockAppContainerDriver {
+        fn id(&self) -> &'static str {
+            "win-appcontainer"
+        }
+
+        fn capabilities(&self) -> SandboxCapabilities {
+            SandboxCapabilities {
+                supports_hardlinks: true,
+                supports_job_objects: true,
+                supports_loopback_isolation: true,
+                supports_gui_windows: true,
+            }
+        }
+
+        async fn ensure_runtimes(
+            &self,
+            _spec: &RuntimeSpec,
+            _progress: Option<ProgressSink>,
+        ) -> Result<(), SandboxError> {
+            Ok(())
+        }
+
+        async fn exec_command(
+            &self,
+            _ctx: &SandboxContext,
+            _cmd: CommandSpec,
+        ) -> Result<CommandOutput, SandboxError> {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        async fn launch_app(
+            &self,
+            _ctx: &SandboxContext,
+            _launch_spec: &LaunchSpec,
+        ) -> Result<RunningSandboxHandle, SandboxError> {
+            Ok(RunningSandboxHandle {
+                id: SandboxHandleId("mock-ac-1".into()),
+                root_pid: 42,
+                port: None,
+            })
+        }
+
+        async fn list_pids(&self, _handle_id: &SandboxHandleId) -> Result<Vec<u32>, SandboxError> {
+            Ok(vec![42])
+        }
+
+        async fn terminate_tree(&self, _handle_id: &SandboxHandleId) -> Result<(), SandboxError> {
+            self.terminated.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = FictilRoot::new(tmp.path().join("Fictil")).unwrap();
+    let userland = Arc::new(WinUserlandSandbox::new(root, Settings::default()));
+    let registry = SandboxDriverRegistry::with_win_userland(Arc::clone(&userland));
+
+    // Before registering `win-appcontainer`, AppContainer falls back to default (`win-userland`).
+    assert_eq!(
+        registry
+            .resolve_for_isolation(IsolationLevel::AppContainer)
+            .unwrap()
+            .id(),
+        "win-userland"
+    );
+
+    let terminated = Arc::new(AtomicBool::new(false));
+    let mock_ac = Arc::new(MockAppContainerDriver {
+        terminated: Arc::clone(&terminated),
+    });
+    registry.register(mock_ac.clone());
+
+    assert_eq!(
+        registry
+            .resolve_for_isolation(IsolationLevel::AppContainer)
+            .unwrap()
+            .id(),
+        "win-appcontainer"
+    );
+    assert_eq!(
+        registry
+            .resolve_for_isolation(IsolationLevel::UserlandCompat)
+            .unwrap()
+            .id(),
+        "win-userland"
+    );
+    let ids = registry.list_driver_ids();
+    assert!(ids.iter().any(|id| id == "win-appcontainer"));
+    assert!(ids.iter().any(|id| id == "win-userland"));
+
+    // Default `graceful_stop` delegates to `terminate_tree`.
+    mock_ac
+        .graceful_stop(&SandboxHandleId("mock-ac-1".into()), Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(terminated.load(Ordering::SeqCst));
+}

@@ -466,6 +466,10 @@ impl SandboxDriver for WinUserlandSandbox {
         };
         job.terminate_tree()
     }
+
+    fn update_settings(&self, next: Settings) {
+        WinUserlandSandbox::update_settings(self, next);
+    }
 }
 
 fn ensure_sandbox_dirs(sandbox_dir: &Path) -> Result<(), SandboxError> {

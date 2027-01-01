@@ -557,3 +557,37 @@ async fn ensure_runtime_with_config_rewrites_github_urls_for_custom_proxy_prefix
 
     srv.abort();
 }
+
+#[test]
+fn toolchain_id_validates_format_and_bridges_legacy_runtime_kind() {
+    use fictil_sandbox::{TargetTriple, ToolchainCatalog, ToolchainId};
+
+    let go = ToolchainId::new("Go").unwrap();
+    assert_eq!(go.as_str(), "go");
+
+    let node_id = ToolchainId::from(RuntimeKind::Node);
+    assert_eq!(node_id.as_str(), "node");
+    assert_eq!(RuntimeKind::try_from(&node_id).unwrap(), RuntimeKind::Node);
+
+    let git_id = ToolchainId::from(RuntimeKind::MinGit);
+    assert_eq!(git_id.as_str(), "git");
+    assert_eq!(RuntimeKind::try_from(&git_id).unwrap(), RuntimeKind::MinGit);
+
+    for bad in ["", "   ", "../go", "a/b", "a\\b", "-lead", "go tool"] {
+        assert!(
+            ToolchainId::new(bad).is_err(),
+            "expected invalid toolchain id {bad:?} to fail"
+        );
+    }
+
+    let catalog = ToolchainCatalog::from_runtime_catalog(
+        &RuntimeCatalog::default_windows_x64(),
+        TargetTriple::WindowsX64,
+    );
+    assert_eq!(catalog.target(), TargetTriple::WindowsX64);
+    assert!(catalog.get("uv").is_some());
+    assert!(catalog.get("node").is_some());
+    assert!(catalog.get("pnpm").is_some());
+    assert!(catalog.get("git").is_some());
+    assert_eq!(catalog.descriptors().len(), 4);
+}

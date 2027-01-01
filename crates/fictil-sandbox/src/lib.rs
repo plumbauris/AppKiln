@@ -2,7 +2,9 @@ pub mod driver;
 pub mod env;
 pub mod job;
 pub mod port;
+pub mod registry;
 pub mod runtime;
+pub mod toolchain;
 pub mod win_userland;
 
 pub use driver::{
@@ -16,8 +18,14 @@ pub use env::{
 };
 pub use job::{is_pid_alive, JobObjectGuard, SpawnedChild};
 pub use port::PortBroker;
+pub use registry::{
+    SandboxDriverRegistry, DRIVER_ID_HOST_TOOL, DRIVER_ID_WIN_APPCONTAINER, DRIVER_ID_WIN_USERLAND,
+};
 pub use runtime::{
     verify_same_volume_hardlink, ArchiveType, RuntimeAsset, RuntimeCatalog, RuntimeKind,
     RuntimeManager, RuntimeStatus,
+};
+pub use toolchain::{
+    TargetTriple, ToolchainCatalog, ToolchainDescriptor, ToolchainId, ToolchainInstallerKind,
 };
 pub use win_userland::{strip_ansi_escapes, WinUserlandSandbox};

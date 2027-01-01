@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use fictil_core::{FictilManifest, RuntimeSpec, Settings};
+use fictil_core::{FictilManifest, GrantedFolder, RuntimeSpec, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -158,4 +158,39 @@ pub trait SandboxDriver: Send + Sync {
     async fn list_pids(&self, handle_id: &SandboxHandleId) -> Result<Vec<u32>, SandboxError>;
 
     async fn terminate_tree(&self, handle_id: &SandboxHandleId) -> Result<(), SandboxError>;
+
+    /// Propagates updated global `Settings` into stateful drivers.
+    fn update_settings(&self, _next: Settings) {}
+
+    /// Prepares driver-specific sandbox isolation state (e.g. AppContainer profile
+    /// and base ACLs) prior to first execution.
+    async fn prepare_sandbox(&self, _ctx: &SandboxContext) -> Result<(), SandboxError> {
+        Ok(())
+    }
+
+    /// Destroys driver-specific persistent state (e.g. AppContainer profile) when
+    /// an app is uninstalled.
+    async fn destroy_sandbox(&self, _app_id: &str) -> Result<(), SandboxError> {
+        Ok(())
+    }
+
+    /// Requests graceful shutdown (e.g. `WM_CLOSE` for native/system tools)
+    /// before falling back to `terminate_tree` after `timeout`.
+    async fn graceful_stop(
+        &self,
+        handle_id: &SandboxHandleId,
+        _timeout: Duration,
+    ) -> Result<(), SandboxError> {
+        self.terminate_tree(handle_id).await
+    }
+
+    /// Applies user-approved host folder grants (read-only / read-write ACLs)
+    /// for drivers that enforce kernel-level filesystem isolation.
+    async fn apply_folder_grants(
+        &self,
+        _app_id: &str,
+        _grants: &[GrantedFolder],
+    ) -> Result<(), SandboxError> {
+        Ok(())
+    }
 }
