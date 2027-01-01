@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Version](https://img.shields.io/badge/Release-v0.2.0-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v0.2.1-green.svg)](./CHANGELOG.md)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.2.0 已完成 M0–M5 核心链路、主页 AI 助手、多服务商动态模型目录与双渠道自动更新，并支持一键构建 NSIS 安装包。** 可通过 `pnpm run bundle:nsis` 在本机生成当前用户版 NSIS 安装包与 `SHA256SUMS.txt`。完整功能演进见 [更新日志](./CHANGELOG.md)。
+> **AppKiln v0.2.1 在 v0.2.0 基础上完成三协议流式推理/思考回放与 BYOK 代理加固、全部 7 个精选配方 + 2 个空白模板真机全链路固化验收，以及 Claude / Codex / Gemini 本地 CLI 桥接支持。** 可通过 `pnpm run bundle:nsis` 在本机生成当前用户版 NSIS 安装包与 `SHA256SUMS.txt`。完整功能演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 AppKiln（软陶）？
 

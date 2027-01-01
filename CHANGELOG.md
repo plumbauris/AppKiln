@@ -3,6 +3,38 @@
 All notable changes to **AppKiln（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
 
+## [0.2.1] - 2027-01-01
+
+### 中文摘要
+
+AppKiln v0.2.1 稳定性与扩展补丁版，聚焦 **三协议 AI 兼容排雷、存量精选配方真机全链路固化验收，以及本地 CLI 桥接**：
+
+- **三协议 AI 流式推理/工具回放与 BYOK 代理加固**：
+  - OpenAI 兼容协议支持 `reasoning_content` 多轮回放（兼容 DeepSeek Reasoner / Qwen / Moonshot）、无 `index` 并行工具调用防撞槽、官方 `o1`/`o3`/`o4`/`gpt-5` 默认使用 `max_completion_tokens` 且省略 `temperature`、第三方中转不支持 `stream_options` 时自动回退重试一次，以及 HTTP 200 JSON 响应体错误检测。
+  - Anthropic 与 Gemini 原生协议按原始顺序原样回放 `thinking`（含 `signature`）、`redacted_thinking` 及 Gemini `thoughtSignature`（满足多轮工具调用签名校验），并支持 `/models` 分页拉取（Anthropic `after_id` / Gemini `pageToken`，上限 10 页）。
+  - 本地 BYOK 代理随 `inheritSystemProxy` 动态同步系统代理（环回地址始终直连），并在 `kiln.manifest.json` 新增 `byokBaseUrlEnv` 字段（如 NextChat `BASE_URL`）；新增可选实机三协议冒烟测试 `crates/kiln-agent/tests/live_ai_smoke.rs`。
+- **存量 7 个精选配方 + 2 个空白模板真机全链路固化验收（9/9 通过）**：
+  - 修复 pnpm 12 在含 `"packageManager": "yarn@..."` 仓库下报错（注入 `pnpm_config_pm_on_fail=ignore`）、国内 npm 镜像 404 自动回退官方源重试、Node 沙盒构建调用 `git` 自动补齐便携 `MinGit`，以及过滤布尔开关类假密钥（如 `HIDE_USER_API_KEY`）与精选配方误报维护者 `.env.example` 密钥（如 `LOCIZE_API_KEY`）。
+  - 对齐上游仓库更新 Flatnotes（Python 3.13）、Excalidraw、Omni-Tools、Mermaid Live Editor（`docs` 静态产物 + `svelte-kit sync`）与 NextChat（`byokBaseUrlEnv: "BASE_URL"`）清单，新增真机全链路验收测试与 `scripts/verify-recipes-live.ps1`。
+- **本地 CLI 桥接（Claude Code / Codex / Gemini CLI）**：
+  - 新增 `claude_cli`、`codex_cli`、`gemini_cli` 协议支持与 `detect_local_clis` 检测接口，直接调用本机官方 CLI 无头流式模式且不读取外部凭据文件；每次调用在空临时目录运行并禁用 CLI 内置工具，通过增量 `<kiln_tool_call>` 协议统一交回 AppKiln 沙盒与审批门控执行，支持 Windows `.cmd` 包装脚本自动解包与 Job Object 进程树回收。
+  - AI 模型设置页新增「本地 CLI 订阅」快捷模板、实时状态卡片（含版本号、路径、登录指引、Gemini CLI 认证说明与自定义路径输入）及动态模型获取，同时保持第三方应用 BYOK 代理隔离。
+
+### English Summary
+
+AppKiln v0.2.1 stability and capability release, focusing on **three-protocol AI fixes, real-machine curated recipe verification, and local CLI bridging**:
+
+- **Three-Protocol AI Streaming/Thinking Replay & BYOK Proxy Hardening**:
+  - OpenAI-compatible provider now replays `reasoning_content` across tool turns (DeepSeek Reasoner / Qwen / Moonshot), fixes unindexed parallel `tool_calls` collisions, defaults official `o1`/`o3`/`o4`/`gpt-5` models to `max_completion_tokens` without `temperature`, automatically falls back when relays reject `stream_options`, and handles HTTP 200 JSON responses/errors.
+  - Anthropic and Gemini providers preserve block-ordered `thinking`/`signature`, `redacted_thinking`, and Gemini `thoughtSignature` across multi-turn tool loops, and paginate `/models` discovery (Anthropic `after_id` / Gemini `pageToken`, up to 10 pages).
+  - Local BYOK proxy now honors `inheritSystemProxy` dynamically (while keeping loopback direct) and supports `byokBaseUrlEnv` aliases in `kiln.manifest.json` (e.g., `BASE_URL` for NextChat); added opt-in `crates/kiln-agent/tests/live_ai_smoke.rs`.
+- **Real-Machine End-to-End Verification Across All 7 Curated Recipes & 2 Templates (9/9 Passing)**:
+  - Fixed pnpm 12 `ERR_PNPM_OTHER_PM_EXPECTED` on yarn-pinned repos (`pnpm_config_pm_on_fail=ignore`), automatic fallback to `https://registry.npmjs.org` on npm mirror HTTP 404, auto-provisioned portable `MinGit` for Node/Vite build scripts and git imports, boolean toggle filtering (`HIDE_USER_API_KEY`), and author-verified `requiredSecrets` trust for curated recipes/templates (`LOCIZE_API_KEY`).
+  - Updated manifests for Flatnotes (Python 3.13), Excalidraw, Omni-Tools, Mermaid Live Editor (`svelte-kit sync` + `docs` static dist), and NextChat (`byokBaseUrlEnv: "BASE_URL"`), and added `apps/appkilnd/tests/curated_recipes_live.rs` + `scripts/verify-recipes-live.ps1`.
+- **Local CLI Bridging (Claude Code / Codex / Gemini CLI)**:
+  - Added `claude_cli`, `codex_cli`, and `gemini_cli` protocols plus `detect_local_clis` detection without ever reading credential files; each turn runs headless in an empty scratch directory with CLI built-in tools disabled and bridges tool calls back through AppKiln's sandbox/approval gate via incremental `<kiln_tool_call>` parsing, with Windows `.cmd` shim unwrapping and Job Object process-tree cleanup.
+  - Added Local CLI templates, live detection cards (version, resolved path, sign-in hint, Gemini CLI auth note, custom executable path), and dynamic model fetching in AI Settings while preserving BYOK proxy isolation.
+
 ## [0.2.0] - 2027-01-01
 
 ### 中文摘要
