@@ -681,7 +681,7 @@ export function AiProviderForm({
     : "";
 
   useEffect(() => {
-    if (!isDesktopRuntime() || !autoFetchProviderId) {
+    if (!isDesktopRuntime() || !autoFetchProviderId || savingRef.current) {
       clearAutoFetchTimer();
       return;
     }
@@ -732,7 +732,7 @@ export function AiProviderForm({
 
     autoFetchTimerRef.current = window.setTimeout(() => {
       autoFetchTimerRef.current = null;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || savingRef.current) return;
       lastAutoFetchSigRef.current = reqSig;
       void executeFetchModels({
         providerId: reqProviderId,
@@ -1392,6 +1392,16 @@ export function AiProviderForm({
     }
 
     savingRef.current = true;
+    clearAutoFetchTimer();
+    userEditedFetchInputRef.current = null;
+    if (inFlightFetchSigRef.current) {
+      fetchSeqRef.current += 1;
+      inFlightFetchSigRef.current = "";
+      setFetchingModels(false);
+      if (fetchedModels.length === 0 && !fetchError) {
+        setFetchPanelProviderId(null);
+      }
+    }
     setError(null);
     setSavedMsg(null);
     setSaving(true);
@@ -2344,18 +2354,11 @@ export function AiProviderForm({
                   color: "var(--kiln-ink-muted)",
                 }}
               >
-                {fetchingModels && fetchPanelProviderId === selectedProvider.id ? (
-                  <p role="status" className="inline-flex items-center justify-center gap-2">
-                    <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                    <span>{t("aiSettings.autoFetchingModels")}</span>
-                  </p>
-                ) : (
-                  <p>
-                    {selectedIsLoopback
-                      ? t("aiSettings.emptyModelsLoopbackHint")
-                      : t("aiSettings.emptyModelsHint")}
-                  </p>
-                )}
+                <p>
+                  {selectedIsLoopback
+                    ? t("aiSettings.emptyModelsLoopbackHint")
+                    : t("aiSettings.emptyModelsHint")}
+                </p>
               </div>
             ) : (
               <div className="space-y-2">
