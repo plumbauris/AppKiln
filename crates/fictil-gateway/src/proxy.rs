@@ -1,6 +1,6 @@
 use crate::byok::ByokRegistry;
 use crate::pac::generate_pac_script;
-use crate::routes::{extract_app_id, RouteTable, UpstreamTarget};
+use crate::routes::{extract_app_id, RouteTable, RouteTarget};
 use bytes::Bytes;
 use http::header::{
     ALLOW, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, PROXY_AUTHENTICATE,
@@ -104,26 +104,17 @@ async fn handle_direct_request(
     let method = req.method();
 
     if path == "/pac.js" {
-        if method != Method::GET && method != Method::HEAD {
-            return Response::builder()
-                .status(StatusCode::METHOD_NOT_ALLOWED)
-                .header(ALLOW, "GET, HEAD")
-                .body(full_body("Method not allowed"))
-                .expect("valid response");
+        return serve_pac_response(method, gateway_port);
+    }
+
+    if let Some(rest) = path.strip_prefix("/pac/") {
+        if let Some(app_id) = rest.strip_suffix(".js") {
+            if fictil_core::validate_app_id(app_id).is_err() {
+                return text_response(StatusCode::BAD_REQUEST, "Invalid app_id in PAC path");
+            }
+            return serve_pac_response(method, gateway_port);
         }
-        let script = generate_pac_script(gateway_port);
-        let len = script.len();
-        let body = if method == Method::HEAD {
-            empty_body()
-        } else {
-            full_body(script)
-        };
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, "application/x-ns-proxy-autoconfig; charset=utf-8")
-            .header(CONTENT_LENGTH, len)
-            .body(body)
-            .expect("valid response");
+        return text_response(StatusCode::NOT_FOUND, "Not found");
     }
 
     if let Some(rest) = path.strip_prefix("/v1/byok/") {
@@ -156,24 +147,24 @@ async fn handle_connect(
         return text_response(StatusCode::NOT_FOUND, "Unknown app route");
     };
 
-    let UpstreamTarget::HttpBackend { port } = target else {
+    let Some((target_ip, port)) = target.primary_connect_endpoint() else {
         return text_response(
             StatusCode::NOT_IMPLEMENTED,
-            "CONNECT is not supported for static directory routes",
+            "CONNECT is not supported for static directory or TLS routes",
         );
     };
 
-    let mut backend = match TcpStream::connect(("127.0.0.1", port)).await {
+    let mut backend = match TcpStream::connect((target_ip.as_str(), port)).await {
         Ok(stream) => stream,
         Err(err) => {
             return text_response(
                 StatusCode::BAD_GATEWAY,
-                format!("Failed to connect to backend 127.0.0.1:{port}: {err}"),
+                format!("Failed to connect to backend {target_ip}:{port}: {err}"),
             );
         }
     };
 
-    let target_host = format!("127.0.0.1:{port}");
+    let target_host = format_host_port(&target_ip, port);
     let upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
         let upgraded = tokio::select! {
@@ -320,8 +311,51 @@ fn rewrite_raw_http_host(header_block: &[u8], target_host: &str) -> Option<Vec<u
     Some(out)
 }
 
+fn serve_pac_response(method: &Method, gateway_port: u16) -> Response<GatewayBody> {
+    if method != Method::GET && method != Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(ALLOW, "GET, HEAD")
+            .body(full_body("Method not allowed"))
+            .expect("valid response");
+    }
+    let script = generate_pac_script(gateway_port);
+    let len = script.len();
+    let body = if method == Method::HEAD {
+        empty_body()
+    } else {
+        full_body(script)
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/x-ns-proxy-autoconfig; charset=utf-8")
+        .header(CONTENT_LENGTH, len)
+        .body(body)
+        .expect("valid response")
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn rewrite_request_path(req: &mut Request<Incoming>, new_path: &str) -> Result<(), String> {
+    let path_and_query = match req.uri().query() {
+        Some(q) => format!("{new_path}?{q}"),
+        None => new_path.to_string(),
+    };
+    let parsed: Uri = path_and_query
+        .parse()
+        .map_err(|e| format!("failed to rewrite route path {path_and_query:?}: {e}"))?;
+    *req.uri_mut() = parsed;
+    Ok(())
+}
+
 async fn dispatch_app_request(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     routes: &RouteTable,
     app_id: &str,
     shutdown: CancellationToken,
@@ -330,30 +364,50 @@ async fn dispatch_app_request(
         return text_response(StatusCode::NOT_FOUND, "Unknown app route");
     };
 
-    match target {
-        UpstreamTarget::StaticDir { path } => serve_static(&path, &req).await,
-        UpstreamTarget::HttpBackend { port } => proxy_http(req, port, shutdown).await,
+    let Some((resolved, rewritten_path)) = target.resolve_for_path(req.uri().path()) else {
+        return text_response(StatusCode::NOT_FOUND, "No matching route for path");
+    };
+
+    if let Some(new_path) = rewritten_path {
+        if let Err(err) = rewrite_request_path(&mut req, &new_path) {
+            return text_response(StatusCode::BAD_REQUEST, err);
+        }
+    }
+
+    match resolved {
+        RouteTarget::StaticDir { path } => serve_static(&path, &req).await,
+        RouteTarget::HttpBackend { port } => proxy_http(req, "127.0.0.1", port, shutdown).await,
+        RouteTarget::HttpEndpoint {
+            host,
+            port,
+            tls: false,
+        } => proxy_http(req, &host, port, shutdown).await,
+        RouteTarget::HttpEndpoint { tls: true, .. } => text_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "TLS upstream endpoints are not yet enabled in this gateway build",
+        ),
     }
 }
 
 async fn proxy_http(
     mut req: Request<Incoming>,
+    host: &str,
     port: u16,
     shutdown: CancellationToken,
 ) -> Response<GatewayBody> {
     let is_upgrade = is_upgrade_request(req.headers());
-    let target_host = format!("127.0.0.1:{port}");
+    let target_host = format_host_port(host, port);
     let host_value = match HeaderValue::from_str(&target_host) {
         Ok(v) => v,
         Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, "Invalid backend host"),
     };
 
-    let stream = match TcpStream::connect(("127.0.0.1", port)).await {
+    let stream = match TcpStream::connect((host, port)).await {
         Ok(s) => s,
         Err(err) => {
             return text_response(
                 StatusCode::BAD_GATEWAY,
-                format!("Failed to connect to backend 127.0.0.1:{port}: {err}"),
+                format!("Failed to connect to backend {target_host}: {err}"),
             );
         }
     };

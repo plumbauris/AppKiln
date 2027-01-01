@@ -345,3 +345,110 @@ X-End-To-End: preserved\r\n\r\n",
     backend_task.abort();
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn multi_route_prefix_isolation_http_endpoint_and_per_app_pac() {
+    use fictil_gateway::{PrefixRoute, RouteTarget};
+
+    let gateway = GatewayServer::start().await.unwrap();
+    let client = reqwest::Client::new();
+
+    // 1. Per-app PAC endpoint serves valid PAC for valid app_id and rejects invalid app_id.
+    let app_pac_url = gateway.app_pac_url("Demo-App_1");
+    assert_eq!(
+        app_pac_url,
+        format!("http://127.0.0.1:{}/pac/demo-app_1.js", gateway.port())
+    );
+    let pac_resp = client.get(&app_pac_url).send().await.unwrap();
+    assert_eq!(pac_resp.status(), StatusCode::OK);
+    let pac_text = pac_resp.text().await.unwrap();
+    assert!(pac_text.contains(".fictil.local"));
+
+    let bad_pac = client
+        .get(format!("http://127.0.0.1:{}/pac/-invalid.js", gateway.port()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pac.status(), StatusCode::BAD_REQUEST);
+
+    // 2. MultiRoute splits `/api` (with strip_prefix) to HttpEndpoint and `/` to StaticDir,
+    // without misrouting `/apiv2`.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("index.html"), "<h1>multi-static</h1>").unwrap();
+    std::fs::write(tmp.path().join("apiv2.txt"), "static-apiv2").unwrap();
+
+    let (backend_port, backend_task) = spawn_strict_host_backend().await;
+    gateway.set_route(
+        "multi1",
+        UpstreamTarget::MultiRoute {
+            rules: vec![
+                PrefixRoute {
+                    path_prefix: "/".into(),
+                    target: RouteTarget::StaticDir {
+                        path: tmp.path().to_path_buf(),
+                    },
+                    strip_prefix: false,
+                },
+                PrefixRoute {
+                    path_prefix: "/api".into(),
+                    target: RouteTarget::HttpEndpoint {
+                        host: "127.0.0.1".into(),
+                        port: backend_port,
+                        tls: false,
+                    },
+                    strip_prefix: true,
+                },
+            ],
+        },
+    );
+
+    let proxied = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", gateway.port())).unwrap())
+        .build()
+        .unwrap();
+
+    let api_resp = proxied
+        .get("http://multi1.fictil.local/api/hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api_resp.status(), StatusCode::OK);
+    assert_eq!(api_resp.text().await.unwrap(), "from-backend");
+
+    // `/apiv2.txt` must NOT match `/api`; it must fall through to `/` StaticDir.
+    let apiv2_resp = proxied
+        .get("http://multi1.fictil.local/apiv2.txt")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apiv2_resp.status(), StatusCode::OK);
+    assert_eq!(apiv2_resp.text().await.unwrap(), "static-apiv2");
+
+    let root_resp = proxied
+        .get("http://multi1.fictil.local/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(root_resp.status(), StatusCode::OK);
+    assert!(root_resp.text().await.unwrap().contains("multi-static"));
+
+    // Direct HttpEndpoint route works identically.
+    gateway.set_route(
+        "ep1",
+        UpstreamTarget::HttpEndpoint {
+            host: "127.0.0.1".into(),
+            port: backend_port,
+            tls: false,
+        },
+    );
+    let ep_resp = proxied
+        .get("http://ep1.fictil.local/hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ep_resp.status(), StatusCode::OK);
+    assert_eq!(ep_resp.text().await.unwrap(), "from-backend");
+
+    backend_task.abort();
+    gateway.shutdown().await;
+}

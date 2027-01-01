@@ -109,6 +109,14 @@ impl GatewayServer {
         format!("http://127.0.0.1:{}/pac.js", self.port)
     }
 
+    pub fn app_pac_url(&self, app_id: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/pac/{}.js",
+            self.port,
+            normalize_app_id(app_id)
+        )
+    }
+
     pub fn app_origin(app_id: &str) -> String {
         format!("http://{}.fictil.local/", normalize_app_id(app_id))
     }
