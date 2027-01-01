@@ -381,7 +381,24 @@ async fn import_both_builtin_templates_produce_valid_manifests() {
     let templates = list_builtin_templates();
     let ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
     assert!(ids.contains(&"blank-web-vite"));
+    assert!(ids.contains(&"blank-widget-notes"));
+    assert!(ids.contains(&"blank-widget-pomodoro"));
     assert!(ids.contains(&"blank-python-gui"));
+    assert!(templates
+        .iter()
+        .find(|t| t.id == "blank-widget-notes")
+        .unwrap()
+        .is_widget);
+    assert!(templates
+        .iter()
+        .find(|t| t.id == "blank-widget-pomodoro")
+        .unwrap()
+        .is_widget);
+    assert!(!templates
+        .iter()
+        .find(|t| t.id == "blank-web-vite")
+        .unwrap()
+        .is_widget);
 
     let (_tmp, root) = temp_kiln_root();
 
@@ -428,6 +445,30 @@ async fn import_both_builtin_templates_produce_valid_manifests() {
     let main_py = fs::read_to_string(py.workspace_dir.join("main.py")).unwrap();
     assert!(main_py.contains("customtkinter"));
     assert!(main_py.contains("tkinter"));
+
+    for widget_tpl in ["blank-widget-notes", "blank-widget-pomodoro"] {
+        let imported = import_source(
+            &root,
+            &ImportSource::Template {
+                template_id: widget_tpl.into(),
+            },
+            None,
+            &git_exe(),
+            &MirrorConfig::default(),
+        )
+        .await
+        .expect("widget template import");
+        let manifest = KilnManifest::load(&imported.workspace_dir.join("kiln.manifest.json"))
+            .expect("valid widget template manifest");
+        assert_eq!(manifest.kind, AppKind::Web);
+        let w = manifest
+            .widget
+            .as_ref()
+            .expect("widget template should declare manifest.widget");
+        assert!(w.transparent);
+        assert!(manifest.build.is_some());
+        assert!(imported.workspace_dir.join("src/App.tsx").is_file());
+    }
 }
 
 #[test]

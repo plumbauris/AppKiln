@@ -8,6 +8,15 @@ use std::path::Path;
 pub const MANIFEST_SCHEMA_URL: &str = "https://appkiln.dev/schemas/manifest-v1.json";
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_APP_ID_LEN: usize = 64;
+pub const DEFAULT_WIDGET_WIDTH: u32 = 320;
+pub const DEFAULT_WIDGET_HEIGHT: u32 = 240;
+pub const DEFAULT_WIDGET_MIN_WIDTH: u32 = 220;
+pub const DEFAULT_WIDGET_MIN_HEIGHT: u32 = 140;
+pub const DEFAULT_WIDGET_OPACITY: f64 = 0.92;
+pub const MIN_WIDGET_WIDTH: u32 = 120;
+pub const MIN_WIDGET_HEIGHT: u32 = 80;
+pub const MAX_WIDGET_WIDTH: u32 = 3840;
+pub const MAX_WIDGET_HEIGHT: u32 = 2160;
 
 /// Environment variable names that manifests (`setup[*].env` and `start.env`)
 /// must never set or override because they control sandbox isolation, dynamic
@@ -237,6 +246,113 @@ pub struct WindowSpec {
     pub title: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetLayer {
+    #[default]
+    Desktop,
+    Top,
+}
+
+impl WidgetLayer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Top => "top",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Result<Self, KilnCoreError> {
+        match raw.trim() {
+            "desktop" => Ok(Self::Desktop),
+            "top" => Ok(Self::Top),
+            other => Err(KilnCoreError::InvalidManifest(format!(
+                "unknown widget layer: {other:?}"
+            ))),
+        }
+    }
+}
+
+fn default_widget_width() -> u32 {
+    DEFAULT_WIDGET_WIDTH
+}
+
+fn default_widget_height() -> u32 {
+    DEFAULT_WIDGET_HEIGHT
+}
+
+fn default_widget_min_width() -> u32 {
+    DEFAULT_WIDGET_MIN_WIDTH
+}
+
+fn default_widget_min_height() -> u32 {
+    DEFAULT_WIDGET_MIN_HEIGHT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetSpec {
+    #[serde(default = "default_widget_width")]
+    pub default_width: u32,
+    #[serde(default = "default_widget_height")]
+    pub default_height: u32,
+    #[serde(default = "default_widget_min_width")]
+    pub min_width: u32,
+    #[serde(default = "default_widget_min_height")]
+    pub min_height: u32,
+    #[serde(default = "default_true")]
+    pub transparent: bool,
+    #[serde(default)]
+    pub default_layer: WidgetLayer,
+}
+
+impl Default for WidgetSpec {
+    fn default() -> Self {
+        Self {
+            default_width: DEFAULT_WIDGET_WIDTH,
+            default_height: DEFAULT_WIDGET_HEIGHT,
+            min_width: DEFAULT_WIDGET_MIN_WIDTH,
+            min_height: DEFAULT_WIDGET_MIN_HEIGHT,
+            transparent: true,
+            default_layer: WidgetLayer::Desktop,
+        }
+    }
+}
+
+impl WidgetSpec {
+    pub fn validate(&self) -> Result<(), KilnCoreError> {
+        if self.min_width < MIN_WIDGET_WIDTH || self.min_width > MAX_WIDGET_WIDTH {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "widget.minWidth must be within {MIN_WIDGET_WIDTH}..={MAX_WIDGET_WIDTH}, got {}",
+                self.min_width
+            )));
+        }
+        if self.min_height < MIN_WIDGET_HEIGHT || self.min_height > MAX_WIDGET_HEIGHT {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "widget.minHeight must be within {MIN_WIDGET_HEIGHT}..={MAX_WIDGET_HEIGHT}, got {}",
+                self.min_height
+            )));
+        }
+        if self.default_width < self.min_width || self.default_width > MAX_WIDGET_WIDTH {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "widget.defaultWidth ({}) must be within minWidth ({})..={MAX_WIDGET_WIDTH}",
+                self.default_width, self.min_width
+            )));
+        }
+        if self.default_height < self.min_height || self.default_height > MAX_WIDGET_HEIGHT {
+            return Err(KilnCoreError::InvalidManifest(format!(
+                "widget.defaultHeight ({}) must be within minHeight ({})..={MAX_WIDGET_HEIGHT}",
+                self.default_height, self.min_height
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceMeta {
@@ -266,12 +382,18 @@ pub struct KilnManifest {
     pub build: Option<BuildSpec>,
     pub readiness: ReadinessSpec,
     pub window: WindowSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget: Option<WidgetSpec>,
     #[serde(default)]
     pub userdata_paths: Vec<String>,
     pub source: SourceMeta,
 }
 
 impl KilnManifest {
+    pub fn effective_widget_spec(&self) -> WidgetSpec {
+        self.widget.clone().unwrap_or_default()
+    }
+
     pub fn validate(&self) -> Result<(), KilnCoreError> {
         if self.schema_version != MANIFEST_SCHEMA_VERSION {
             return Err(KilnCoreError::InvalidManifest(format!(
@@ -297,6 +419,9 @@ impl KilnManifest {
                     "build.cmd and build.staticDist must not be empty".into(),
                 ));
             }
+        }
+        if let Some(widget) = &self.widget {
+            widget.validate()?;
         }
         for req in &self.required_secrets {
             if let Some(ref alias) = req.byok_base_url_env {
@@ -368,6 +493,7 @@ impl KilnManifest {
                 height: 780,
                 title: name.into(),
             },
+            widget: None,
             userdata_paths: vec!["data".into(), "*.sqlite".into(), "*.db".into()],
             source: SourceMeta {
                 source_type: "template".into(),

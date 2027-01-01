@@ -174,6 +174,14 @@ impl KilnRoot {
         self.root.join("temp")
     }
 
+    pub fn widget_host_dir(&self) -> PathBuf {
+        self.root.join("widget-host")
+    }
+
+    pub fn widget_host_webview2_dir(&self) -> PathBuf {
+        self.widget_host_dir().join("webview2")
+    }
+
     pub fn try_sandbox_dir(&self, app_id: &str) -> Result<PathBuf, KilnCoreError> {
         validate_app_id(app_id)?;
         Ok(self.sandboxes_dir().join(app_id))

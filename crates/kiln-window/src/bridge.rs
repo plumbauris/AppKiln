@@ -67,6 +67,7 @@ pub enum WindowError {
 pub enum WindowMode {
     Web,
     Overlay,
+    Widget,
 }
 
 impl WindowMode {
@@ -74,6 +75,7 @@ impl WindowMode {
         match self {
             Self::Web => "web",
             Self::Overlay => "overlay",
+            Self::Widget => "widget",
         }
     }
 }
@@ -179,6 +181,16 @@ pub enum RunnerEventPayload {
     BrowserError { entry: BrowserErrorEntry },
     ElementPicked { element: PickedElementInfo },
     BoundsChanged { bounds: WindowBoundsSnapshot },
+    WidgetLayoutChanged {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        monitor_id: Option<String>,
+    },
+    WidgetLayerToggled,
+    WidgetLockToggled,
+    WidgetHideRequested,
     WindowClosed,
 }
 
@@ -388,6 +400,62 @@ impl WebRunnerConfig {
                 args.push("--download-dir".into());
                 args.push(dir.to_string_lossy().into_owned());
             }
+        }
+        args
+    }
+}
+
+/// Launch configuration passed to shared `appkiln-runner.exe --mode widget-host`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetHostRunnerConfig {
+    pub user_data_dir: PathBuf,
+    pub pac_url: String,
+    pub control_pipe: String,
+    pub daemon_pipe: Option<String>,
+}
+
+impl WidgetHostRunnerConfig {
+    pub fn validate(&self) -> Result<(), WindowError> {
+        if self.user_data_dir.as_os_str().is_empty() {
+            return Err(WindowError::InvalidConfig(
+                "user_data_dir must not be empty".into(),
+            ));
+        }
+        if self.pac_url.trim().is_empty() {
+            return Err(WindowError::InvalidConfig(
+                "pac_url must not be empty".into(),
+            ));
+        }
+        if self.pac_url.contains([' ', '\t', '\r', '\n', '"']) {
+            return Err(WindowError::InvalidConfig(
+                "pac_url must not contain whitespace or quotes".into(),
+            ));
+        }
+        if self.control_pipe.trim().is_empty()
+            || self.control_pipe.contains(['\r', '\n', '"'])
+        {
+            return Err(WindowError::InvalidConfig(
+                "control_pipe must be a non-empty valid Named Pipe name".into(),
+            ));
+        }
+        validate_daemon_pipe(&self.daemon_pipe)?;
+        Ok(())
+    }
+
+    pub fn to_cli_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--mode".into(),
+            "widget-host".into(),
+            "--user-data-dir".into(),
+            self.user_data_dir.to_string_lossy().into_owned(),
+            "--pac-url".into(),
+            self.pac_url.clone(),
+            "--control-pipe".into(),
+            self.control_pipe.clone(),
+        ];
+        if let Some(pipe) = &self.daemon_pipe {
+            args.push("--pipe".into());
+            args.push(pipe.clone());
         }
         args
     }

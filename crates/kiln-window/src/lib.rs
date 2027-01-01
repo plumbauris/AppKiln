@@ -17,8 +17,9 @@ pub use backdrop::{
 pub use bridge::{
     BorderStyle, BrowserErrorEntry, BrowserErrorKind, CaptureSource, ElementRect,
     OverlayRunnerConfig, PickedElementInfo, RunnerEventPayload, ScreenshotCapture, WebRunnerConfig,
-    WindowBoundsSnapshot, WindowBridge, WindowError, WindowMode, DEFAULT_BORDER_WIDTH_PX,
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_BORDER_WIDTH_PX, MIN_BORDER_WIDTH_PX,
+    WidgetHostRunnerConfig, WindowBoundsSnapshot, WindowBridge, WindowError, WindowMode,
+    DEFAULT_BORDER_WIDTH_PX, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_BORDER_WIDTH_PX,
+    MIN_BORDER_WIDTH_PX,
 };
 pub use capture::{capture_window_png, MAX_CAPTURE_PNG_BYTES};
 pub use dpi::{

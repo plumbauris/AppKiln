@@ -242,6 +242,7 @@ fn make_manifest(id: &str, name: &str, cmd: &Path, args: Vec<String>, timeout_se
             height: 600,
             title: name.into(),
         },
+        widget: None,
         userdata_paths: vec!["data".into()],
         source: SourceMeta {
             source_type: "local".into(),

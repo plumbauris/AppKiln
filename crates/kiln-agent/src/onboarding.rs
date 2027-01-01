@@ -1606,6 +1606,7 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> KilnManifest {
             height: 780,
             title: imported.name.clone(),
         },
+        widget: None,
         userdata_paths: DEFAULT_USERDATA_PATHS.iter().map(|s| (*s).into()).collect(),
         source: imported.source_meta.clone(),
     }

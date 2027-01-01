@@ -47,6 +47,8 @@ pub struct BuiltinTemplateInfo {
     pub description_zh: String,
     pub description_en: String,
     pub kind: AppKind,
+    #[serde(default)]
+    pub is_widget: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +67,7 @@ struct EmbeddedTemplate {
     description_zh: &'static str,
     description_en: &'static str,
     kind: AppKind,
+    is_widget: bool,
     manifest_json: &'static str,
     files: &'static [(&'static str, &'static str)],
 }
@@ -77,6 +80,7 @@ const EMBEDDED_TEMPLATES: &[EmbeddedTemplate] = &[
         description_zh: "最小化 React + Vite + TypeScript 本地持久化模板，适合快速捏造 Web 工具。",
         description_en: "Minimal React + Vite + TypeScript starter with local persistence for building web tools.",
         kind: AppKind::Web,
+        is_widget: false,
         manifest_json: include_str!("../../../recipes/templates/blank-web-vite/kiln.manifest.json"),
         files: &[
             (
@@ -106,12 +110,85 @@ const EMBEDDED_TEMPLATES: &[EmbeddedTemplate] = &[
         ],
     },
     EmbeddedTemplate {
+        id: "blank-widget-notes",
+        name_zh: "桌面便签小组件 (透明玻璃)",
+        name_en: "Sticky Notes Desktop Widget",
+        description_zh: "透明磨砂质感 AI 可塑便签小组件，开箱支持动态壁纸玻璃配色与本地持久化。",
+        description_en: "Frosted transparent AI-malleable desktop sticky note widget with local persistence and dynamic glass variables.",
+        kind: AppKind::Web,
+        is_widget: true,
+        manifest_json: include_str!("../../../recipes/templates/blank-widget-notes/kiln.manifest.json"),
+        files: &[
+            (
+                "package.json",
+                include_str!("../../../recipes/templates/blank-widget-notes/package.json"),
+            ),
+            (
+                "index.html",
+                include_str!("../../../recipes/templates/blank-widget-notes/index.html"),
+            ),
+            (
+                "vite.config.ts",
+                include_str!("../../../recipes/templates/blank-widget-notes/vite.config.ts"),
+            ),
+            (
+                "tsconfig.json",
+                include_str!("../../../recipes/templates/blank-widget-notes/tsconfig.json"),
+            ),
+            (
+                "src/main.tsx",
+                include_str!("../../../recipes/templates/blank-widget-notes/src/main.tsx"),
+            ),
+            (
+                "src/App.tsx",
+                include_str!("../../../recipes/templates/blank-widget-notes/src/App.tsx"),
+            ),
+        ],
+    },
+    EmbeddedTemplate {
+        id: "blank-widget-pomodoro",
+        name_zh: "桌面番茄钟小组件 (透明玻璃)",
+        name_en: "Pomodoro Timer Desktop Widget",
+        description_zh: "极简透明圆环倒计时番茄钟小组件，支持专注/休息切换、提示音与完成次数统计。",
+        description_en: "Minimal frosted glass Pomodoro desktop widget with circular progress ring, gentle chime, and session counter.",
+        kind: AppKind::Web,
+        is_widget: true,
+        manifest_json: include_str!("../../../recipes/templates/blank-widget-pomodoro/kiln.manifest.json"),
+        files: &[
+            (
+                "package.json",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/package.json"),
+            ),
+            (
+                "index.html",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/index.html"),
+            ),
+            (
+                "vite.config.ts",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/vite.config.ts"),
+            ),
+            (
+                "tsconfig.json",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/tsconfig.json"),
+            ),
+            (
+                "src/main.tsx",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/src/main.tsx"),
+            ),
+            (
+                "src/App.tsx",
+                include_str!("../../../recipes/templates/blank-widget-pomodoro/src/App.tsx"),
+            ),
+        ],
+    },
+    EmbeddedTemplate {
         id: "blank-python-gui",
         name_zh: "空白桌面应用 (Python GUI)",
         name_en: "Blank Python GUI App",
         description_zh: "优先使用 CustomTkinter 并自动回退标准库 Tkinter，离线零依赖开箱即用。",
         description_en: "Desktop starter using CustomTkinter when available with automatic stdlib Tkinter fallback.",
         kind: AppKind::NativeGui,
+        is_widget: false,
         manifest_json: include_str!("../../../recipes/templates/blank-python-gui/kiln.manifest.json"),
         files: &[
             (
@@ -136,6 +213,7 @@ pub fn list_builtin_templates() -> Vec<BuiltinTemplateInfo> {
             description_zh: tpl.description_zh.to_string(),
             description_en: tpl.description_en.to_string(),
             kind: tpl.kind,
+            is_widget: tpl.is_widget,
         })
         .collect()
 }

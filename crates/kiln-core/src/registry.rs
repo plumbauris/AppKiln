@@ -1,5 +1,5 @@
 use crate::error::KilnCoreError;
-use crate::manifest::AppKind;
+use crate::manifest::{AppKind, WidgetLayer, DEFAULT_WIDGET_HEIGHT, DEFAULT_WIDGET_OPACITY, DEFAULT_WIDGET_WIDTH};
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -51,6 +51,47 @@ pub struct AppRecord {
     pub updated_at: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetRecord {
+    pub app_id: String,
+    pub enabled: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+    pub monitor_id: Option<String>,
+    pub layer: WidgetLayer,
+    pub locked: bool,
+    pub opacity: f64,
+}
+
+impl WidgetRecord {
+    pub fn from_spec(app_id: impl Into<String>, spec: &crate::manifest::WidgetSpec) -> Self {
+        Self::default_for_app(
+            app_id,
+            spec.default_width,
+            spec.default_height,
+            spec.default_layer,
+        )
+    }
+
+    pub fn default_for_app(app_id: impl Into<String>, width: u32, height: u32, layer: WidgetLayer) -> Self {
+        Self {
+            app_id: app_id.into(),
+            enabled: false,
+            x: None,
+            y: None,
+            width: if width == 0 { DEFAULT_WIDGET_WIDTH } else { width },
+            height: if height == 0 { DEFAULT_WIDGET_HEIGHT } else { height },
+            monitor_id: None,
+            layer,
+            locked: false,
+            opacity: DEFAULT_WIDGET_OPACITY,
+        }
+    }
+}
+
 pub struct RegistryDb {
     conn: Connection,
 }
@@ -77,6 +118,18 @@ impl RegistryDb {
                  installed_tag TEXT,
                  created_at TEXT NOT NULL,
                  updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS widgets (
+                 app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+                 enabled INTEGER NOT NULL DEFAULT 0,
+                 x INTEGER,
+                 y INTEGER,
+                 width INTEGER NOT NULL DEFAULT 320,
+                 height INTEGER NOT NULL DEFAULT 240,
+                 monitor_id TEXT,
+                 layer TEXT NOT NULL DEFAULT 'desktop',
+                 locked INTEGER NOT NULL DEFAULT 0,
+                 opacity REAL NOT NULL DEFAULT 0.92
              );",
         )?;
         Ok(Self { conn })
@@ -146,6 +199,119 @@ impl RegistryDb {
             .execute("DELETE FROM apps WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    pub fn upsert_widget(&self, record: &WidgetRecord) -> Result<(), KilnCoreError> {
+        let opacity = if record.opacity.is_finite() {
+            record.opacity.clamp(0.3, 1.0)
+        } else {
+            DEFAULT_WIDGET_OPACITY
+        };
+        self.conn.execute(
+            "INSERT INTO widgets (
+                 app_id, enabled, x, y, width, height, monitor_id, layer, locked, opacity
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(app_id) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 x = excluded.x,
+                 y = excluded.y,
+                 width = excluded.width,
+                 height = excluded.height,
+                 monitor_id = excluded.monitor_id,
+                 layer = excluded.layer,
+                 locked = excluded.locked,
+                 opacity = excluded.opacity",
+            params![
+                record.app_id,
+                i32::from(record.enabled),
+                record.x,
+                record.y,
+                i64::from(record.width),
+                i64::from(record.height),
+                record.monitor_id,
+                record.layer.as_str(),
+                i32::from(record.locked),
+                opacity,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_widget(&self, app_id: &str) -> Result<Option<WidgetRecord>, KilnCoreError> {
+        let record = self
+            .conn
+            .query_row(
+                "SELECT app_id, enabled, x, y, width, height, monitor_id, layer, locked, opacity
+                 FROM widgets WHERE app_id = ?1",
+                params![app_id],
+                row_to_widget_record,
+            )
+            .optional()?;
+        Ok(record)
+    }
+
+    pub fn list_widgets(&self) -> Result<Vec<WidgetRecord>, KilnCoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id, enabled, x, y, width, height, monitor_id, layer, locked, opacity
+             FROM widgets ORDER BY app_id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_widget_record)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_enabled_widgets(&self) -> Result<Vec<WidgetRecord>, KilnCoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id, enabled, x, y, width, height, monitor_id, layer, locked, opacity
+             FROM widgets WHERE enabled = 1 ORDER BY app_id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_widget_record)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_widget(&self, app_id: &str) -> Result<(), KilnCoreError> {
+        self.conn
+            .execute("DELETE FROM widgets WHERE app_id = ?1", params![app_id])?;
+        Ok(())
+    }
+}
+
+fn row_to_widget_record(row: &Row<'_>) -> rusqlite::Result<WidgetRecord> {
+    let enabled_i: i64 = row.get(1)?;
+    let width_i: i64 = row.get(4)?;
+    let height_i: i64 = row.get(5)?;
+    let layer_raw: String = row.get(7)?;
+    let locked_i: i64 = row.get(8)?;
+    let opacity: f64 = row.get(9)?;
+
+    let layer = WidgetLayer::from_db_str(&layer_raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(7, Type::Text, Box::new(e))
+    })?;
+    let width = u32::try_from(width_i).unwrap_or(DEFAULT_WIDGET_WIDTH);
+    let height = u32::try_from(height_i).unwrap_or(DEFAULT_WIDGET_HEIGHT);
+
+    Ok(WidgetRecord {
+        app_id: row.get(0)?,
+        enabled: enabled_i != 0,
+        x: row.get(2)?,
+        y: row.get(3)?,
+        width,
+        height,
+        monitor_id: row.get(6)?,
+        layer,
+        locked: locked_i != 0,
+        opacity: if opacity.is_finite() {
+            opacity.clamp(0.3, 1.0)
+        } else {
+            DEFAULT_WIDGET_OPACITY
+        },
+    })
 }
 
 fn row_to_app_record(row: &Row<'_>) -> rusqlite::Result<AppRecord> {
@@ -202,5 +368,56 @@ mod tests {
         assert_eq!(busy_timeout, 5000);
         assert_eq!(foreign_keys, 1);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    #[test]
+    fn widgets_table_supports_crud_and_cascades_on_app_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = RegistryDb::open(&tmp.path().join("registry.db")).unwrap();
+
+        let app = AppRecord {
+            id: "notes1".into(),
+            name: "Notes Widget".into(),
+            state: AppState::Installed,
+            kind: AppKind::Web,
+            sandbox_path: tmp.path().join("sandboxes/notes1"),
+            shortcut_paths: vec![],
+            installed_tag: Some("v1".into()),
+            created_at: "2027-01-02T00:00:00Z".into(),
+            updated_at: "2027-01-02T00:00:00Z".into(),
+        };
+        db.upsert_app(&app).unwrap();
+
+        let mut widget = WidgetRecord::default_for_app("notes1", 340, 260, WidgetLayer::Desktop);
+        widget.enabled = true;
+        widget.x = Some(120);
+        widget.y = Some(80);
+        widget.monitor_id = Some("DISPLAY1".into());
+        widget.opacity = 1.5; // should clamp to 1.0
+        db.upsert_widget(&widget).unwrap();
+
+        let fetched = db.get_widget("notes1").unwrap().expect("widget row");
+        assert!(fetched.enabled);
+        assert_eq!(fetched.x, Some(120));
+        assert_eq!(fetched.y, Some(80));
+        assert_eq!(fetched.width, 340);
+        assert_eq!(fetched.height, 260);
+        assert_eq!(fetched.layer, WidgetLayer::Desktop);
+        assert_eq!(fetched.opacity, 1.0);
+        assert_eq!(db.list_enabled_widgets().unwrap().len(), 1);
+
+        // Update layer & lock state
+        let mut updated = fetched;
+        updated.layer = WidgetLayer::Top;
+        updated.locked = true;
+        updated.enabled = false;
+        db.upsert_widget(&updated).unwrap();
+        assert!(db.list_enabled_widgets().unwrap().is_empty());
+        assert_eq!(db.list_widgets().unwrap().len(), 1);
+        assert_eq!(db.get_widget("notes1").unwrap().unwrap().layer, WidgetLayer::Top);
+
+        // Deleting app cascades to widgets row automatically.
+        db.delete_app("notes1").unwrap();
+        assert!(db.get_widget("notes1").unwrap().is_none());
     }
 }
