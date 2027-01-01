@@ -85,10 +85,11 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Install Web UI dependencies & run tests
+      - name: Install Web UI dependencies, run tests & build
         run: |
           pnpm --dir apps/web-ui install --frozen-lockfile
           pnpm --dir apps/web-ui test
+          pnpm --dir apps/web-ui build
 
       - name: Run Rust sanity tests
         run: |
