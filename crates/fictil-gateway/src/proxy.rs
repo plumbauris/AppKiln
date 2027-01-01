@@ -1,4 +1,5 @@
 use crate::byok::ByokRegistry;
+use crate::egress::{is_private_or_loopback_ip, EgressDecision, EgressRegistry};
 use crate::pac::generate_pac_script;
 use crate::routes::{extract_app_id, RouteTable, RouteTarget};
 use bytes::Bytes;
@@ -29,11 +30,12 @@ pub(crate) async fn handle_request(
     req: Request<Incoming>,
     routes: RouteTable,
     byok: ByokRegistry,
+    egress: EgressRegistry,
     gateway_port: u16,
     shutdown: CancellationToken,
 ) -> Result<Response<GatewayBody>, hyper::Error> {
     if req.method() == Method::CONNECT {
-        return Ok(handle_connect(req, &routes, shutdown).await);
+        return Ok(handle_connect(req, &routes, &egress, shutdown).await);
     }
 
     if let Some(authority) = req.uri().authority() {
@@ -43,6 +45,9 @@ pub(crate) async fn handle_request(
         }
         if is_local_gateway_authority(authority_str, gateway_port) {
             return Ok(handle_direct_request(req, gateway_port, &byok).await);
+        }
+        if let Some(egress_app_id) = authenticate_egress_request(&req, &egress) {
+            return Ok(handle_egress_http(req, &egress, &egress_app_id, shutdown).await);
         }
         return Ok(text_response(
             StatusCode::FORBIDDEN,
@@ -125,18 +130,222 @@ async fn handle_direct_request(
     text_response(StatusCode::NOT_FOUND, "Not found")
 }
 
+fn authenticate_egress_request(req: &Request<Incoming>, egress: &EgressRegistry) -> Option<String> {
+    let header_val = req.headers().get(PROXY_AUTHORIZATION)?.to_str().ok()?;
+    egress.authenticate_proxy_header(header_val)
+}
+
+fn parse_authority_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('@') {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (ipv6, suffix) = rest.split_once(']')?;
+        let port = if suffix.is_empty() {
+            default_port
+        } else {
+            suffix.strip_prefix(':')?.parse::<u16>().ok()?
+        };
+        return Some((ipv6.to_string(), port));
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':') {
+        let port = port_str.parse::<u16>().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        return Some((host.to_string(), port));
+    }
+    Some((trimmed.to_string(), default_port))
+}
+
+async fn resolve_egress_socket_addr(
+    egress: &EgressRegistry,
+    host: &str,
+    port: u16,
+) -> Result<std::net::SocketAddr, String> {
+    if let Some(override_addr) = egress.test_host_override(host) {
+        return Ok(override_addr);
+    }
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("DNS resolution failed for {host}:{port}: {e}"))?;
+    let mut selected = None;
+    for addr in addrs {
+        if is_private_or_loopback_ip(addr.ip()) {
+            return Err(format!(
+                "blocked SSRF/DNS-rebinding attempt to private/loopback IP {}",
+                addr.ip()
+            ));
+        }
+        if selected.is_none() {
+            selected = Some(addr);
+        }
+    }
+    selected.ok_or_else(|| format!("DNS returned no addresses for {host}:{port}"))
+}
+
+async fn handle_egress_connect(
+    req: Request<Incoming>,
+    egress: &EgressRegistry,
+    app_id: &str,
+    authority: &str,
+    shutdown: CancellationToken,
+) -> Response<GatewayBody> {
+    let Some((host, port)) = parse_authority_host_port(authority, 443) else {
+        return text_response(StatusCode::BAD_REQUEST, "Invalid CONNECT authority");
+    };
+
+    if let EgressDecision::Deny { reason } = egress.evaluate_and_audit(app_id, &host, port) {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .header("x-fictil-guard-blocked", reason.as_str())
+            .body(full_body(format!("Blocked by Fictil Guard: {reason}")))
+            .expect("valid response");
+    }
+
+    let addr = match resolve_egress_socket_addr(egress, &host, port).await {
+        Ok(addr) => addr,
+        Err(err) => return text_response(StatusCode::FORBIDDEN, err),
+    };
+
+    let mut upstream = match TcpStream::connect(addr).await {
+        Ok(s) => s,
+        Err(err) => {
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                format!("Failed to connect to {host}:{port}: {err}"),
+            );
+        }
+    };
+
+    let upgrade = hyper::upgrade::on(req);
+    tokio::spawn(async move {
+        let upgraded = tokio::select! {
+            _ = shutdown.cancelled() => return,
+            res = upgrade => match res {
+                Ok(io) => io,
+                Err(_) => return,
+            }
+        };
+        let mut client_io = TokioIo::new(upgraded);
+        tokio::select! {
+            _ = shutdown.cancelled() => {}
+            _ = tokio::io::copy_bidirectional(&mut client_io, &mut upstream) => {}
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .body(empty_body())
+        .expect("valid response")
+}
+
+async fn handle_egress_http(
+    req: Request<Incoming>,
+    egress: &EgressRegistry,
+    app_id: &str,
+    shutdown: CancellationToken,
+) -> Response<GatewayBody> {
+    let Some(authority) = req.uri().authority().map(|a| a.as_str().to_string()) else {
+        return text_response(StatusCode::BAD_REQUEST, "Missing proxy target authority");
+    };
+    let Some((host, port)) = parse_authority_host_port(&authority, 80) else {
+        return text_response(StatusCode::BAD_REQUEST, "Invalid proxy target authority");
+    };
+
+    if let EgressDecision::Deny { reason } = egress.evaluate_and_audit(app_id, &host, port) {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .header("x-fictil-guard-blocked", reason.as_str())
+            .body(full_body(format!("Blocked by Fictil Guard: {reason}")))
+            .expect("valid response");
+    }
+
+    let addr = match resolve_egress_socket_addr(egress, &host, port).await {
+        Ok(addr) => addr,
+        Err(err) => return text_response(StatusCode::FORBIDDEN, err),
+    };
+
+    let stream = match TcpStream::connect(addr).await {
+        Ok(s) => s,
+        Err(err) => {
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                format!("Failed to connect to {host}:{port}: {err}"),
+            );
+        }
+    };
+
+    let origin_uri = to_origin_form_uri(req.uri());
+    let host_header = if port == 80 {
+        host.clone()
+    } else {
+        format_host_port(&host, port)
+    };
+    let Ok(host_val) = HeaderValue::from_str(&host_header) else {
+        return text_response(StatusCode::BAD_REQUEST, "Invalid target host header");
+    };
+
+    let (mut parts, body) = req.into_parts();
+    parts.uri = origin_uri;
+    parts.version = http::Version::HTTP_11;
+    strip_hop_by_hop_headers(&mut parts.headers, false);
+    parts.headers.insert(HOST, host_val);
+
+    let (mut sender, conn) =
+        match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream handshake failed: {err}"),
+                );
+            }
+        };
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = conn => {}
+            _ = shutdown.cancelled() => {}
+        }
+    });
+
+    match sender.send_request(Request::from_parts(parts, body)).await {
+        Ok(mut resp) => {
+            strip_hop_by_hop_headers(resp.headers_mut(), false);
+            resp.map(|b| b.map_err(|err| -> BoxError { Box::new(err) }).boxed())
+        }
+        Err(err) => text_response(
+            StatusCode::BAD_GATEWAY,
+            format!("Upstream request failed: {err}"),
+        ),
+    }
+}
+
 async fn handle_connect(
     req: Request<Incoming>,
     routes: &RouteTable,
+    egress: &EgressRegistry,
     shutdown: CancellationToken,
 ) -> Response<GatewayBody> {
     let authority = req
         .uri()
         .authority()
-        .map(|a| a.as_str())
-        .or_else(|| req.headers().get(HOST).and_then(|v| v.to_str().ok()));
+        .map(|a| a.as_str().to_string())
+        .or_else(|| {
+            req.headers()
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        });
 
-    let Some(app_id) = authority.and_then(extract_app_id) else {
+    let Some(app_id) = authority.as_deref().and_then(extract_app_id) else {
+        if let (Some(auth), Some(egress_app_id)) = (
+            authority.as_deref(),
+            authenticate_egress_request(&req, egress),
+        ) {
+            return handle_egress_connect(req, egress, &egress_app_id, auth, shutdown).await;
+        }
         return text_response(
             StatusCode::FORBIDDEN,
             "CONNECT is only allowed for *.fictil.local origins",

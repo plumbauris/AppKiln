@@ -1,9 +1,11 @@
 use crate::byok::{ByokLease, ByokProxyConfig, ByokRegistry, ByokUpstreamConfig};
+use crate::egress::{AppEgressPolicy, EgressProxyLease, EgressRegistry, NetworkAuditSink};
 use crate::proxy;
 use crate::routes::{normalize_app_id, RouteTable, UpstreamTarget};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use std::net::SocketAddr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -26,6 +28,7 @@ pub struct GatewayServer {
     port: u16,
     routes: RouteTable,
     byok: ByokRegistry,
+    egress: EgressRegistry,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -33,6 +36,7 @@ pub struct GatewayServer {
 impl GatewayServer {
     pub async fn start() -> Result<Self, GatewayError> {
         let byok = ByokRegistry::new()?;
+        let egress = EgressRegistry::new();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let routes = RouteTable::new();
@@ -40,6 +44,7 @@ impl GatewayServer {
 
         let accept_routes = routes.clone();
         let accept_byok = byok.clone();
+        let accept_egress = egress.clone();
         let accept_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
@@ -55,18 +60,21 @@ impl GatewayServer {
                         };
                         let conn_routes = accept_routes.clone();
                         let conn_byok = accept_byok.clone();
+                        let conn_egress = accept_egress.clone();
                         let conn_shutdown = accept_shutdown.clone();
                         connections.spawn(async move {
                             let io = TokioIo::new(stream);
                             let service_routes = conn_routes;
                             let service_byok = conn_byok;
+                            let service_egress = conn_egress;
                             let service_shutdown = conn_shutdown.clone();
                             let service = service_fn(move |req| {
                                 let routes = service_routes.clone();
                                 let byok = service_byok.clone();
+                                let egress = service_egress.clone();
                                 let shutdown = service_shutdown.clone();
                                 async move {
-                                    proxy::handle_request(req, routes, byok, port, shutdown).await
+                                    proxy::handle_request(req, routes, byok, egress, port, shutdown).await
                                 }
                             });
                             let conn = http1::Builder::new()
@@ -96,6 +104,7 @@ impl GatewayServer {
             port,
             routes,
             byok,
+            egress,
             shutdown,
             task,
         })
@@ -162,6 +171,48 @@ impl GatewayServer {
 
     pub fn set_byok_proxy_config(&self, proxy_cfg: &ByokProxyConfig) -> Result<(), GatewayError> {
         self.byok.set_proxy_config(proxy_cfg)
+    }
+
+    pub fn set_network_audit_sink(&self, sink: Option<NetworkAuditSink>) {
+        self.egress.set_audit_sink(sink);
+    }
+
+    pub fn issue_or_update_egress_policy(
+        &self,
+        app_id: &str,
+        policy: AppEgressPolicy,
+    ) -> EgressProxyLease {
+        self.egress
+            .issue_or_update_policy(self.port, app_id, policy)
+    }
+
+    pub fn update_egress_policy(&self, app_id: &str, policy: AppEgressPolicy) {
+        self.egress.update_policy(app_id, policy);
+    }
+
+    pub fn get_egress_policy(&self, app_id: &str) -> Option<AppEgressPolicy> {
+        self.egress.get_policy(app_id)
+    }
+
+    pub fn allow_session_domain(&self, app_id: &str, domain: &str) {
+        self.egress.allow_session_domain(app_id, domain);
+    }
+
+    pub fn allow_persistent_domain(&self, app_id: &str, domain: &str) {
+        self.egress.allow_persistent_domain(app_id, domain);
+    }
+
+    pub fn block_domain(&self, app_id: &str, domain: &str) {
+        self.egress.block_domain(app_id, domain);
+    }
+
+    pub fn revoke_egress_policy(&self, app_id: &str) {
+        self.egress.revoke(app_id);
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_host_override(&self, host: &str, addr: SocketAddr) {
+        self.egress.set_test_host_override(host, addr);
     }
 
     pub async fn shutdown(self) {
