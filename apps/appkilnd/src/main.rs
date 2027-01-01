@@ -3,6 +3,7 @@ mod companion;
 mod daemon;
 mod jobs;
 mod studio_assistant;
+mod updater;
 mod window_hub;
 
 use daemon::DaemonConfig;

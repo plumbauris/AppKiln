@@ -322,6 +322,39 @@ impl ManagedAppSupervisor {
         ids
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_running_app_for_test(&self, app_id: &str, kind: AppKind) {
+        let entry = ManagedAppEntry {
+            app_id: app_id.to_string(),
+            kind,
+            serve_mode: ServeMode::DevServer,
+            handle_id: None,
+            root_pid: 0,
+            origin: None,
+            runner_pid: None,
+            runner_stop: None,
+            runner_task: None,
+            overlay_pid: None,
+            overlay_stop: None,
+            overlay_task: None,
+            generation: self.next_generation.fetch_add(1, Ordering::Relaxed) + 1,
+            backend_watch_stop: CancellationToken::new(),
+            backend_watch_task: None,
+        };
+        self.apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(app_id.to_string(), entry);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_running_app_for_test(&self, app_id: &str) {
+        self.apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id);
+    }
+
     pub fn app_state_snapshot(&self, app_id: &str) -> Option<(ServeMode, bool)> {
         let guard = self
             .apps

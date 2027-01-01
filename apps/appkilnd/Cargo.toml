@@ -25,8 +25,10 @@ uuid.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
+axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde_json.workspace = true
+sha2 = "0.10"
 tempfile.workspace = true
 tokio.workspace = true
 uuid.workspace = true

@@ -202,6 +202,22 @@ impl StudioAssistantManager {
             )
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_active_turn_for_test(&self, active: bool) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active {
+            state.status = StudioAssistantStatus::AwaitingApproval;
+            state.active_turn_id = Some("test-turn".to_string());
+        } else {
+            state.status = StudioAssistantStatus::Idle;
+            state.active_turn_id = None;
+            state.active_cancel = None;
+        }
+    }
+
     pub fn pending_approval(&self) -> Option<ApprovalRequest> {
         self.inner
             .lock()

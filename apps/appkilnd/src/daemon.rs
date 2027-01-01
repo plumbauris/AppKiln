@@ -5,6 +5,9 @@ use crate::app_runner::{
 use crate::companion::{CompanionSessionManager, StartCompanionTurnParams};
 use crate::jobs::{OnboardingJobManager, OnboardingJobSnapshot, OnReadyCallback, SettingsProvider, StartJobParams};
 use crate::studio_assistant::{StartStudioTurnParams, StudioAssistantManager};
+use crate::updater::{
+    resolve_default_source_config, UpdateCoordinator, UpdateCoordinatorError,
+};
 use crate::window_hub::{validate_local_pipe_name, WindowHub};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -17,9 +20,10 @@ use kiln_agent::{
     StudioStartedJobRef,
 };
 use kiln_core::{
-    normalize_download_dir, AiConfig, AiProviderKind, AppKind, AppRecord, AppState, KilnCoreError,
-    KilnManifest, KilnRoot, ManifestCommand, ReadinessSpec, RegistryDb, SecretRedactor,
-    SecretRequirement, SecretStore, Settings, SourceMeta, ThemeMode, UiLanguage, WindowSpec,
+    normalize_download_dir, normalize_skipped_update_version, AiConfig, AiProviderKind, AppKind,
+    AppRecord, AppState, KilnCoreError, KilnManifest, KilnRoot, ManifestCommand, ReadinessSpec,
+    RegistryDb, SecretRedactor, SecretRequirement, SecretStore, Settings, SourceMeta, ThemeMode,
+    UiLanguage, WindowSpec,
 };
 use kiln_gateway::{GatewayServer, UpstreamTarget};
 use kiln_host::{
@@ -42,7 +46,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -292,6 +296,8 @@ struct DaemonHandler {
     window_hub: WindowHub,
     companion: CompanionSessionManager,
     studio_assistant: StudioAssistantManager,
+    updater: Arc<UpdateCoordinator>,
+    auto_check_started: AtomicBool,
     in_flight_imports: Arc<AtomicUsize>,
     in_flight_host_ops: Arc<AtomicUsize>,
     shortcut_roots_override: Option<ShortcutRoots>,
@@ -299,7 +305,7 @@ struct DaemonHandler {
     shortcut_lock: Mutex<()>,
     autostart_lock: Mutex<()>,
     disk_saver_lock: Mutex<()>,
-    disk_saver_gate: tokio::sync::RwLock<()>,
+    disk_saver_gate: Arc<tokio::sync::RwLock<()>>,
     theme_tokens_cache: Mutex<Option<WallpaperThemeTokens>>,
     settings_cache: Arc<StdMutex<Settings>>,
     icon_upgrade_checked: Arc<StdMutex<HashSet<String>>>,
@@ -788,6 +794,9 @@ impl DaemonHandler {
             }
             next.download_dir = normalize_download_dir(next.download_dir.as_deref())
                 .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            next.skipped_update_version =
+                normalize_skipped_update_version(next.skipped_update_version.as_deref())
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
             next.border_width_px = next
                 .border_width_px
                 .clamp(MIN_BORDER_WIDTH_PX, MAX_BORDER_WIDTH_PX);
@@ -819,6 +828,7 @@ impl DaemonHandler {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
             self.supervisor.update_settings(next.clone());
+            self.updater.on_settings_updated(&next);
             let next_border = BorderStyle::new(next.border_visible, next.border_width_px);
             let download_dir_changed = prev_download_dir != next.download_dir;
             state.touch_activity();
@@ -836,6 +846,256 @@ impl DaemonHandler {
 
         serde_json::to_value(next)
             .map_err(|e| RpcError::internal(format!("failed to serialize settings: {e}")))
+    }
+
+    async fn handle_get_update_state(&self) -> Result<Value, RpcError> {
+        let root = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            state.context.as_ref().map(|ctx| ctx.root.clone())
+        };
+        let snap = self.updater.snapshot(root.as_ref());
+        serde_json::to_value(snap)
+            .map_err(|e| RpcError::internal(format!("failed to serialize update state: {e}")))
+    }
+
+    async fn handle_check_for_updates(&self, params: Value) -> Result<Value, RpcError> {
+        let force = optional_bool(&params, "force")?.unwrap_or(false);
+        let (root, settings) = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            match state.context.as_ref() {
+                Some(ctx) => (Some(ctx.root.clone()), ctx.settings.clone()),
+                None => (None, Settings::default()),
+            }
+        };
+        let snap = self
+            .updater
+            .check_for_updates(root, settings, force)
+            .await
+            .map_err(update_err_to_rpc)?;
+        self.touch_activity().await;
+        serde_json::to_value(snap)
+            .map_err(|e| RpcError::internal(format!("failed to serialize update state: {e}")))
+    }
+
+    async fn handle_download_update(&self) -> Result<Value, RpcError> {
+        let (root, settings, _, _) = self.snapshot_context().await?;
+        let snap = self
+            .updater
+            .download_update(root, settings, Arc::clone(&self.disk_saver_gate))
+            .await
+            .map_err(update_err_to_rpc)?;
+        self.touch_activity().await;
+        serde_json::to_value(snap)
+            .map_err(|e| RpcError::internal(format!("failed to serialize update state: {e}")))
+    }
+
+    async fn handle_cancel_update_download(&self) -> Result<Value, RpcError> {
+        self.touch_activity().await;
+        let snap = self.updater.cancel_download();
+        serde_json::to_value(snap)
+            .map_err(|e| RpcError::internal(format!("failed to serialize update state: {e}")))
+    }
+
+    async fn handle_install_downloaded_update(&self, params: Value) -> Result<Value, RpcError> {
+        let allow_stop_running_apps =
+            optional_bool(&params, "allowStopRunningApps")?.unwrap_or(false);
+
+        // Hard block #1: Disk Saver exclusive write lock (never bypassable).
+        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
+            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
+        })?;
+
+        let (root, registry, _host_guard) = {
+            let mut state = self.state.lock().await;
+            if self.supervisor.is_shutting_down() {
+                return Err(RpcError::invalid_request("daemon is shutting down"));
+            }
+            // Hard blocks #2-#6: active mutating/agent operations (never bypassable).
+            if self.has_active_imports() {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while a source import is active",
+                ));
+            }
+            if self.has_active_host_ops() {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while a host operation is active",
+                ));
+            }
+            if self.jobs.has_active_jobs() {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while an onboarding job is active",
+                ));
+            }
+            if self.companion.has_active_activity() {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while a Companion turn, rebuild, or maintenance operation is active",
+                ));
+            }
+            if self.studio_assistant.has_active_turn() {
+                return Err(RpcError::invalid_request(
+                    "cannot install update while a Studio assistant turn is active",
+                ));
+            }
+            state.touch_activity();
+            let ctx = require_context(&state)?;
+            self.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+            let guard = InFlightGuard {
+                counter: Arc::clone(&self.in_flight_host_ops),
+            };
+            (ctx.root.clone(), Arc::clone(&ctx.registry), guard)
+        };
+
+        let running_ids = self.supervisor.running_app_ids();
+        if !running_ids.is_empty() && !allow_stop_running_apps {
+            let names: Vec<String> = {
+                let guard = registry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                running_ids
+                    .iter()
+                    .map(|id| {
+                        guard
+                            .get_app(id)
+                            .ok()
+                            .flatten()
+                            .map(|r| r.name.trim().to_string())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect()
+            };
+            return Err(RpcError::invalid_request(format!(
+                "RUNNING_APPS_CONFIRM_REQUIRED:{}:{}",
+                names.len(),
+                names.join(",")
+            )));
+        }
+
+        let record = self
+            .updater
+            .ready_download_record(&root)
+            .map_err(update_err_to_rpc)?;
+        let min_installer_bytes = self.updater.source_config().min_installer_bytes;
+        let launch_root = root.clone();
+        let launch_record = record.clone();
+        let launched_path = tokio::task::spawn_blocking(move || {
+            kiln_host::verify_and_launch_installer(
+                &launch_root,
+                &launch_record,
+                min_installer_bytes,
+            )
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("installer launch task failed: {e}")))?
+        .map_err(|err| {
+            // Do NOT stop any running managed app if verification or CreateProcessW fails.
+            self.updater.reconcile_on_disk(&root);
+            RpcError::invalid_request(format!("failed to verify or launch installer: {err}"))
+        })?;
+
+        // Launch succeeded; now gracefully stop running managed apps.
+        self.supervisor.shutdown_all().await;
+
+        Ok(json!({
+            "launched": true,
+            "installerPath": launched_path.to_string_lossy(),
+        }))
+    }
+
+    async fn handle_skip_update_version(&self, params: Value) -> Result<Value, RpcError> {
+        let raw_version = match params.get("version") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return Err(RpcError::invalid_params(
+                    "field 'version' must be a string or null",
+                ));
+            }
+        };
+        let normalized = normalize_skipped_update_version(raw_version)
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+
+        let root = {
+            let mut state = self.state.lock().await;
+            state.touch_activity();
+            let ctx = require_context_mut(&mut state)?;
+            let mut next = ctx.settings.clone();
+            next.skipped_update_version = normalized;
+            let settings_path = settings_file_path(&ctx.root);
+            next.save(&settings_path)
+                .map_err(|e| RpcError::internal(format!("failed to save settings.json: {e}")))?;
+            ctx.settings = next.clone();
+            *self
+                .settings_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+            self.supervisor.update_settings(next.clone());
+            self.updater.on_settings_updated(&next);
+            let root = ctx.root.clone();
+            state.touch_activity();
+            root
+        };
+
+        let snap = self.updater.snapshot(Some(&root));
+        serde_json::to_value(snap)
+            .map_err(|e| RpcError::internal(format!("failed to serialize update state: {e}")))
+    }
+
+    fn ensure_auto_check_scheduler(self: &Arc<Self>) {
+        if self
+            .auto_check_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let handler = Arc::clone(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            const INITIAL_DELAY: Duration = Duration::from_secs(8);
+            const TICK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
+
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(INITIAL_DELAY) => {}
+            }
+
+            let mut ticker = tokio::time::interval(TICK_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
+                let ctx_opt = {
+                    let state = handler.state.lock().await;
+                    // CRITICAL: never call state.touch_activity() from the background scheduler
+                    // so appkilnd's idle auto-exit timer keeps working when no clients/apps are active.
+                    state
+                        .context
+                        .as_ref()
+                        .map(|ctx| (ctx.root.clone(), ctx.settings.clone()))
+                };
+                let Some((root, settings)) = ctx_opt else {
+                    continue;
+                };
+                if !handler.updater.should_auto_check(&settings) {
+                    continue;
+                }
+                if shutdown.is_cancelled() || handler.supervisor.is_shutting_down() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    _ = handler.updater.check_for_updates(Some(root), settings, false) => {}
+                }
+            }
+        });
     }
 
     async fn handle_get_theme_tokens(&self) -> Result<Value, RpcError> {
@@ -2447,7 +2707,7 @@ impl DaemonHandler {
             .map_err(|_| RpcError::invalid_request("Disk Saver cleanup is already running"))?;
         let _ds_write = self.disk_saver_gate.try_write().map_err(|_| {
             RpcError::invalid_request(
-                "cannot run Disk Saver while an app launch, import, host, runtime, or Companion operation is active",
+                "cannot run Disk Saver while an app launch, import, host, runtime, Companion, or update download operation is active",
             )
         })?;
 
@@ -2733,9 +2993,10 @@ impl DaemonHandler {
                     || self.has_active_host_ops()
                     || self.companion.has_active_sessions()
                     || self.studio_assistant.has_active_turn()
+                    || self.updater.is_downloading()
                 {
                     return Err(RpcError::invalid_request(
-                        "cannot switch kiln_root while imports, host operations, onboarding jobs, Companion sessions, Studio assistant turns, or managed apps are active",
+                        "cannot switch kiln_root while imports, host operations, onboarding jobs, Companion sessions, Studio assistant turns, update downloads, or managed apps are active",
                     ));
                 }
                 let root_str = required_non_empty_str(&params, "root")?;
@@ -2757,6 +3018,7 @@ impl DaemonHandler {
                     ctx.root.clone(),
                     ctx.settings.clone(),
                 )));
+                self.updater.on_settings_updated(&ctx.settings);
                 state.context = Some(ctx);
                 state.touch_activity();
                 self.status_value(state)
@@ -3286,6 +3548,12 @@ impl DaemonHandler {
             "launch_app" => self.handle_launch_app(params).await,
             "stop_app" => self.handle_stop_app(params).await,
             "update_settings" => self.handle_update_settings(params).await,
+            "get_update_state" => self.handle_get_update_state().await,
+            "check_for_updates" => self.handle_check_for_updates(params).await,
+            "download_update" => self.handle_download_update().await,
+            "cancel_update_download" => self.handle_cancel_update_download().await,
+            "install_downloaded_update" => self.handle_install_downloaded_update(params).await,
+            "skip_update_version" => self.handle_skip_update_version(params).await,
             "get_theme_tokens" => self.handle_get_theme_tokens().await,
             "refresh_wallpaper_theme" => self.handle_refresh_wallpaper_theme().await,
             "get_pill_summary" => self.handle_get_pill_summary().await,
@@ -3329,7 +3597,12 @@ impl DaemonHandler {
             "rollback_app_snapshot" => self.handle_rollback_app_snapshot(params).await,
             _ => {
                 let mut state = self.state.lock().await;
-                self.handle_locked(&mut state, method, params)
+                let res = self.handle_locked(&mut state, method, params);
+                if method == "set_kiln_root" && res.is_ok() {
+                    drop(state);
+                    self.ensure_auto_check_scheduler();
+                }
+                res
             }
         }
     }
@@ -3373,9 +3646,15 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let window_hub = WindowHub::new();
     let companion = CompanionSessionManager::new();
     let studio_assistant = StudioAssistantManager::new();
+    let updater = Arc::new(UpdateCoordinator::new(
+        env!("CARGO_PKG_VERSION"),
+        &initial_settings,
+        resolve_default_source_config(),
+    ));
     let in_flight_imports = Arc::new(AtomicUsize::new(0));
     let in_flight_host_ops = Arc::new(AtomicUsize::new(0));
 
+    let has_initial_context = initial_context.is_some();
     let handler = Arc::new(DaemonHandler {
         gateway: Arc::clone(&gateway),
         supervisor: Arc::clone(&supervisor),
@@ -3383,6 +3662,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         window_hub: window_hub.clone(),
         companion: companion.clone(),
         studio_assistant: studio_assistant.clone(),
+        updater: Arc::clone(&updater),
+        auto_check_started: AtomicBool::new(false),
         in_flight_imports: Arc::clone(&in_flight_imports),
         in_flight_host_ops: Arc::clone(&in_flight_host_ops),
         shortcut_roots_override: config.shortcut_roots_override,
@@ -3390,7 +3671,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         shortcut_lock: Mutex::new(()),
         autostart_lock: Mutex::new(()),
         disk_saver_lock: Mutex::new(()),
-        disk_saver_gate: tokio::sync::RwLock::new(()),
+        disk_saver_gate: Arc::new(tokio::sync::RwLock::new(())),
         theme_tokens_cache: Mutex::new(None),
         settings_cache: Arc::new(StdMutex::new(initial_settings)),
         icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
@@ -3405,6 +3686,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
             last_activity: Instant::now(),
         }),
     });
+
+    if has_initial_context {
+        handler.ensure_auto_check_scheduler();
+    }
 
     let watchdog_handler = Arc::clone(&handler);
     let watchdog_shutdown = shutdown.clone();
@@ -3448,6 +3733,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
         .serve(Arc::new(DaemonRpcAdapter(Arc::clone(&handler))), shutdown.clone())
         .await;
     shutdown.cancel();
+    handler.updater.cancel_download();
     let _ = watchdog.await;
 
     // Prevent any in-flight import or finishing onboarding job from starting/adopting
@@ -3537,6 +3823,10 @@ fn redact_json_strings(value: &mut Value, redact: &dyn Fn(&str) -> String) {
         }
         _ => {}
     }
+}
+
+fn update_err_to_rpc(err: UpdateCoordinatorError) -> RpcError {
+    RpcError::invalid_request(err.into_message())
 }
 
 fn rpc_err_to_agent_err(err: RpcError) -> AgentError {
@@ -4052,7 +4342,7 @@ fn clear_readonly_recursive(dir: &Path) {
     }
 }
 
-fn current_utc_rfc3339() -> String {
+pub(crate) fn current_utc_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -4395,6 +4685,12 @@ mod tests {
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
             studio_assistant: StudioAssistantManager::new(),
+            updater: Arc::new(UpdateCoordinator::new(
+                "0.1.0",
+                &initial_settings,
+                resolve_default_source_config(),
+            )),
+            auto_check_started: AtomicBool::new(false),
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
@@ -4402,7 +4698,7 @@ mod tests {
             shortcut_lock: Mutex::new(()),
             autostart_lock: Mutex::new(()),
             disk_saver_lock: Mutex::new(()),
-            disk_saver_gate: tokio::sync::RwLock::new(()),
+            disk_saver_gate: Arc::new(tokio::sync::RwLock::new(())),
             theme_tokens_cache: Mutex::new(None),
             settings_cache: Arc::new(StdMutex::new(initial_settings)),
             icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
@@ -4573,6 +4869,12 @@ mod tests {
             window_hub: WindowHub::new(),
             companion: CompanionSessionManager::new(),
             studio_assistant: StudioAssistantManager::new(),
+            updater: Arc::new(UpdateCoordinator::new(
+                "0.1.0",
+                &initial_settings,
+                resolve_default_source_config(),
+            )),
+            auto_check_started: AtomicBool::new(false),
             in_flight_imports: Arc::new(AtomicUsize::new(0)),
             in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
             shortcut_roots_override: None,
@@ -4580,7 +4882,7 @@ mod tests {
             shortcut_lock: Mutex::new(()),
             autostart_lock: Mutex::new(()),
             disk_saver_lock: Mutex::new(()),
-            disk_saver_gate: tokio::sync::RwLock::new(()),
+            disk_saver_gate: Arc::new(tokio::sync::RwLock::new(())),
             theme_tokens_cache: Mutex::new(None),
             settings_cache: Arc::new(StdMutex::new(initial_settings)),
             icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
@@ -4635,6 +4937,303 @@ mod tests {
         assert!(!handler.studio_assistant.has_active_turn());
 
         if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    async fn build_test_handler_with_ready_update(
+        pipe_name: &str,
+        tampered_exe: bool,
+    ) -> (tempfile::TempDir, Arc<DaemonHandler>, KilnRoot) {
+        let tmp = tempfile::tempdir().unwrap();
+        let kiln_root = KilnRoot::new(tmp.path().join("Kiln")).unwrap();
+        let ctx = KilnContext::open(kiln_root.clone()).unwrap();
+        let initial_settings = ctx.settings.clone();
+        let initial_driver = Arc::new(WinUserlandSandbox::new(
+            ctx.root.clone(),
+            ctx.settings.clone(),
+        ));
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let shutdown = CancellationToken::new();
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(initial_driver),
+            Arc::clone(&gateway),
+            pipe_name.into(),
+            shutdown.clone(),
+        ));
+        let source = kiln_host::UpdateSourceConfig {
+            releases_api_url: "http://127.0.0.1:9/releases".into(),
+            allow_loopback_http: true,
+            min_installer_bytes: 64,
+        };
+        let updater = Arc::new(UpdateCoordinator::new("0.1.0", &initial_settings, source));
+        let version_dir = kiln_host::updates_root_dir(&kiln_root).join("0.2.0");
+        fs::create_dir_all(&version_dir).unwrap();
+        let exe_path = version_dir.join("AppKiln.Studio_0.2.0_x64-setup.exe");
+        if !tampered_exe {
+            let mut bytes = b"MZ".to_vec();
+            bytes.resize(128, b'A');
+            fs::write(&exe_path, &bytes).unwrap();
+        } else {
+            fs::write(&exe_path, b"NOT_A_PE_FILE").unwrap();
+        }
+        let release = kiln_host::ReleaseCandidate {
+            version: "0.2.0".into(),
+            tag_name: "v0.2.0".into(),
+            name: "AppKiln v0.2.0".into(),
+            notes: "notes".into(),
+            published_at: Some("2027-01-01T08:00:00Z".into()),
+            html_url: "https://github.com/plumbauris/AppKiln/releases/tag/v0.2.0".into(),
+            is_prerelease: false,
+            installer_asset: Some(kiln_host::InstallerAssetInfo {
+                name: "AppKiln.Studio_0.2.0_x64-setup.exe".into(),
+                download_url: "https://github.com/plumbauris/AppKiln/releases/download/v0.2.0/AppKiln.Studio_0.2.0_x64-setup.exe".into(),
+                size_bytes: 128,
+                api_sha256: None,
+                checksum_asset_url: None,
+                has_checksum_anchor: false,
+            }),
+        };
+        let record = kiln_host::DownloadedUpdateRecord {
+            version: "0.2.0".into(),
+            channel: kiln_core::UpdateChannel::Stable,
+            asset_name: "AppKiln.Studio_0.2.0_x64-setup.exe".into(),
+            file_path: exe_path.to_string_lossy().into_owned(),
+            file_size_bytes: 128,
+            sha256: "0".repeat(64),
+            checksum_status: kiln_host::ChecksumStatus::Verified,
+        };
+        updater.set_ready_download_for_test(release, record);
+
+        let handler = Arc::new(DaemonHandler {
+            gateway: Arc::clone(&gateway),
+            supervisor: Arc::clone(&supervisor),
+            jobs: OnboardingJobManager::new(),
+            window_hub: WindowHub::new(),
+            companion: CompanionSessionManager::new(),
+            studio_assistant: StudioAssistantManager::new(),
+            updater,
+            auto_check_started: AtomicBool::new(false),
+            in_flight_imports: Arc::new(AtomicUsize::new(0)),
+            in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
+            shortcut_roots_override: None,
+            autostart_subkey_override: None,
+            shortcut_lock: Mutex::new(()),
+            autostart_lock: Mutex::new(()),
+            disk_saver_lock: Mutex::new(()),
+            disk_saver_gate: Arc::new(tokio::sync::RwLock::new(())),
+            theme_tokens_cache: Mutex::new(None),
+            settings_cache: Arc::new(StdMutex::new(initial_settings)),
+            icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
+            shutdown,
+            state: Mutex::new(DaemonState {
+                context: Some(ctx),
+                explicit_root: true,
+                bootstrap_path: None,
+                idle_secs_override: None,
+                active_clients: HashMap::new(),
+                running_apps: HashMap::new(),
+                last_activity: Instant::now(),
+            }),
+        });
+        (tmp, handler, kiln_root)
+    }
+
+    #[tokio::test]
+    async fn install_downloaded_update_hard_blocks_mutating_ops_even_with_allow_stop() {
+        let (_tmp, handler, _root) =
+            build_test_handler_with_ready_update(r"\\.\pipe\appkilnd-upd-hardblock", false).await;
+        let allow_params = json!({ "allowStopRunningApps": true });
+
+        // 1. Disk Saver gate write lock held.
+        let ds_write = handler.disk_saver_gate.write().await;
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("Disk Saver"), "unexpected: {err}");
+        drop(ds_write);
+
+        // 2. Active import.
+        handler.in_flight_imports.fetch_add(1, Ordering::SeqCst);
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("import"), "unexpected: {err}");
+        handler.in_flight_imports.fetch_sub(1, Ordering::SeqCst);
+
+        // 3. Active host op.
+        handler.in_flight_host_ops.fetch_add(1, Ordering::SeqCst);
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("host"), "unexpected: {err}");
+        handler.in_flight_host_ops.fetch_sub(1, Ordering::SeqCst);
+
+        // 4. Active onboarding job.
+        handler.jobs.insert_active_job_for_test("job-upd-1", "demo");
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("onboarding"), "unexpected: {err}");
+        handler.jobs.remove_job_for_test("job-upd-1");
+
+        // 5. Active Companion activity.
+        let maint = handler.companion.begin_maintenance("demo").unwrap();
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("Companion"), "unexpected: {err}");
+        drop(maint);
+
+        // 6. Active Studio assistant turn.
+        handler.studio_assistant.set_active_turn_for_test(true);
+        let err = handler
+            .dispatch("install_downloaded_update", allow_params)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("Studio assistant"), "unexpected: {err}");
+        handler.studio_assistant.set_active_turn_for_test(false);
+
+        if let Some(server) = handler.gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn install_downloaded_update_requires_confirmation_when_running_apps_exist() {
+        let (_tmp, handler, root) =
+            build_test_handler_with_ready_update(r"\\.\pipe\appkilnd-upd-confirm", true).await;
+        {
+            let state = handler.state.lock().await;
+            let ctx = state.context.as_ref().unwrap();
+            let guard = ctx.registry.lock().unwrap();
+            let now = current_utc_rfc3339();
+            for (id, name) in [("flatnotes", "Flatnotes"), ("omni-tools", "Omni-Tools")] {
+                guard
+                    .upsert_app(&AppRecord {
+                        id: id.into(),
+                        name: name.into(),
+                        state: AppState::Installed,
+                        kind: AppKind::Web,
+                        sandbox_path: root.try_sandbox_dir(id).unwrap(),
+                        shortcut_paths: vec![],
+                        installed_tag: Some("v1".into()),
+                        created_at: now.clone(),
+                        updated_at: now.clone(),
+                    })
+                    .unwrap();
+            }
+        }
+        handler
+            .supervisor
+            .insert_running_app_for_test("flatnotes", AppKind::Web);
+        handler
+            .supervisor
+            .insert_running_app_for_test("omni-tools", AppKind::Web);
+
+        for params in [json!({}), json!({ "allowStopRunningApps": false })] {
+            let err = handler
+                .dispatch("install_downloaded_update", params)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, -32600);
+            assert_eq!(
+                err.message,
+                "RUNNING_APPS_CONFIRM_REQUIRED:2:Flatnotes,Omni-Tools"
+            );
+            assert_eq!(
+                handler.supervisor.running_app_ids(),
+                vec!["flatnotes".to_string(), "omni-tools".to_string()],
+                "apps must not be stopped before confirmation"
+            );
+        }
+
+        // Launch-before-shutdown ordering: when allowStopRunningApps is true but
+        // installer verification fails, managed apps MUST remain running.
+        let err = handler
+            .dispatch(
+                "install_downloaded_update",
+                json!({ "allowStopRunningApps": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert_eq!(
+            handler.supervisor.running_app_ids(),
+            vec!["flatnotes".to_string(), "omni-tools".to_string()],
+            "apps must remain running if installer verification/launch fails"
+        );
+
+        handler.supervisor.remove_running_app_for_test("flatnotes");
+        handler.supervisor.remove_running_app_for_test("omni-tools");
+        if let Some(server) = handler.gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn update_settings_and_skip_update_version_link_to_updater() {
+        let (_tmp, handler, root) =
+            build_test_handler_with_ready_update(r"\\.\pipe\appkilnd-upd-settings", false).await;
+
+        let skipped = handler
+            .dispatch("skip_update_version", json!({ "version": " 0.2.0 " }))
+            .await
+            .unwrap();
+        assert_eq!(skipped["skippedVersion"], "0.2.0");
+        assert_eq!(
+            Settings::load_or_default(&settings_file_path(&root))
+                .unwrap()
+                .skipped_update_version
+                .as_deref(),
+            Some("0.2.0")
+        );
+
+        let cleared = handler
+            .dispatch("skip_update_version", json!({ "version": null }))
+            .await
+            .unwrap();
+        assert!(cleared["skippedVersion"].is_null());
+
+        let switched = handler
+            .dispatch(
+                "update_settings",
+                json!({
+                    "updateChannel": "preview",
+                    "autoUpdateEnabled": false,
+                    "skippedUpdateVersion": " 0.3.0-beta.1 ",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(switched["updateChannel"], "preview");
+        assert_eq!(switched["autoUpdateEnabled"], false);
+        assert_eq!(switched["skippedUpdateVersion"], "0.3.0-beta.1");
+
+        let state = handler
+            .dispatch("get_update_state", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(state["channel"], "preview");
+        assert_eq!(state["autoUpdateEnabled"], false);
+        assert_eq!(state["skippedVersion"], "0.3.0-beta.1");
+        assert_eq!(state["status"], "idle");
+        assert!(state["availableRelease"].is_null());
+        assert!(state["downloadedUpdate"].is_null());
+
+        if let Some(server) = handler.gateway.take() {
             server.shutdown().await;
         }
     }
