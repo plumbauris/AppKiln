@@ -11,12 +11,12 @@ use crate::supervisor::{
     RebuildOutcome, ServeMode,
 };
 use fictil_agent::{
-    import_source_with_options, scan_workspace, touches_dependency_manifest, ImportResult,
-    ImportSource, SecretSubmission,
+    import_source_with_options, save_approved_start, scan_workspace, touches_dependency_manifest,
+    ImportResult, ImportSource, SecretSubmission,
 };
 use fictil_core::{
-    AiProviderKind, AppKind, AppRecord, AppState, FictilManifest, FictilRoot, RegistryDb,
-    SecretRequirement, SecretStore, SourceMeta,
+    AiProviderKind, AppKind, AppPermissionsRecord, AppRecord, AppState, FictilManifest, FictilRoot,
+    IsolationLevel, NetworkPolicy, RegistryDb, SecretRequirement, SecretStore, SourceMeta,
 };
 use fictil_gateway::GatewayServer;
 use fictil_host::{
@@ -148,17 +148,68 @@ impl DaemonHandler {
         }
 
         let workspace_manifest = imported.workspace_dir.join("fictil.manifest.json");
-        let initial_kind = if is_safe_file_within(&imported.sandbox_dir, &workspace_manifest) {
+        let parsed_manifest = if is_safe_file_within(&imported.sandbox_dir, &workspace_manifest) {
             fs::read_to_string(&workspace_manifest)
                 .ok()
                 .and_then(|raw| {
                     serde_json::from_str::<FictilManifest>(raw.trim_start_matches('\u{feff}')).ok()
                 })
-                .map(|m| m.kind)
-                .unwrap_or(AppKind::Web)
         } else {
-            AppKind::Web
+            None
         };
+        let initial_kind = parsed_manifest
+            .as_ref()
+            .map(|m| m.kind)
+            .unwrap_or(AppKind::Web);
+
+        // Portable `.exe` imports (both direct PrebuiltExe and zero-shell CLI Web Shell)
+        // generate a complete validated manifest + PE icon upfront and land straight in `Ready`
+        // without running AI onboarding or prematurely spawning the executable.
+        if matches!(source, ImportSource::PortableExe { .. }) {
+            if let Some(ref manifest) = parsed_manifest {
+                let _ = save_approved_start(&imported.sandbox_dir, manifest);
+            }
+            let now = current_utc_rfc3339();
+            let app_id = imported.app_id.clone();
+            let record = AppRecord {
+                id: app_id.clone(),
+                sync_id: None,
+                name: imported.name.clone(),
+                state: AppState::Draft,
+                kind: initial_kind,
+                sandbox_path: imported.sandbox_dir.clone(),
+                shortcut_paths: vec![],
+                installed_tag: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            {
+                let guard = registry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .upsert_app(&record)
+                    .map_err(|e| RpcError::internal(format!("failed to insert app record: {e}")))?;
+                let _ = guard.upsert_app_permissions(&AppPermissionsRecord {
+                    app_id: app_id.clone(),
+                    isolation_level: IsolationLevel::AppContainer,
+                    network_policy: NetworkPolicy::Offline,
+                    allowed_domains: Vec::new(),
+                    granted_folders: Vec::new(),
+                    capabilities: Default::default(),
+                    appcontainer_sid: None,
+                    security_audit_json: None,
+                    updated_at: now,
+                });
+            }
+            self.touch_activity().await;
+            return Ok(json!({
+                "job_id": "",
+                "app_id": app_id,
+                "immediate": true,
+            }));
+        }
+
         let now = current_utc_rfc3339();
         let record = AppRecord {
             id: imported.app_id.clone(),
@@ -1442,8 +1493,17 @@ pub(crate) fn parse_import_source(params: &Value) -> Result<ImportSource, RpcErr
                 recipe_id: recipe_id.to_string(),
             })
         }
+        "portable_exe" => {
+            let path = required_non_empty_str(params, "path")?;
+            let wrap_cli_with_web_shell =
+                optional_bool(params, "wrap_cli_with_web_shell")?.unwrap_or(false);
+            Ok(ImportSource::PortableExe {
+                path: PathBuf::from(path),
+                wrap_cli_with_web_shell,
+            })
+        }
         other => Err(RpcError::invalid_params(format!(
-            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', or 'recipe'"
+            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', or 'portable_exe'"
         ))),
     }
 }

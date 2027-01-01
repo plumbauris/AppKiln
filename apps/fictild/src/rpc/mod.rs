@@ -4,6 +4,7 @@ mod assistant;
 mod companion;
 pub(crate) mod security;
 mod system;
+mod toolchains;
 mod updater;
 mod widgets;
 
@@ -111,6 +112,10 @@ impl DaemonHandler {
             "get_guard_status" => self.handle_get_guard_status().await,
             "install_fictil_guard" => self.handle_install_fictil_guard().await,
             "uninstall_fictil_guard" => self.handle_uninstall_fictil_guard().await,
+            "list_toolchains" => self.handle_list_toolchains().await,
+            "ensure_toolchain" => self.handle_ensure_toolchain(params).await,
+            "uninstall_toolchain" => self.handle_uninstall_toolchain(params).await,
+            "inspect_portable_exe" => self.handle_inspect_portable_exe(params).await,
             _ => {
                 let mut state = self.state.lock().await;
                 let res = self.handle_locked(&mut state, method, params);

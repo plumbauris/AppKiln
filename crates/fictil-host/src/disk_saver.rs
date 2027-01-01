@@ -55,7 +55,7 @@ pub fn inspect_storage_usage(root: &FictilRoot) -> Result<StorageBreakdown, Host
     let pnpm_store_bytes = dir_size_no_follow(&store_dir.join("pnpm-store"));
     let uv_cache_bytes = dir_size_no_follow(&store_dir.join("uv-cache"));
     let uv_python_bytes = dir_size_no_follow(&store_dir.join("uv-python"));
-    let toolchain_cache_bytes = ["go-mod", "go-build", "cargo", "sccache", "nuget"]
+    let toolchain_cache_bytes = ["go", "go-mod", "go-build", "cargo", "sccache", "nuget"]
         .iter()
         .fold(0u64, |acc, dir| {
             acc.saturating_add(dir_size_no_follow(&store_dir.join(dir)))
