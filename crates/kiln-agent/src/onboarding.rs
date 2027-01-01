@@ -420,10 +420,8 @@ impl OnboardingOrchestrator {
         let mut dismissed_optional_secrets: HashSet<String> = HashSet::new();
         *redactor = build_secret_redactor(&secret_env, &byok_env);
 
-        let mut initial_reqs = report.detected_secrets.clone();
-        if let Some(ref manifest) = current_manifest {
-            merge_secret_requirements(&mut initial_reqs, &manifest.required_secrets);
-        }
+        let initial_reqs =
+            select_initial_secret_requirements(current_manifest.as_ref(), &report.detected_secrets);
         self.ensure_secrets(
             &imported.app_id,
             &secrets_path,
@@ -840,7 +838,46 @@ impl OnboardingOrchestrator {
                 let exec_res = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(AttemptFailure::Fatal(AgentError::Cancelled)),
-                    res = self.deps.driver.exec_command_streaming(&sandbox_ctx, cmd_spec, Some(line_sink)) => res,
+                    res = self.deps.driver.exec_command_streaming(&sandbox_ctx, cmd_spec, Some(line_sink.clone())) => res,
+                };
+                let exec_res = match exec_res {
+                    Ok(output)
+                        if output.exit_code != 0
+                            && should_fallback_npm_registry(
+                                &step.cmd,
+                                &self.deps.settings,
+                                &output.stdout,
+                                &output.stderr,
+                            ) =>
+                    {
+                        self.emit(OnboardingEvent::LogLine {
+                            source: format!("setup[{idx}]"),
+                            line: "Mirror returned HTTP 404 for package tarball/metadata; retrying with official registry https://registry.npmjs.org ...".into(),
+                        });
+                        let mut fallback_env = step_env.clone();
+                        fallback_env.insert(
+                            "NPM_CONFIG_REGISTRY".into(),
+                            "https://registry.npmjs.org".into(),
+                        );
+                        fallback_env.insert(
+                            "pnpm_config_registry".into(),
+                            "https://registry.npmjs.org".into(),
+                        );
+                        let fallback_spec = CommandSpec {
+                            program: PathBuf::from(&step.cmd),
+                            args: step.args.clone(),
+                            cwd: cwd.clone(),
+                            env: fallback_env,
+                            timeout: DEFAULT_SETUP_TIMEOUT,
+                            hide_window: true,
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => return Err(AttemptFailure::Fatal(AgentError::Cancelled)),
+                            res = self.deps.driver.exec_command_streaming(&sandbox_ctx, fallback_spec, Some(line_sink)) => res,
+                        }
+                    }
+                    other => other,
                 };
                 match exec_res {
                     Ok(output) => {
@@ -2019,6 +2056,65 @@ fn merge_command_env(
     env
 }
 
+/// Curated recipes and built-in templates ship author-verified `requiredSecrets`
+/// lists; do not block onboarding on maintainer-only `.env.example` keys such as
+/// `LOCIZE_API_KEY` (Omni-Tools) or optional secondary providers (NextChat).
+fn select_initial_secret_requirements(
+    manifest: Option<&KilnManifest>,
+    detected_secrets: &[SecretRequirement],
+) -> Vec<SecretRequirement> {
+    match manifest {
+        Some(m) if matches!(m.source.source_type.as_str(), "recipe" | "template") => {
+            m.required_secrets.clone()
+        }
+        Some(m) => {
+            let mut reqs = detected_secrets.to_vec();
+            merge_secret_requirements(&mut reqs, &m.required_secrets);
+            reqs
+        }
+        None => detected_secrets.to_vec(),
+    }
+}
+
+fn should_fallback_npm_registry(
+    cmd: &str,
+    settings: &Settings,
+    stdout: &str,
+    stderr: &str,
+) -> bool {
+    let stem = cmd
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let stem = stem
+        .strip_suffix(".exe")
+        .or_else(|| stem.strip_suffix(".cmd"))
+        .unwrap_or(&stem);
+    if !matches!(stem, "pnpm" | "npm") {
+        return false;
+    }
+    let using_mirror = match settings.mirror_preset {
+        kiln_core::MirrorPreset::China => true,
+        kiln_core::MirrorPreset::Custom => settings
+            .mirror_config
+            .npm_registry
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|r| !r.is_empty() && !r.contains("registry.npmjs.org")),
+        kiln_core::MirrorPreset::Global => false,
+    };
+    if !using_mirror {
+        return false;
+    }
+    let combined = format!("{stdout}\n{stderr}");
+    combined.contains("ERR_PNPM_TARBALL_HTTP_STATUS")
+        || combined.contains("ERR_PNPM_FETCH_404")
+        || combined.contains("returned HTTP 404")
+        || combined.contains("E404")
+}
+
 fn inject_streaming_progress_env(cmd: &str, env: &mut HashMap<String, String>) {
     let stem = Path::new(cmd.trim())
         .file_stem()
@@ -2481,5 +2577,68 @@ mod tests {
         assert!(workspace_dir.join("existing_file").is_file());
         assert!(!sandbox_dir.join("outside").exists());
         assert!(!workspace_dir.join(".kiln").exists());
+    }
+
+    #[test]
+    fn should_fallback_npm_registry_only_for_mirror_404_on_npm_or_pnpm() {
+        let china = Settings {
+            mirror_preset: kiln_core::MirrorPreset::China,
+            ..Settings::default()
+        };
+        let global = Settings {
+            mirror_preset: kiln_core::MirrorPreset::Global,
+            ..Settings::default()
+        };
+        let custom_mirror = Settings {
+            mirror_preset: kiln_core::MirrorPreset::Custom,
+            mirror_config: kiln_core::MirrorConfig {
+                npm_registry: Some("https://registry.npmmirror.com".into()),
+                ..kiln_core::MirrorConfig::default()
+            },
+            ..Settings::default()
+        };
+        let custom_official = Settings {
+            mirror_preset: kiln_core::MirrorPreset::Custom,
+            mirror_config: kiln_core::MirrorConfig {
+                npm_registry: Some("https://registry.npmjs.org".into()),
+                ..kiln_core::MirrorConfig::default()
+            },
+            ..Settings::default()
+        };
+
+        let err_404 = "ERR_PNPM_TARBALL_HTTP_STATUS  GET https://registry.npmmirror.com/@mermaid-js/mermaid-max/-/mermaid-max-13.0.0.tgz: returned HTTP 404";
+        assert!(should_fallback_npm_registry("pnpm", &china, "", err_404));
+        assert!(should_fallback_npm_registry("pnpm.exe", &china, err_404, ""));
+        assert!(should_fallback_npm_registry("npm.cmd", &custom_mirror, "", "npm error code E404"));
+        assert!(!should_fallback_npm_registry("pnpm", &global, "", err_404));
+        assert!(!should_fallback_npm_registry("pnpm", &custom_official, "", err_404));
+        assert!(!should_fallback_npm_registry("uv", &china, "", err_404));
+        assert!(!should_fallback_npm_registry("pnpm", &china, "", "ERR_PNPM_OTHER_PM_EXPECTED"));
+    }
+
+    #[test]
+    fn select_initial_secret_requirements_trusts_recipe_and_template_manifests() {
+        let detected = vec![SecretRequirement {
+            env: "LOCIZE_API_KEY".into(),
+            label: "LOCIZE_API_KEY".into(),
+            optional: false,
+            supports_byok_proxy: false,
+            byok_base_url_env: None,
+        }];
+
+        let mut recipe_manifest = KilnManifest::sample_web("omni", "Omni-Tools");
+        recipe_manifest.source.source_type = "recipe".into();
+        recipe_manifest.required_secrets.clear();
+        assert!(
+            select_initial_secret_requirements(Some(&recipe_manifest), &detected).is_empty(),
+            "curated recipe should not inherit maintainer-only .env.example secrets"
+        );
+
+        let mut git_manifest = KilnManifest::sample_web("custom-git", "Custom Git");
+        git_manifest.source.source_type = "git".into();
+        git_manifest.required_secrets.clear();
+        let merged = select_initial_secret_requirements(Some(&git_manifest), &detected);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].env, "LOCIZE_API_KEY");
     }
 }

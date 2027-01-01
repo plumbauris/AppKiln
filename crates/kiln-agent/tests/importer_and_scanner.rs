@@ -760,3 +760,37 @@ async fn import_local_dir_rejects_self_recursive_destination_inside_source() {
         "expected InvalidConfig, got {err:?}"
     );
 }
+
+#[test]
+fn scanner_skips_boolean_toggle_keys_ending_with_secret_suffixes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("nextchat-like");
+    write_file(
+        &ws.join("package.json"),
+        r#"{"name":"nextchat-like","dependencies":{"next":"14.0.0","react":"18.0.0"}}"#,
+    );
+    write_file(
+        &ws.join(".env.example"),
+        "OPENAI_API_KEY=\n\
+         HIDE_USER_API_KEY=1\n\
+         DISABLE_AUTH_TOKEN=0\n\
+         ENABLE_API_KEY=1\n\
+         ALLOW_ACCESS_KEY=true\n\
+         USE_SECRET_KEY=false\n\
+         TAVILY_API_KEY=\n",
+    );
+
+    let report = scan_workspace(&ws).unwrap();
+    let keys: Vec<&str> = report
+        .detected_secrets
+        .iter()
+        .map(|s| s.env.as_str())
+        .collect();
+    assert!(keys.contains(&"OPENAI_API_KEY"), "keys={keys:?}");
+    assert!(keys.contains(&"TAVILY_API_KEY"), "keys={keys:?}");
+    assert!(!keys.contains(&"HIDE_USER_API_KEY"), "keys={keys:?}");
+    assert!(!keys.contains(&"DISABLE_AUTH_TOKEN"), "keys={keys:?}");
+    assert!(!keys.contains(&"ENABLE_API_KEY"), "keys={keys:?}");
+    assert!(!keys.contains(&"ALLOW_ACCESS_KEY"), "keys={keys:?}");
+    assert!(!keys.contains(&"USE_SECRET_KEY"), "keys={keys:?}");
+}

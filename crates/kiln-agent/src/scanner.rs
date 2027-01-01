@@ -1009,6 +1009,16 @@ fn is_valid_env_key(key: &str) -> bool {
 }
 
 fn is_secret_env_key(key: &str) -> bool {
+    // Exclude boolean/feature-toggle flags whose names happen to end with `_API_KEY`
+    // or `_TOKEN` (for example NextChat's `HIDE_USER_API_KEY`).
+    const NON_SECRET_PREFIXES: &[&str] = &[
+        "HIDE_", "SHOW_", "ENABLE_", "DISABLE_", "ALLOW_", "REQUIRE_", "USE_", "HAS_", "IS_",
+        "NO_",
+    ];
+    if NON_SECRET_PREFIXES.iter().any(|p| key.starts_with(p)) {
+        return false;
+    }
+
     matches!(
         key,
         "API_KEY"

@@ -12,12 +12,12 @@
   "setup": [
     {
       "cmd": "pnpm",
-      "args": ["install"]
+      "args": ["install", "--ignore-scripts"]
     }
   ],
   "start": {
     "cmd": "pnpm",
-    "args": ["start", "--host", "127.0.0.1", "--port", "{{PORT}}"],
+    "args": ["--dir", "excalidraw-app", "exec", "vite", "--host", "127.0.0.1", "--port", "{{PORT}}"],
     "cwd": "."
   },
   "readiness": {

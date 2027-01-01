@@ -227,6 +227,7 @@ fn manifest_v1_validation_and_roundtrip() {
         "",
         "PATH",
         "NODE_OPTIONS",
+        "PNPM_CONFIG_PM_ON_FAIL",
         "123_BAD",
         "BAD-KEY",
         "HAS SPACE",

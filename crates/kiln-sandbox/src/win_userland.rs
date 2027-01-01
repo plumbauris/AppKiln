@@ -272,9 +272,23 @@ impl SandboxDriver for WinUserlandSandbox {
                     mirror,
                     mirror_config,
                     inherit_proxy,
-                    progress,
+                    progress.clone(),
                 )
                 .await?;
+            // Many Node/Vite build configs (e.g. Omni-Tools `vite.config.ts`) invoke
+            // `git rev-parse --short HEAD` inside the isolated sandbox PATH; ensure
+            // portable MinGit is available whenever the runtime catalog provides it.
+            if self.runtime_manager.has_asset(RuntimeKind::MinGit) {
+                self.runtime_manager
+                    .ensure_runtime_with_options(
+                        RuntimeKind::MinGit,
+                        mirror,
+                        mirror_config,
+                        inherit_proxy,
+                        progress,
+                    )
+                    .await?;
+            }
         }
         Ok(())
     }

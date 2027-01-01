@@ -98,6 +98,10 @@ impl EnvBuilder {
         // Never let pnpm 12 wipe or reinstall node_modules on `pnpm dev` / `pnpm start`
         // app launches due to store path changes or transient registry hiccups.
         env.insert("pnpm_config_verify_deps_before_run".into(), "false".into());
+        // Allow bundled pnpm 12 to install open-source repos that pin yarn/npm or a
+        // different pnpm version via package.json's `packageManager` field (e.g. NextChat)
+        // without failing with `ERR_PNPM_OTHER_PM_EXPECTED`.
+        env.insert("pnpm_config_pm_on_fail".into(), "ignore".into());
         env.insert("NPM_CONFIG_CACHE".into(), path_str(&store.join("npm-cache")));
         env.insert("PIP_CACHE_DIR".into(), path_str(&store.join("pip-cache")));
 
@@ -591,6 +595,7 @@ mod tests {
         assert_eq!(env["pnpm_config_block_exotic_subdeps"], "false");
         assert_eq!(env["pnpm_config_strict_dep_builds"], "false");
         assert_eq!(env["pnpm_config_verify_deps_before_run"], "false");
+        assert_eq!(env["pnpm_config_pm_on_fail"], "ignore");
         assert_eq!(env["NPM_CONFIG_REGISTRY"], CHINA_NPM_REGISTRY);
         assert_eq!(env["pnpm_config_registry"], CHINA_NPM_REGISTRY);
         if let Ok(program_data) = std::env::var("ProgramData") {

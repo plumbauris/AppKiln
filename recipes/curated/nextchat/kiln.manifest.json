@@ -13,18 +13,23 @@
       "env": "OPENAI_API_KEY",
       "label": "OpenAI API Key",
       "optional": false,
-      "supportsByokProxy": true
+      "supportsByokProxy": true,
+      "byokBaseUrlEnv": "BASE_URL"
     }
   ],
   "setup": [
     {
       "cmd": "pnpm",
-      "args": ["install"]
+      "args": ["install", "--ignore-scripts"]
+    },
+    {
+      "cmd": "pnpm",
+      "args": ["exec", "tsx", "app/masks/build.ts"]
     }
   ],
   "start": {
     "cmd": "pnpm",
-    "args": ["dev", "--hostname", "127.0.0.1", "--port", "{{PORT}}"],
+    "args": ["exec", "next", "dev", "--hostname", "127.0.0.1", "--port", "{{PORT}}"],
     "cwd": "."
   },
   "readiness": {

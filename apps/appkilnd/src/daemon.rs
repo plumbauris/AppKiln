@@ -466,9 +466,27 @@ impl DaemonHandler {
             .supervisor
             .driver()
             .ok_or_else(|| RpcError::invalid_request("kiln_root is not configured"))?;
-        let git_exe = runtime_manager
-            .resolve_installed(RuntimeKind::MinGit)
-            .unwrap_or_else(|| PathBuf::from("git"));
+        let git_exe = match runtime_manager.resolve_installed(RuntimeKind::MinGit) {
+            Some(path) => path,
+            None if matches!(
+                source,
+                ImportSource::GitUrl { .. } | ImportSource::Recipe { .. }
+            ) && !host_git_available()
+                && runtime_manager.has_asset(RuntimeKind::MinGit) =>
+            {
+                runtime_manager
+                    .ensure_runtime_with_options(
+                        RuntimeKind::MinGit,
+                        settings.mirror_preset,
+                        &settings.mirror_config,
+                        settings.inherit_system_proxy,
+                        None,
+                    )
+                    .await
+                    .unwrap_or_else(|_| PathBuf::from("git"))
+            }
+            None => PathBuf::from("git"),
+        };
         let provider = build_optional_provider(&root, &settings);
 
         // Perform import I/O outside DaemonState lock so polling/control RPCs stay responsive.
@@ -2315,11 +2333,15 @@ impl DaemonHandler {
         let byok_supported = !settings.ai.providers.is_empty()
             && settings.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible;
 
-        let mut required: Vec<SecretRequirement> = read_manifest_if_present(&sandbox_dir)
+        let manifest_opt = read_manifest_if_present(&sandbox_dir);
+        let trust_manifest_secrets = manifest_opt.as_ref().is_some_and(|m| {
+            matches!(m.source.source_type.as_str(), "recipe" | "template")
+        });
+        let mut required: Vec<SecretRequirement> = manifest_opt
             .map(|m| m.required_secrets)
             .unwrap_or_default();
         let workspace_dir = sandbox_dir.join("workspace");
-        if workspace_dir.is_dir() {
+        if !trust_manifest_secrets && workspace_dir.is_dir() {
             if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || scan_workspace(&workspace_dir)).await {
                 let mut seen: HashSet<String> = required.iter().map(|r| r.env.clone()).collect();
                 for req in report.detected_secrets {
@@ -4014,6 +4036,17 @@ fn parse_legacy_flat_ai_patch(
     };
 
     Ok(Some((provider, model, base_url)))
+}
+
+fn host_git_available() -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        dir.join("git.exe").is_file()
+            || dir.join("git.cmd").is_file()
+            || dir.join("git").is_file()
+    })
 }
 
 fn parse_import_source(params: &Value) -> Result<ImportSource, RpcError> {

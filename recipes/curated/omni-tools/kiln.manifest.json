@@ -12,7 +12,7 @@
   "setup": [
     {
       "cmd": "pnpm",
-      "args": ["install"]
+      "args": ["install", "--ignore-scripts"]
     }
   ],
   "start": {

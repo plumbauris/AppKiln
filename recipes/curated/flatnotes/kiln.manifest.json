@@ -6,7 +6,7 @@
   "kind": "web",
   "runtimes": {
     "node": "22",
-    "python": "3.12"
+    "python": "3.13"
   },
   "requiredSecrets": [],
   "setup": [

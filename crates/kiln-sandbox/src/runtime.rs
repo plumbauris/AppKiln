@@ -182,6 +182,10 @@ impl RuntimeManager {
         }
     }
 
+    pub fn has_asset(&self, kind: RuntimeKind) -> bool {
+        self.catalog.get(kind).is_some()
+    }
+
     fn build_download_client(inherit_system_proxy: bool) -> reqwest::Client {
         let builder = reqwest::Client::builder()
             .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)

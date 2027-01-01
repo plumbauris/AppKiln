@@ -12,7 +12,11 @@
   "setup": [
     {
       "cmd": "pnpm",
-      "args": ["install"]
+      "args": ["install", "--ignore-scripts"]
+    },
+    {
+      "cmd": "pnpm",
+      "args": ["exec", "svelte-kit", "sync"]
     }
   ],
   "start": {
@@ -23,7 +27,7 @@
   "build": {
     "cmd": "pnpm",
     "args": ["build"],
-    "staticDist": "build"
+    "staticDist": "docs"
   },
   "readiness": {
     "type": "http",
