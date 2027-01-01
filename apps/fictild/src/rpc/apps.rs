@@ -533,6 +533,9 @@ impl DaemonHandler {
                 self.companion.set_rebuild_warning(&app_id, None);
                 self.window_hub.reload_page(&app_id).await;
             }
+            RebuildOutcome::RebuiltBinary { .. } => {
+                self.companion.set_rebuild_warning(&app_id, None);
+            }
             RebuildOutcome::FallbackToDev { error } => {
                 self.companion
                     .set_rebuild_warning(&app_id, Some(error.clone()));

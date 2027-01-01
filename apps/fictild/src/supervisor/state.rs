@@ -264,6 +264,7 @@ pub enum ServeMode {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RebuildOutcome {
     SwitchedToStatic { dist_dir: String },
+    RebuiltBinary { binary_path: String },
     FallbackToDev { error: String },
     NotApplicable,
 }
@@ -290,6 +291,8 @@ pub(super) struct ManagedAppEntry {
     pub(super) serve_mode: ServeMode,
     pub(super) driver: Option<Arc<dyn SandboxDriver>>,
     pub(super) handle_id: Option<SandboxHandleId>,
+    pub(super) extra_handles: Vec<(String, SandboxHandleId)>,
+    pub(super) graceful_close_timeout: Duration,
     pub(super) root_pid: u32,
     pub(super) origin: Option<String>,
     pub(super) runner_pid: Option<u32>,
@@ -538,6 +541,8 @@ impl ManagedAppSupervisor {
             serve_mode: ServeMode::DevServer,
             driver: None,
             handle_id: None,
+            extra_handles: Vec::new(),
+            graceful_close_timeout: Duration::from_secs(2),
             root_pid: 0,
             origin: None,
             runner_pid: None,

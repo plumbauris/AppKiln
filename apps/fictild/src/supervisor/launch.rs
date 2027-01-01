@@ -1,4 +1,4 @@
-use crate::supervisor::build::resolve_safe_static_dist;
+use crate::supervisor::build::{resolve_safe_output_binary, resolve_safe_static_dist};
 use crate::supervisor::logs::read_log_lines_redacted;
 use crate::supervisor::state::{
     is_safe_file_within, load_and_normalize_manifest, merge_command_env, redact_error_with_byok,
@@ -12,16 +12,17 @@ use fictil_agent::{
     resolve_trusted_runtime_stem, wait_for_visible_window, PolicyDecision, ToolPolicyGate,
 };
 use fictil_core::{
-    is_protected_manifest_env_key, AppKind, AppLocalState, AppState, FictilManifest, FictilRoot,
-    IsolationLevel, ReadinessSpec, Settings,
+    is_protected_manifest_env_key, AppKind, AppLocalState, AppMode, AppState, FictilManifest,
+    FictilRoot, IsolationLevel, ReadinessSpec, ServiceSpec, Settings,
 };
-use fictil_gateway::{GatewayServer, UpstreamTarget};
+use fictil_gateway::{GatewayServer, PrefixRoute, RouteTarget, UpstreamTarget};
 use fictil_sandbox::{
     derive_appcontainer_sid_string, FictilGuardClient, GuardPolicySpec, LaunchSpec, PortBroker,
     RunningSandboxHandle, SandboxContext, SandboxDriver, SandboxError, SandboxHandleId,
     DRIVER_ID_WIN_APPCONTAINER,
 };
 use fictil_window::{find_top_level_window_for_pids, BorderStyle, RunnerNetworkPolicy};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -92,6 +93,8 @@ impl ManagedAppSupervisor {
                     serve_mode,
                     driver: Some(Arc::clone(&driver)),
                     handle_id: Some(handle.id.clone()),
+                    extra_handles: Vec::new(),
+                    graceful_close_timeout: default_graceful_timeout(kind, None),
                     root_pid: handle.root_pid,
                     origin: origin.clone(),
                     runner_pid: None,
@@ -374,9 +377,13 @@ impl ManagedAppSupervisor {
             }
         }
 
-        // Fast path: Installed web apps with an existing safe staticDist/index.html serve
-        // directly from fictil-gateway with zero dev-server child process.
-        if !force_dev_mode && app_state == Some(AppState::Installed) && manifest.kind == AppKind::Web
+        // Fast path: Installed single-process web apps with an existing safe staticDist/index.html
+        // serve directly from fictil-gateway with zero dev-server child process.
+        // Multi-service apps (`!manifest.services.is_empty()`) always start their service graph.
+        if !force_dev_mode
+            && app_state == Some(AppState::Installed)
+            && manifest.kind == AppKind::Web
+            && manifest.services.is_empty()
         {
             if let Some(static_dist) = manifest.build.as_ref().and_then(|b| b.static_dist_trimmed())
             {
@@ -424,6 +431,8 @@ impl ManagedAppSupervisor {
                                 serve_mode: ServeMode::StaticDist,
                                 driver: Some(Arc::clone(&driver)),
                                 handle_id: None,
+                                extra_handles: Vec::new(),
+                                graceful_close_timeout: manifest_graceful_timeout(&manifest),
                                 root_pid: 0,
                                 origin: Some(origin.clone()),
                                 runner_pid,
@@ -477,20 +486,57 @@ impl ManagedAppSupervisor {
             }
         }
 
-        let (handle, cancel) = self
-            .start_backend_and_wait_ready(
-                root,
-                settings,
-                driver.as_ref(),
-                app_id,
-                &sandbox_dir,
-                &manifest,
-            )
-            .await?;
+        // Compiled source apps (`build.outputBinary`): auto-build inside two-stage offline
+        // AppContainer sandbox if the expected compiled binary does not yet exist.
+        if manifest.app_mode == AppMode::Source {
+            if let Some(bin_rel) = manifest
+                .build
+                .as_ref()
+                .and_then(|b| b.output_binary_trimmed())
+            {
+                if resolve_safe_output_binary(&sandbox_dir, bin_rel).is_err() {
+                    match self
+                        .run_binary_build(root, settings, app_id, &manifest)
+                        .await?
+                    {
+                        Ok(_) => {}
+                        Err(err) => return Err(format!("compiled app build failed: {err}")),
+                    }
+                }
+            }
+        }
+
+        let (handle, extra_handles, multi_route_target, all_service_ports, cancel) =
+            if !manifest.services.is_empty() {
+                let (primary, extras, target, ports, cancel) = self
+                    .start_multi_service_and_wait_ready(
+                        root,
+                        settings,
+                        driver.as_ref(),
+                        app_id,
+                        &sandbox_dir,
+                        &manifest,
+                    )
+                    .await?;
+                (primary, extras, Some(target), ports, cancel)
+            } else {
+                let (primary, cancel) = self
+                    .start_backend_and_wait_ready(
+                        root,
+                        settings,
+                        driver.as_ref(),
+                        app_id,
+                        &sandbox_dir,
+                        &manifest,
+                    )
+                    .await?;
+                let ports: Vec<u16> = primary.port.into_iter().collect();
+                (primary, Vec::new(), None, ports, cancel)
+            };
         let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
 
         // When running inside WinAppContainerSandbox with FictilGuard active, bind per-app
-        // WFP loopback + egress confinement to the app's AppContainer SID and backend port.
+        // WFP loopback + egress confinement to the app's AppContainer SID and backend ports.
         if guard_running && driver.id() == DRIVER_ID_WIN_APPCONTAINER {
             if let Ok(sid) = derive_appcontainer_sid_string(app_id) {
                 let effective_net = read_effective_runner_policy(root, app_id, &manifest)
@@ -503,7 +549,7 @@ impl ManagedAppSupervisor {
                         app_exe_path: None,
                         network_policy: effective_net,
                         gateway_port: Some(self.gateway.port()),
-                        allowed_loopback_ports: handle.port.into_iter().collect(),
+                        allowed_loopback_ports: all_service_ports,
                     })
                     .await;
             }
@@ -511,15 +557,17 @@ impl ManagedAppSupervisor {
 
         let (origin, serve_mode) = match manifest.kind {
             AppKind::Web | AppKind::Service => {
-                let Some(port) = handle.port else {
-                    let _ = driver.terminate_tree(&handle.id).await;
-                    return Err("web app launched without an allocated loopback port".into());
+                let target = if let Some(multi) = multi_route_target {
+                    multi
+                } else {
+                    let Some(port) = handle.port else {
+                        terminate_handle_group(driver.as_ref(), &handle.id, &extra_handles).await;
+                        return Err("web app launched without an allocated loopback port".into());
+                    };
+                    UpstreamTarget::HttpBackend { port }
                 };
-                if let Err(err) = self
-                    .gateway
-                    .set_route(app_id, UpstreamTarget::HttpBackend { port })
-                {
-                    let _ = driver.terminate_tree(&handle.id).await;
+                if let Err(err) = self.gateway.set_route(app_id, target) {
+                    terminate_handle_group(driver.as_ref(), &handle.id, &extra_handles).await;
                     return Err(err);
                 }
                 (Some(GatewayServer::app_origin(app_id)), ServeMode::DevServer)
@@ -554,7 +602,7 @@ impl ManagedAppSupervisor {
                 }
                 Err(err) => {
                     self.gateway.remove_route(app_id);
-                    let _ = driver.terminate_tree(&handle.id).await;
+                    terminate_handle_group(driver.as_ref(), &handle.id, &extra_handles).await;
                     return Err(err);
                 }
             }
@@ -603,6 +651,8 @@ impl ManagedAppSupervisor {
                     serve_mode,
                     driver: Some(Arc::clone(&driver)),
                     handle_id: Some(handle.id.clone()),
+                    extra_handles: extra_handles.clone(),
+                    graceful_close_timeout: manifest_graceful_timeout(&manifest),
                     root_pid: handle.root_pid,
                     origin: origin.clone(),
                     runner_pid,
@@ -650,7 +700,7 @@ impl ManagedAppSupervisor {
                 if let Some(task) = ov_task {
                     let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
                 }
-                let _ = driver.terminate_tree(&handle.id).await;
+                terminate_handle_group(driver.as_ref(), &handle.id, &extra_handles).await;
                 Err(if self.is_shutting_down() {
                     "daemon is shutting down".into()
                 } else {
@@ -944,6 +994,14 @@ impl ManagedAppSupervisor {
             .check_read_path(start_cwd_rel)
             .map_err(|e| format!("invalid start.cwd: {e}"))?;
         let trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &manifest.start.cmd);
+        let workspace_binary = resolve_workspace_executable(sandbox_dir, &manifest.start.cmd);
+        let allows_workspace_exe = workspace_binary.is_some()
+            && (manifest.app_mode == AppMode::PrebuiltExe
+                || manifest
+                    .build
+                    .as_ref()
+                    .and_then(|b| b.output_binary_trimmed())
+                    .is_some());
         let classify_cmd = trusted_stem
             .as_deref()
             .unwrap_or(manifest.start.cmd.as_str());
@@ -954,14 +1012,15 @@ impl ManagedAppSupervisor {
             }
             PolicyDecision::RequireApproval(req) => {
                 let exempt_safe_start = req.action_kind == "command_exec"
-                    && trusted_stem.as_deref().is_some_and(|stem| {
-                        is_safe_manifest_start_command(
-                            &policy,
-                            stem,
-                            start_cwd_rel,
-                            &manifest.start.args,
-                        )
-                    });
+                    && (allows_workspace_exe
+                        || trusted_stem.as_deref().is_some_and(|stem| {
+                            is_safe_manifest_start_command(
+                                &policy,
+                                stem,
+                                start_cwd_rel,
+                                &manifest.start.args,
+                            )
+                        }));
                 if !exempt_safe_start && !matches_approved_start(sandbox_dir, manifest) {
                     return Err("manifest start command requires re-approval".into());
                 }
@@ -982,12 +1041,13 @@ impl ManagedAppSupervisor {
         let launch_env = merge_command_env(&manifest.start.env, &extra_env);
         let allocate_port =
             manifest.kind == AppKind::Web || manifest_uses_port_placeholder(manifest);
+        let launch_program = workspace_binary.unwrap_or_else(|| PathBuf::from(&manifest.start.cmd));
         let launch_spec = LaunchSpec {
-            program: PathBuf::from(&manifest.start.cmd),
+            program: launch_program,
             args: manifest.start.args.clone(),
             cwd: start_cwd,
             env: launch_env,
-            hide_window: matches!(manifest.kind, AppKind::Web),
+            hide_window: matches!(manifest.kind, AppKind::Web | AppKind::Service),
             allocate_port,
             log_file: Some(app_log_path.clone()),
         };
@@ -1050,6 +1110,251 @@ impl ManagedAppSupervisor {
         }
 
         Ok((handle, cancel))
+    }
+
+    /// Launches a multi-service application graph (`manifest.services[]` + `manifest.routes[]`)
+    /// in topological dependency order, injects `FICTIL_SERVICE_<NAME>_PORT` / `_URL` into
+    /// downstream services, waits for each service's readiness check, and constructs the
+    /// `UpstreamTarget::MultiRoute` gateway table.
+    #[allow(clippy::type_complexity)]
+    async fn start_multi_service_and_wait_ready(
+        &self,
+        root: &FictilRoot,
+        settings: &Settings,
+        driver: &dyn SandboxDriver,
+        app_id: &str,
+        sandbox_dir: &Path,
+        manifest: &FictilManifest,
+    ) -> Result<
+        (
+            RunningSandboxHandle,
+            Vec<(String, SandboxHandleId)>,
+            UpstreamTarget,
+            Vec<u16>,
+            CancellationToken,
+        ),
+        String,
+    > {
+        let ordered = topo_sort_services(&manifest.services)?;
+        let policy = ToolPolicyGate::new(
+            sandbox_dir.to_path_buf(),
+            app_id.to_string(),
+            Arc::new(DenyAllPrompter),
+        );
+        let base_extra_env = self.load_app_extra_env(root, settings, app_id)?;
+        let redactor = self.build_redactor_for_app(root, app_id);
+        let logs_dir = root
+            .try_app_logs_dir(app_id)
+            .map_err(|e| format!("invalid app logs dir: {e}"))?;
+        fs::create_dir_all(&logs_dir)
+            .map_err(|e| format!("failed to create app logs dir: {e}"))?;
+        ensure_plain_userdata_dirs(&policy, &manifest.userdata_paths)
+            .map_err(|e| e.to_string())?;
+
+        let cancel = self.shutdown_token.child_token();
+        let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
+
+        let mut started: Vec<(String, RunningSandboxHandle)> = Vec::new();
+        let mut service_ports: HashMap<String, u16> = HashMap::new();
+        let mut propagated_env: HashMap<String, String> = HashMap::new();
+
+        for svc in ordered {
+            for key in svc.env.keys() {
+                if is_protected_manifest_env_key(key) {
+                    cleanup_started_services(driver, &started).await;
+                    return Err(format!(
+                        "service '{}' env must not set protected key {key:?}",
+                        svc.name
+                    ));
+                }
+            }
+            let cwd_rel = svc.cwd.as_deref().unwrap_or(".");
+            let svc_cwd = match policy.check_read_path(cwd_rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup_started_services(driver, &started).await;
+                    return Err(format!("invalid cwd for service '{}': {e}", svc.name));
+                }
+            };
+            let trusted_stem = resolve_trusted_runtime_stem(root, sandbox_dir, &svc.cmd);
+            let workspace_binary = resolve_workspace_executable(sandbox_dir, &svc.cmd);
+            let classify_cmd = trusted_stem.as_deref().unwrap_or(svc.cmd.as_str());
+            match policy.classify_command(classify_cmd, &svc.args) {
+                PolicyDecision::Allow => {}
+                PolicyDecision::Deny { reason } => {
+                    cleanup_started_services(driver, &started).await;
+                    return Err(format!(
+                        "service '{}' command denied by policy: {reason}",
+                        svc.name
+                    ));
+                }
+                PolicyDecision::RequireApproval(req) => {
+                    let safe_ws_bin = req.action_kind == "command_exec" && workspace_binary.is_some();
+                    let safe_runtime = req.action_kind == "command_exec"
+                        && trusted_stem.as_deref().is_some_and(|stem| {
+                            is_safe_manifest_start_command(&policy, stem, cwd_rel, &svc.args)
+                        });
+                    if !safe_ws_bin && !safe_runtime && !matches_approved_start(sandbox_dir, manifest)
+                    {
+                        cleanup_started_services(driver, &started).await;
+                        return Err(format!(
+                            "service '{}' command requires approval: {}",
+                            svc.name, req.raw_command
+                        ));
+                    }
+                }
+            }
+
+            let mut merged_extra = base_extra_env.clone();
+            merged_extra.extend(propagated_env.clone());
+            let launch_env = merge_command_env(&svc.env, &merged_extra);
+            let svc_log_path = logs_dir.join(format!("service-{}.log", svc.name));
+            let launch_program = workspace_binary.unwrap_or_else(|| PathBuf::from(&svc.cmd));
+
+            let sandbox_ctx = SandboxContext {
+                app_id: app_id.to_string(),
+                sandbox_dir: sandbox_dir.to_path_buf(),
+                manifest: manifest.clone(),
+                settings: settings.clone(),
+                extra_env: merged_extra,
+            };
+
+            let handle = match driver
+                .launch_app(
+                    &sandbox_ctx,
+                    &LaunchSpec {
+                        program: launch_program,
+                        args: svc.args.clone(),
+                        cwd: svc_cwd,
+                        env: launch_env,
+                        hide_window: true,
+                        allocate_port: true,
+                        log_file: Some(svc_log_path.clone()),
+                    },
+                )
+                .await
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    cleanup_started_services(driver, &started).await;
+                    return Err(redactor.redact(&format!(
+                        "failed to launch service '{}': {e}",
+                        svc.name
+                    )));
+                }
+            };
+
+            if cancel.is_cancelled() || self.is_shutting_down() || self.is_deleting(app_id) {
+                let _ = driver.terminate_tree(&handle.id).await;
+                cleanup_started_services(driver, &started).await;
+                return Err("launch cancelled".into());
+            }
+
+            if let Some(ReadinessSpec::Http { url, timeout_sec }) = &svc.readiness {
+                let resolved_url = match resolve_readiness_url(url, handle.port) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let _ = driver.terminate_tree(&handle.id).await;
+                        cleanup_started_services(driver, &started).await;
+                        return Err(e);
+                    }
+                };
+                let dur = Duration::from_secs((*timeout_sec).max(1) as u64);
+                if let Err(err) =
+                    wait_for_http_ready_with_exit_check(driver, &handle.id, &resolved_url, dur, &cancel)
+                        .await
+                {
+                    let _ = driver.terminate_tree(&handle.id).await;
+                    cleanup_started_services(driver, &started).await;
+                    let scrubbed = redact_error_with_byok(&redactor, &err);
+                    let tail =
+                        read_log_lines_redacted(sandbox_dir, &svc_log_path, &redactor, 30)
+                            .join("\n");
+                    return Err(if tail.is_empty() {
+                        format!("service '{}' readiness failed: {scrubbed}", svc.name)
+                    } else {
+                        format!("service '{}' readiness failed: {scrubbed}\n{tail}", svc.name)
+                    });
+                }
+            }
+
+            if let Some(port) = handle.port {
+                let svc_key = svc.name.trim().to_ascii_lowercase();
+                service_ports.insert(svc_key, port);
+                let env_slug: String = svc
+                    .name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                    .collect();
+                propagated_env.insert(format!("FICTIL_SERVICE_{env_slug}_PORT"), port.to_string());
+                propagated_env.insert(
+                    format!("FICTIL_SERVICE_{env_slug}_URL"),
+                    format!("http://127.0.0.1:{port}"),
+                );
+            }
+            started.push((svc.name.clone(), handle));
+        }
+
+        let mut rules = Vec::new();
+        if manifest.routes.is_empty() {
+            if let Some((_, first_handle)) = started.first() {
+                if let Some(port) = first_handle.port {
+                    rules.push(PrefixRoute {
+                        path_prefix: "/".into(),
+                        target: RouteTarget::HttpBackend { port },
+                        strip_prefix: false,
+                    });
+                }
+            }
+        } else {
+            for route in &manifest.routes {
+                if let Some(svc_name) = route.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let Some(&port) = service_ports.get(&svc_name.to_ascii_lowercase()) else {
+                        cleanup_started_services(driver, &started).await;
+                        return Err(format!(
+                            "route '{}' references service '{}' without an allocated port",
+                            route.path_prefix, svc_name
+                        ));
+                    };
+                    rules.push(PrefixRoute {
+                        path_prefix: route.path_prefix.clone(),
+                        target: RouteTarget::HttpBackend { port },
+                        strip_prefix: route.strip_prefix,
+                    });
+                } else if let Some(static_dist) =
+                    route.static_dist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let dist_dir = match resolve_safe_static_dist(sandbox_dir, static_dist) {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            cleanup_started_services(driver, &started).await;
+                            return Err(e);
+                        }
+                    };
+                    rules.push(PrefixRoute {
+                        path_prefix: route.path_prefix.clone(),
+                        target: RouteTarget::StaticDir { path: dist_dir },
+                        strip_prefix: route.strip_prefix,
+                    });
+                }
+            }
+        }
+
+        let all_ports: Vec<u16> = started.iter().filter_map(|(_, h)| h.port).collect();
+        let mut iter = started.into_iter();
+        let Some((_, primary)) = iter.next() else {
+            return Err("manifest.services must not be empty".into());
+        };
+        let extra_handles: Vec<(String, SandboxHandleId)> =
+            iter.map(|(name, h)| (name, h.id)).collect();
+
+        Ok((
+            primary,
+            extra_handles,
+            UpstreamTarget::MultiRoute { rules },
+            all_ports,
+            cancel,
+        ))
     }
 
     /// Detaches and terminates ONLY the standalone WebView2 runner window for `app_id`,
@@ -1425,8 +1730,12 @@ async fn cleanup_entry(driver: &dyn SandboxDriver, mut entry: ManagedAppEntry) {
     if let Some(stop_overlay) = entry.overlay_stop.take() {
         stop_overlay.cancel();
     }
+    let graceful_timeout = entry.graceful_close_timeout;
+    for (_, extra_hid) in entry.extra_handles.drain(..).rev() {
+        let _ = driver.graceful_stop(&extra_hid, graceful_timeout).await;
+    }
     if let Some(handle_id) = entry.handle_id.take() {
-        let _ = driver.terminate_tree(&handle_id).await;
+        let _ = driver.graceful_stop(&handle_id, graceful_timeout).await;
     }
     if let Some(task) = entry.runner_task.take() {
         let _ = tokio::time::timeout(RUNNER_SHUTDOWN_TIMEOUT, task).await;
@@ -1438,6 +1747,109 @@ async fn cleanup_entry(driver: &dyn SandboxDriver, mut entry: ManagedAppEntry) {
         task.abort();
         let _ = task.await;
     }
+}
+
+async fn terminate_handle_group(
+    driver: &dyn SandboxDriver,
+    primary: &SandboxHandleId,
+    extras: &[(String, SandboxHandleId)],
+) {
+    for (_, hid) in extras.iter().rev() {
+        let _ = driver.terminate_tree(hid).await;
+    }
+    let _ = driver.terminate_tree(primary).await;
+}
+
+async fn cleanup_started_services(
+    driver: &dyn SandboxDriver,
+    started: &[(String, RunningSandboxHandle)],
+) {
+    for (_, h) in started.iter().rev() {
+        let _ = driver.terminate_tree(&h.id).await;
+    }
+}
+
+fn default_graceful_timeout(kind: AppKind, shutdown_sec: Option<u32>) -> Duration {
+    if let Some(secs) = shutdown_sec {
+        return Duration::from_secs(secs.min(30) as u64);
+    }
+    match kind {
+        AppKind::NativeGui | AppKind::Cli => Duration::from_secs(5),
+        AppKind::Web | AppKind::Service => Duration::from_secs(2),
+    }
+}
+
+fn manifest_graceful_timeout(manifest: &FictilManifest) -> Duration {
+    default_graceful_timeout(
+        manifest.kind,
+        manifest.shutdown.as_ref().map(|s| s.graceful_close_timeout_sec),
+    )
+}
+
+fn resolve_workspace_executable(sandbox_dir: &Path, raw_cmd: &str) -> Option<PathBuf> {
+    let trimmed = raw_cmd.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains(':')
+    {
+        return None;
+    }
+    let rel = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix(".\\"))
+        .unwrap_or(trimmed);
+    let candidate = sandbox_dir.join("workspace").join(rel);
+    if is_safe_file_within(&sandbox_dir.join("workspace"), &candidate)
+        && is_safe_file_within(sandbox_dir, &candidate)
+    {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn topo_sort_services(services: &[ServiceSpec]) -> Result<Vec<&ServiceSpec>, String> {
+    let mut by_key: HashMap<String, &ServiceSpec> = HashMap::new();
+    for svc in services {
+        by_key.insert(svc.name.trim().to_ascii_lowercase(), svc);
+    }
+    let mut visited = HashSet::<String>::new();
+    let mut visiting = HashSet::<String>::new();
+    let mut order = Vec::<&ServiceSpec>::with_capacity(services.len());
+
+    fn visit<'a>(
+        key: &str,
+        by_key: &HashMap<String, &'a ServiceSpec>,
+        visited: &mut HashSet<String>,
+        visiting: &mut HashSet<String>,
+        order: &mut Vec<&'a ServiceSpec>,
+    ) -> Result<(), String> {
+        if visited.contains(key) {
+            return Ok(());
+        }
+        if !visiting.insert(key.to_string()) {
+            return Err(format!("cyclic service dependency involving '{key}'"));
+        }
+        let Some(svc) = by_key.get(key) else {
+            return Err(format!("unknown service dependency '{key}'"));
+        };
+        for dep in &svc.depends_on {
+            let dep_key = dep.trim().to_ascii_lowercase();
+            visit(&dep_key, by_key, visited, visiting, order)?;
+        }
+        visiting.remove(key);
+        visited.insert(key.to_string());
+        order.push(svc);
+        Ok(())
+    }
+
+    for svc in services {
+        let key = svc.name.trim().to_ascii_lowercase();
+        visit(&key, &by_key, &mut visited, &mut visiting, &mut order)?;
+    }
+    Ok(order)
 }
 
 async fn stop_entry_tasks_only(mut entry: ManagedAppEntry) {

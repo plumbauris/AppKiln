@@ -128,6 +128,7 @@ mod tests {
         manifest
             .save(&sandbox_dir.join("fictil.manifest.json"))
             .unwrap();
+        fictil_agent::save_approved_start(&sandbox_dir, &manifest).unwrap();
 
         let gw = GatewayServer::start().await.unwrap();
         let gateway = Arc::new(GatewayHolder::new(gw));
@@ -168,6 +169,8 @@ mod tests {
                 serve_mode: ServeMode::StaticDist,
                 driver: None,
                 handle_id: None,
+                extra_handles: Vec::new(),
+                graceful_close_timeout: Duration::from_secs(2),
                 root_pid: 0,
                 origin: Some(GatewayServer::app_origin(app_id)),
                 runner_pid: Some(5555),
@@ -236,6 +239,7 @@ mod tests {
         manifest
             .save(&sandbox_dir.join("fictil.manifest.json"))
             .unwrap();
+        fictil_agent::save_approved_start(&sandbox_dir, &manifest).unwrap();
 
         let gw = GatewayServer::start().await.unwrap();
         let gateway = Arc::new(GatewayHolder::new(gw));
@@ -299,6 +303,8 @@ mod tests {
                 serve_mode: ServeMode::DevServer,
                 driver: Some(Arc::clone(&driver) as Arc<dyn SandboxDriver>),
                 handle_id: Some(handle.id.clone()),
+                extra_handles: Vec::new(),
+                graceful_close_timeout: Duration::from_secs(2),
                 root_pid: handle.root_pid,
                 origin: Some(GatewayServer::app_origin(app_id)),
                 runner_pid: Some(6666),
@@ -845,6 +851,7 @@ mod tests {
         manifest
             .save(&sandbox_dir.join("fictil.manifest.json"))
             .unwrap();
+        fictil_agent::save_approved_start(&sandbox_dir, &manifest).unwrap();
 
         let mut extra_env = HashMap::new();
         inject_manifest_byok_base_url_aliases(
@@ -857,5 +864,322 @@ mod tests {
             Some("http://127.0.0.1:41234/byok/tok/v1")
         );
         assert!(!extra_env.contains_key("IGNORED_URL"));
+    }
+
+    #[tokio::test]
+    async fn run_binary_build_enforces_stage2_offline_appcontainer_and_verifies_output() {
+        use fictil_core::{BuildSpec, ManifestCommand, NetworkPolicy, RuntimeSpec};
+        use fictil_sandbox::{
+            CommandOutput, CommandSpec, ProgressSink, SandboxCapabilities, SandboxDriverRegistry,
+            SandboxError, SandboxHandleId, DRIVER_ID_WIN_APPCONTAINER, DRIVER_ID_WIN_USERLAND,
+        };
+
+        struct RecordingDriver {
+            id: &'static str,
+            recorded: Arc<StdMutex<Vec<(String, Option<NetworkPolicy>, Option<String>)>>>,
+            create_output: Option<PathBuf>,
+        }
+
+        #[async_trait]
+        impl SandboxDriver for RecordingDriver {
+            fn id(&self) -> &'static str {
+                self.id
+            }
+            fn capabilities(&self) -> SandboxCapabilities {
+                SandboxCapabilities {
+                    supports_hardlinks: true,
+                    supports_job_objects: true,
+                    supports_loopback_isolation: true,
+                    supports_gui_windows: true,
+                }
+            }
+            async fn ensure_runtimes(
+                &self,
+                _spec: &RuntimeSpec,
+                _progress: Option<ProgressSink>,
+            ) -> Result<(), SandboxError> {
+                Ok(())
+            }
+            async fn exec_command(
+                &self,
+                ctx: &SandboxContext,
+                cmd: CommandSpec,
+            ) -> Result<CommandOutput, SandboxError> {
+                let net = ctx
+                    .manifest
+                    .declared_permissions
+                    .as_ref()
+                    .map(|p| p.network_policy);
+                let proxy = ctx.extra_env.get("HTTP_PROXY").cloned();
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push((self.id.to_string(), net, proxy));
+                if let Some(ref out_file) = self.create_output {
+                    if let Some(p) = out_file.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    let _ = fs::write(out_file, b"MZ-compiled-binary");
+                }
+                let _ = cmd;
+                Ok(CommandOutput {
+                    exit_code: 0,
+                    stdout: "ok".into(),
+                    stderr: String::new(),
+                })
+            }
+            async fn launch_app(
+                &self,
+                _ctx: &SandboxContext,
+                _launch_spec: &LaunchSpec,
+            ) -> Result<fictil_sandbox::RunningSandboxHandle, SandboxError> {
+                unreachable!()
+            }
+            async fn list_pids(&self, _id: &SandboxHandleId) -> Result<Vec<u32>, SandboxError> {
+                Ok(Vec::new())
+            }
+            async fn terminate_tree(&self, _id: &SandboxHandleId) -> Result<(), SandboxError> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = FictilRoot::new(tmp.path().join("Fictil")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "go-offline-build";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        let ws = sandbox_dir.join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+
+        let mut manifest = FictilManifest::sample_web(app_id, "Go Build");
+        manifest.setup = vec![ManifestCommand {
+            cmd: "go".into(),
+            args: vec!["mod".into(), "download".into()],
+            cwd: None,
+            env: Default::default(),
+        }];
+        manifest.build = Some(BuildSpec::compiled_binary(
+            "go",
+            vec!["build".into(), "-o".into(), "bin/demo.exe".into(), ".".into()],
+            "bin/demo.exe",
+        ));
+        manifest
+            .save(&sandbox_dir.join("fictil.manifest.json"))
+            .unwrap();
+        fictil_agent::save_approved_start(&sandbox_dir, &manifest).unwrap();
+
+        let recorded = Arc::new(StdMutex::new(Vec::new()));
+        let reg = SandboxDriverRegistry::new();
+        reg.register(Arc::new(RecordingDriver {
+            id: DRIVER_ID_WIN_USERLAND,
+            recorded: Arc::clone(&recorded),
+            create_output: None,
+        }));
+        reg.register(Arc::new(RecordingDriver {
+            id: DRIVER_ID_WIN_APPCONTAINER,
+            recorded: Arc::clone(&recorded),
+            create_output: Some(ws.join("bin/demo.exe")),
+        }));
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let supervisor = Arc::new(ManagedAppSupervisor::with_registry(
+            Arc::new(reg),
+            Arc::clone(&gateway),
+            r"\\.\pipe\fictild-m8c-build".into(),
+            CancellationToken::new(),
+        ));
+
+        let built = supervisor
+            .run_binary_build(&root, &Settings::default(), app_id, &manifest)
+            .await
+            .unwrap()
+            .expect("binary build should succeed");
+        assert!(built.ends_with(Path::new("bin").join("demo.exe")));
+
+        let calls = recorded.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2, "expected Stage 1 fetch + Stage 2 compile");
+        assert_eq!(calls[0].0, DRIVER_ID_WIN_USERLAND);
+        assert!(
+            calls[0].2.as_deref().is_some_and(|p| p.contains("127.0.0.1")),
+            "Stage 1 fetch must route through local egress allowlist proxy: {:?}",
+            calls[0]
+        );
+        assert_eq!(calls[1].0, DRIVER_ID_WIN_APPCONTAINER);
+        assert_eq!(
+            calls[1].1,
+            Some(NetworkPolicy::Offline),
+            "Stage 2 compile must run strictly Offline inside AppContainer"
+        );
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_app_starts_multi_service_graph_routes_prefixes_and_cleans_all_handles() {
+        use fictil_core::{ReadinessSpec, RouteRule, ServiceSpec};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = FictilRoot::new(tmp.path().join("Fictil")).unwrap();
+        root.ensure_layout().unwrap();
+        let app_id = "multi-svc";
+        let sandbox_dir = root.try_sandbox_dir(app_id).unwrap();
+        let ws = sandbox_dir.join("workspace");
+        fs::create_dir_all(ws.join("dist")).unwrap();
+        fs::write(ws.join("dist/index.html"), "<h1>Multi Static Frontend</h1>").unwrap();
+        fs::write(
+            ws.join("api.mjs"),
+            r#"import http from 'node:http';
+const port = Number(process.env.PORT);
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ svc: 'api', url: req.url }));
+}).listen(port, '127.0.0.1');
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("worker.mjs"),
+            r#"import http from 'node:http';
+const port = Number(process.env.PORT);
+const apiPort = process.env.FICTIL_SERVICE_API_PORT || '';
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ svc: 'worker', apiPort, url: req.url }));
+}).listen(port, '127.0.0.1');
+"#,
+        )
+        .unwrap();
+
+        let mut manifest = FictilManifest::sample_web(app_id, "Multi Service Demo");
+        manifest.services = vec![
+            ServiceSpec {
+                name: "worker".into(),
+                cmd: "node".into(),
+                args: vec!["worker.mjs".into()],
+                cwd: None,
+                env: Default::default(),
+                readiness: Some(ReadinessSpec::Http {
+                    url: "http://127.0.0.1:{{PORT}}/health".into(),
+                    timeout_sec: 15,
+                }),
+                depends_on: vec!["api".into()],
+            },
+            ServiceSpec {
+                name: "api".into(),
+                cmd: "node".into(),
+                args: vec!["api.mjs".into()],
+                cwd: None,
+                env: Default::default(),
+                readiness: Some(ReadinessSpec::Http {
+                    url: "http://127.0.0.1:{{PORT}}/health".into(),
+                    timeout_sec: 15,
+                }),
+                depends_on: Vec::new(),
+            },
+        ];
+        manifest.routes = vec![
+            RouteRule {
+                path_prefix: "/api".into(),
+                service: Some("api".into()),
+                static_dist: None,
+                strip_prefix: true,
+            },
+            RouteRule {
+                path_prefix: "/worker".into(),
+                service: Some("worker".into()),
+                static_dist: None,
+                strip_prefix: false,
+            },
+            RouteRule {
+                path_prefix: "/".into(),
+                service: None,
+                static_dist: Some("dist".into()),
+                strip_prefix: false,
+            },
+        ];
+        manifest
+            .save(&sandbox_dir.join("fictil.manifest.json"))
+            .unwrap();
+        fictil_agent::save_approved_start(&sandbox_dir, &manifest).unwrap();
+
+        let gw = GatewayServer::start().await.unwrap();
+        let gw_port = gw.port();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let settings = Settings::default();
+        let driver = Arc::new(WinUserlandSandbox::new(root.clone(), settings.clone()));
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(Arc::clone(&driver)),
+            Arc::clone(&gateway),
+            r"\\.\pipe\fictild-m8c-multi".into(),
+            CancellationToken::new(),
+        ));
+        let window_hub = WindowHub::new();
+
+        let outcome = supervisor
+            .launch_app(
+                &root,
+                &settings,
+                app_id,
+                Some(AppState::Installed),
+                false,
+                false,
+                &window_hub,
+            )
+            .await
+            .expect("multi-service launch should succeed");
+        assert!(outcome.origin.is_some());
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let host = format!("{app_id}.fictil.local");
+
+        let root_body = client
+            .get(format!("http://127.0.0.1:{gw_port}/"))
+            .header("Host", &host)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(root_body.contains("Multi Static Frontend"), "root: {root_body}");
+
+        let api_json: serde_json::Value = client
+            .get(format!("http://127.0.0.1:{gw_port}/api/ping"))
+            .header("Host", &host)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(api_json["svc"], "api");
+        assert_eq!(api_json["url"], "/ping");
+
+        let worker_json: serde_json::Value = client
+            .get(format!("http://127.0.0.1:{gw_port}/worker/info"))
+            .header("Host", &host)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(worker_json["svc"], "worker");
+        assert!(
+            worker_json["apiPort"]
+                .as_str()
+                .is_some_and(|p| p.parse::<u16>().is_ok()),
+            "expected apiPort injected into dependent worker service: {worker_json}"
+        );
+
+        supervisor.stop_app(app_id).await.unwrap();
+        assert!(!supervisor.has_running_apps());
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
     }
 }

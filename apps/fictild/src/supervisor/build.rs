@@ -5,9 +5,10 @@ use crate::supervisor::state::{
 };
 use fictil_agent::{resolve_trusted_runtime_stem, PolicyDecision, ToolPolicyGate};
 use fictil_core::{
-    is_protected_manifest_env_key, AppKind, AppState, FictilManifest, FictilRoot, Settings,
+    is_protected_manifest_env_key, AppKind, AppState, DeclaredPermissions, FictilManifest,
+    FictilRoot, IsolationLevel, NetworkPolicy, Settings,
 };
-use fictil_gateway::UpstreamTarget;
+use fictil_gateway::{AppEgressPolicy, UpstreamTarget};
 use fictil_sandbox::{CommandSpec, SandboxContext};
 use std::collections::HashMap;
 use std::fs;
@@ -18,6 +19,30 @@ use tokio_util::sync::CancellationToken;
 
 const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Package registry and China-mirror domains permitted during Stage 1 dependency
+/// fetch of a two-stage compiled build. Stage 2 (actual compilation) runs strictly
+/// offline inside `WinAppContainerSandbox` (`NetworkPolicy::Offline`).
+pub const BUILD_STAGE1_ALLOWED_REGISTRY_DOMAINS: &[&str] = &[
+    "proxy.golang.org",
+    "sum.golang.org",
+    "goproxy.cn",
+    "goproxy.io",
+    "crates.io",
+    "static.crates.io",
+    "index.crates.io",
+    "rsproxy.cn",
+    "api.nuget.org",
+    "registry.npmjs.org",
+    "registry.npmmirror.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "pypi.tuna.tsinghua.edu.cn",
+    "mirrors.tuna.tsinghua.edu.cn",
+    "github.com",
+    "objects.githubusercontent.com",
+    "raw.githubusercontent.com",
+];
 
 impl ManagedAppSupervisor {
     pub async fn run_static_build(
@@ -209,6 +234,21 @@ impl ManagedAppSupervisor {
             return Err(format!("sandbox not found for app '{app_id}'"));
         }
         let manifest = load_and_normalize_manifest(&sandbox_dir, app_id)?;
+        if let Some(build) = manifest.build.as_ref() {
+            if build.output_binary_trimmed().is_some() {
+                match self
+                    .run_binary_build(root, settings, app_id, &manifest)
+                    .await?
+                {
+                    Ok(bin_path) => {
+                        return Ok(RebuildOutcome::RebuiltBinary {
+                            binary_path: bin_path.to_string_lossy().into_owned(),
+                        });
+                    }
+                    Err(error) => return Ok(RebuildOutcome::FallbackToDev { error }),
+                }
+            }
+        }
         if manifest.kind != AppKind::Web || manifest.build.is_none() {
             return Ok(RebuildOutcome::NotApplicable);
         }
@@ -341,6 +381,286 @@ impl ManagedAppSupervisor {
         }
         Ok(())
     }
+
+    /// Executes a two-stage isolated native/compiled binary build (`build.outputBinary`):
+    /// - **Stage 1 (Dependency Fetch)**: Runs `manifest.setup` (when declared) with a
+    ///   temporary gateway egress allowlist limited strictly to official & China mirror
+    ///   package registries (`BUILD_STAGE1_ALLOWED_REGISTRY_DOMAINS`).
+    /// - **Stage 2 (Offline Isolated Compile)**: Runs `manifest.build` inside
+    ///   `WinAppContainerSandbox` with `NetworkPolicy::Offline` (zero outbound network)
+    ///   so malicious `build.rs` / `CMakeLists.txt` / proc-macros cannot exfiltrate data.
+    pub async fn run_binary_build(
+        &self,
+        root: &FictilRoot,
+        settings: &Settings,
+        app_id: &str,
+        manifest: &FictilManifest,
+    ) -> Result<Result<PathBuf, String>, String> {
+        self.run_binary_build_with_timeout(root, settings, app_id, manifest, DEFAULT_BUILD_TIMEOUT)
+            .await
+    }
+
+    pub(crate) async fn run_binary_build_with_timeout(
+        &self,
+        root: &FictilRoot,
+        settings: &Settings,
+        app_id: &str,
+        manifest: &FictilManifest,
+        timeout: Duration,
+    ) -> Result<Result<PathBuf, String>, String> {
+        let Some(build) = manifest.build.as_ref() else {
+            return Err("app manifest does not define a build spec".into());
+        };
+        let Some(output_binary) = build.output_binary_trimmed() else {
+            return Err("app manifest build does not define outputBinary".into());
+        };
+        let sandbox_dir = root
+            .try_sandbox_dir(app_id)
+            .map_err(|e| format!("invalid app_id: {e}"))?;
+        validate_output_binary_target_lexical(&sandbox_dir, output_binary)?;
+
+        let policy = ToolPolicyGate::new(
+            sandbox_dir.clone(),
+            app_id.to_string(),
+            Arc::new(DenyAllPrompter),
+        );
+        let build_cwd = validate_manifest_command_for_exec(
+            root,
+            &sandbox_dir,
+            &policy,
+            &build.cmd,
+            &build.args,
+            ".",
+        )?;
+
+        if self.is_shutting_down() {
+            return Err("daemon is shutting down".into());
+        }
+
+        // Ensure all required internal toolchains are ready before Stage 1 / Stage 2.
+        let fetch_driver = self
+            .resolve_driver_for_app(root, app_id, manifest)
+            .ok_or_else(|| "fictil_root is not configured".to_string())?;
+        fetch_driver
+            .ensure_runtimes(&manifest.runtimes, None)
+            .await
+            .map_err(|e| format!("failed to provision required toolchains: {e}"))?;
+
+        let redactor = self.build_redactor_for_app(root, app_id);
+        let extra_env = self.load_app_extra_env(root, settings, app_id)?;
+
+        // Stage 1: Dependency fetch (only if `manifest.setup` is non-empty) restricted to
+        // package registry domains through Fictil's local egress allowlist proxy.
+        if !manifest.setup.is_empty() {
+            let fetch_app_key = format!("{app_id}--build-fetch");
+            let fetch_policy = AppEgressPolicy {
+                policy: NetworkPolicy::Allowlist,
+                allowed_domains: BUILD_STAGE1_ALLOWED_REGISTRY_DOMAINS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                session_allowed_domains: Vec::new(),
+                blocked_domains: Vec::new(),
+            };
+            let lease = self
+                .gateway
+                .issue_or_update_egress_policy(&fetch_app_key, fetch_policy)?;
+            let mut stage1_extra = extra_env.clone();
+            stage1_extra.insert("HTTP_PROXY".into(), lease.proxy_url.clone());
+            stage1_extra.insert("HTTPS_PROXY".into(), lease.proxy_url.clone());
+            stage1_extra.insert("http_proxy".into(), lease.proxy_url.clone());
+            stage1_extra.insert("https_proxy".into(), lease.proxy_url.clone());
+
+            let stage1_ctx = SandboxContext {
+                app_id: app_id.to_string(),
+                sandbox_dir: sandbox_dir.clone(),
+                manifest: manifest.clone(),
+                settings: settings.clone(),
+                extra_env: stage1_extra.clone(),
+            };
+
+            let stage1_res = async {
+                for (idx, step) in manifest.setup.iter().enumerate() {
+                    for key in step.env.keys() {
+                        if is_protected_manifest_env_key(key) {
+                            return Err(format!(
+                                "manifest setup[{idx}].env must not set protected key {key:?}"
+                            ));
+                        }
+                    }
+                    let cwd_rel = step.cwd.as_deref().unwrap_or(".");
+                    let cwd = validate_manifest_command_for_exec(
+                        root,
+                        &sandbox_dir,
+                        &policy,
+                        &step.cmd,
+                        &step.args,
+                        cwd_rel,
+                    )?;
+                    let step_env = merge_command_env(&step.env, &stage1_extra);
+                    let output = fetch_driver
+                        .exec_command(
+                            &stage1_ctx,
+                            CommandSpec {
+                                program: PathBuf::from(&step.cmd),
+                                args: step.args.clone(),
+                                cwd,
+                                env: step_env,
+                                timeout: DEFAULT_SETUP_TIMEOUT,
+                                hide_window: true,
+                            },
+                        )
+                        .await
+                        .map_err(|e| format!("stage1 fetch setup[{idx}] failed: {e}"))?;
+                    if output.exit_code != 0 {
+                        let combined = format_command_output(&output.stdout, &output.stderr);
+                        return Err(format!(
+                            "stage1 fetch setup[{idx}] exited with code {}: {combined}",
+                            output.exit_code
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            .await;
+
+            self.gateway.revoke_egress_policy(&fetch_app_key);
+
+            if let Err(err) = stage1_res {
+                let scrubbed = redact_byok_token_patterns(&redactor.redact(&err));
+                return Ok(Err(scrubbed));
+            }
+        }
+
+        // Stage 2: Offline isolated compile inside WinAppContainerSandbox (`NetworkPolicy::Offline`)
+        // when available, falling back to `fetch_driver` only in mock-driver unit test registries.
+        let compile_driver = self.appcontainer_driver().unwrap_or(fetch_driver);
+        let mut offline_manifest = manifest.clone();
+        offline_manifest.declared_permissions = Some(DeclaredPermissions {
+            isolation_level: IsolationLevel::AppContainer,
+            network_policy: NetworkPolicy::Offline,
+            ..Default::default()
+        });
+
+        let mut stage2_env = HashMap::new();
+        if !manifest.setup.is_empty() {
+            // Hint Cargo/Go/NuGet to resolve strictly from local cache without waiting on DNS.
+            stage2_env.insert("CARGO_NET_OFFLINE".into(), "true".into());
+            stage2_env.insert("GOPROXY".into(), "off".into());
+        }
+        let stage2_ctx = SandboxContext {
+            app_id: app_id.to_string(),
+            sandbox_dir: sandbox_dir.clone(),
+            manifest: offline_manifest,
+            settings: settings.clone(),
+            extra_env,
+        };
+
+        let _ = compile_driver.prepare_sandbox(&stage2_ctx).await;
+
+        let output = match compile_driver
+            .exec_command(
+                &stage2_ctx,
+                CommandSpec {
+                    program: PathBuf::from(&build.cmd),
+                    args: build.args.clone(),
+                    cwd: build_cwd,
+                    env: stage2_env,
+                    timeout,
+                    hide_window: true,
+                },
+            )
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                let scrubbed = redact_byok_token_patterns(
+                    &redactor.redact(&format!("offline compile failed: {err}")),
+                );
+                return Ok(Err(scrubbed));
+            }
+        };
+
+        if output.exit_code != 0 {
+            let combined = format_command_output(&output.stdout, &output.stderr);
+            let scrubbed = redact_byok_token_patterns(&redactor.redact(&combined));
+            let msg = if scrubbed.trim().is_empty() {
+                format!("offline compile exited with code {}", output.exit_code)
+            } else {
+                format!(
+                    "offline compile exited with code {}: {scrubbed}",
+                    output.exit_code
+                )
+            };
+            return Ok(Err(msg));
+        }
+
+        match resolve_safe_output_binary(&sandbox_dir, output_binary) {
+            Ok(bin_path) => Ok(Ok(bin_path)),
+            Err(err) => Ok(Err(redact_byok_token_patterns(&redactor.redact(&err)))),
+        }
+    }
+}
+
+pub(crate) fn validate_output_binary_target_lexical(
+    sandbox_dir: &Path,
+    output_binary_rel: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = output_binary_rel.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("build.outputBinary must not be empty".into());
+    }
+    let rel_path = Path::new(trimmed);
+    if rel_path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(format!(
+            "build.outputBinary must be relative to workspace: {trimmed:?}"
+        ));
+    }
+    let mut clean = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                let norm = s.trim_end_matches(['.', ' ']);
+                if norm.is_empty()
+                    || s.contains(':')
+                    || norm.eq_ignore_ascii_case(".git")
+                    || norm.eq_ignore_ascii_case(".fictil")
+                {
+                    return Err(format!(
+                        "build.outputBinary targets forbidden path segment: {trimmed:?}"
+                    ));
+                }
+                clean.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "build.outputBinary escapes workspace boundary: {trimmed:?}"
+                ));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("build.outputBinary must point to a file inside workspace".into());
+    }
+    Ok(sandbox_dir.join("workspace").join(clean))
+}
+
+pub(crate) fn resolve_safe_output_binary(
+    sandbox_dir: &Path,
+    output_binary_rel: &str,
+) -> Result<PathBuf, String> {
+    let candidate = validate_output_binary_target_lexical(sandbox_dir, output_binary_rel)?;
+    let workspace_dir = sandbox_dir.join("workspace");
+    if !is_safe_file_within(&workspace_dir, &candidate)
+        || !is_safe_file_within(sandbox_dir, &candidate)
+    {
+        return Err(format!(
+            "compiled outputBinary is missing or escapes workspace: {output_binary_rel:?}"
+        ));
+    }
+    Ok(candidate)
 }
 
 pub(super) fn validate_static_dist_target_lexical(
@@ -393,7 +713,7 @@ pub(crate) fn app_requires_backend(
     manifest: &FictilManifest,
     app_state: Option<AppState>,
 ) -> bool {
-    if manifest.kind != AppKind::Web {
+    if manifest.kind != AppKind::Web || !manifest.services.is_empty() {
         return true;
     }
     if app_state == Some(AppState::Installed) {
