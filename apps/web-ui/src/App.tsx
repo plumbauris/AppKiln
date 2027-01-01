@@ -65,6 +65,7 @@ export function App() {
     running: boolean;
     pendingApproval: boolean;
   }>({ running: false, pendingApproval: false });
+  const [hasActionableUpdate, setHasActionableUpdate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -203,6 +204,7 @@ export function App() {
           setStudioView("home");
           setAssistantOpen(false);
           setAssistantStatusSummary({ running: false, pendingApproval: false });
+          setHasActionableUpdate(false);
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -226,6 +228,7 @@ export function App() {
       setStudioView("home");
       setAssistantOpen(false);
       setAssistantStatusSummary({ running: false, pendingApproval: false });
+      setHasActionableUpdate(false);
       return;
     }
     void refreshSecretKeys();
@@ -587,15 +590,19 @@ export function App() {
                     type="button"
                     onClick={() => handleOpenSettings("general")}
                     aria-label={
-                      aiKeyConfigured
-                        ? t("settings.openAria")
-                        : `${t("settings.openAria")} (${t("settings.aiNotConfiguredAria")})`
+                      !aiKeyConfigured && hasActionableUpdate
+                        ? `${t("settings.openAria")} (${t("settings.aiNotConfiguredAria")}, ${t("settings.updateAvailableAria")})`
+                        : !aiKeyConfigured
+                          ? `${t("settings.openAria")} (${t("settings.aiNotConfiguredAria")})`
+                          : hasActionableUpdate
+                            ? `${t("settings.openAria")} (${t("settings.updateAvailableAria")})`
+                            : t("settings.openAria")
                     }
                     className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
                   >
                     <SettingsIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t("settings.openLabel")}</span>
-                    {!aiKeyConfigured && (
+                    {!aiKeyConfigured ? (
                       <span
                         aria-hidden="true"
                         className="h-2 w-2 shrink-0 rounded-full"
@@ -604,7 +611,16 @@ export function App() {
                           forcedColorAdjust: "none",
                         }}
                       />
-                    )}
+                    ) : hasActionableUpdate ? (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: "var(--kiln-accent)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    ) : null}
                   </button>
                 </>
               )
@@ -793,6 +809,7 @@ export function App() {
               onStatusChange={setStatus}
               onSettingsChange={setSettings}
               onSecretKeysChange={handleSecretKeysChange}
+              onActionableUpdateChange={setHasActionableUpdate}
             />
           )}
         </main>

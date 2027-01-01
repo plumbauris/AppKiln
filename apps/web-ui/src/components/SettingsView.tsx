@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { AboutSettingsSection } from "./AboutSettingsSection";
 import { AiProviderForm } from "./AiProviderForm";
 import { DiskSaverPanel } from "./DiskSaverPanel";
 import {
@@ -14,6 +15,7 @@ import {
   DownloadIcon,
   FolderIcon,
   GlobeIcon,
+  InfoIcon,
   LaunchIcon,
   PaletteIcon,
   RefreshIcon,
@@ -21,6 +23,7 @@ import {
   SparkIcon,
 } from "./Icons";
 import type { SupportedLocale } from "../i18n";
+import { hasActionableUpdate } from "../lib/about";
 import { hasConfiguredAiKey } from "../lib/homeView";
 import type { SettingsSection } from "../lib/homeView";
 import {
@@ -34,6 +37,7 @@ import {
   setAutostart,
 } from "../lib/kilnApi";
 import type {
+  AppMeta,
   DaemonStatus,
   LaunchDemoResult,
   MirrorPreset,
@@ -44,6 +48,7 @@ import type {
   StorageBreakdown,
   ThemeMode,
   ThemeTokensResponse,
+  UpdateStateSnapshot,
 } from "../lib/kilnApi";
 import {
   DEFAULT_BORDER_WIDTH_PX,
@@ -69,8 +74,12 @@ export interface SettingsViewProps {
   pillState: PillStateSnapshot | null;
   configuredSecretKeys: readonly string[];
   currentLocale: SupportedLocale;
+  appMeta: AppMeta | null;
+  updateState: UpdateStateSnapshot | null;
+  appCount: number;
   onLanguageSwitch: (nextLang: SupportedLocale) => Promise<void>;
   onSettingsChange: (next: Settings) => void;
+  onUpdateStateChange: (next: UpdateStateSnapshot) => void;
   onSecretKeysChange: (keys: string[]) => void;
   onThemePreviewChange: (next: ThemeTokensResponse) => void;
   onRefreshAll: () => void;
@@ -83,6 +92,7 @@ const NAV_ITEMS = [
   { id: "appearance", Icon: PaletteIcon },
   { id: "runtimes", Icon: CpuIcon },
   { id: "advanced", Icon: ActivityIcon },
+  { id: "about", Icon: InfoIcon },
 ] as const;
 
 const SWITCH_ATTRS = { switch: "" } as Record<string, string>;
@@ -100,8 +110,12 @@ export function SettingsView({
   pillState,
   configuredSecretKeys,
   currentLocale,
+  appMeta,
+  updateState,
+  appCount,
   onLanguageSwitch,
   onSettingsChange,
+  onUpdateStateChange,
   onSecretKeysChange,
   onThemePreviewChange,
   onRefreshAll,
@@ -174,6 +188,7 @@ export function SettingsView({
   }, [activeSection]);
 
   const aiKeyConfigured = hasConfiguredAiKey(settings, configuredSecretKeys);
+  const updateAvailable = hasActionableUpdate(updateState);
 
   const runPrefUpdate = useCallback(
     async (task: () => Promise<Settings>, after?: (next: Settings) => void) => {
@@ -575,6 +590,7 @@ export function SettingsView({
           {NAV_ITEMS.map(({ id, Icon }) => {
             const active = activeSection === id;
             const showAiWarningDot = id === "ai" && !aiKeyConfigured;
+            const showUpdateDot = id === "about" && updateAvailable;
             return (
               <button
                 key={id}
@@ -608,6 +624,17 @@ export function SettingsView({
                     className="ms-auto h-2 w-2 shrink-0 rounded-full"
                     style={{
                       backgroundColor: "var(--kiln-amber)",
+                      forcedColorAdjust: "none",
+                    }}
+                  />
+                )}
+                {showUpdateDot && (
+                  <span
+                    role="img"
+                    aria-label={t("settings.updateAvailableAria")}
+                    className="ms-auto h-2 w-2 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: "var(--kiln-accent)",
                       forcedColorAdjust: "none",
                     }}
                   />
@@ -1717,6 +1744,21 @@ export function SettingsView({
                 )}
               </section>
             </div>
+          )}
+
+          {/* Section 6: About & Updates */}
+          {activeSection === "about" && (
+            <AboutSettingsSection
+              appMeta={appMeta}
+              updateState={updateState}
+              settings={settings}
+              status={status}
+              runtimes={runtimes}
+              appCount={appCount}
+              runningAppCount={status.running_apps.length}
+              onSettingsChange={onSettingsChange}
+              onUpdateStateChange={onUpdateStateChange}
+            />
           )}
         </div>
       </div>

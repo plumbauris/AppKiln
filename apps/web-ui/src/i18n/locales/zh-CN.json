@@ -76,9 +76,9 @@
     },
     "network": {
       "mirrorLegend": "包管理镜像预设",
-      "globalTitle": "Global 官方源",
+      "globalTitle": "全球官方源",
       "globalDesc": "直连 PyPI、npm、GitHub 官方源，适合国际网络或已配置代理的环境。",
-      "chinaTitle": "China Mirrors 国内镜像",
+      "chinaTitle": "国内镜像",
       "chinaDesc": "自动切换清华大学 PyPI、npmmirror 与南京大学 uv Python 镜像，国内下载更稳定。",
       "proxyLabel": "继承 Windows 系统代理",
       "proxyHint": "自动读取 WinHTTP/WinINET 系统代理并强制保持 NO_PROXY=127.0.0.1,localhost,.kiln.local。",
@@ -153,8 +153,8 @@
     "prefs": {
       "title": "网络与环境偏好",
       "mirrorLabel": "镜像预设",
-      "global": "Global",
-      "china": "China Mirrors",
+      "global": "全球官方源",
+      "china": "国内镜像",
       "custom": "自定义",
       "proxyToggle": "继承系统代理",
       "idlePolicy": "闲时自动退出"
@@ -921,12 +921,21 @@
       "oneClickInstall": "一键装配",
       "installing": "启动装配…",
       "emptyMatch": "当前筛选下没有匹配的精选配方。"
+    },
+    "updateBanner": {
+      "ariaLabel": "软件更新提醒",
+      "available": "发现新版本 v{{version}}",
+      "readyToInstall": "新版本 v{{version}} 已就绪，可安装重启",
+      "prereleaseBadge": "预览版",
+      "viewAction": "前往查看",
+      "dismissAria": "暂时隐藏此版本提醒"
     }
   },
   "settings": {
     "openAria": "打开设置",
     "openLabel": "设置",
     "aiNotConfiguredAria": "尚未配置 AI 模型密钥",
+    "updateAvailableAria": "发现可用更新",
     "backToHome": "返回主页",
     "title": "设置",
     "navAria": "设置分类",
@@ -955,6 +964,11 @@
         "label": "高级与诊断",
         "title": "高级与系统诊断",
         "subtitle": "查看本地守护进程、虚拟域名网关状态，并执行沙盒自检。"
+      },
+      "about": {
+        "label": "关于",
+        "title": "关于 AppKiln",
+        "subtitle": "版本与环境信息、双渠道软件更新、诊断摘要及项目资源。"
       }
     },
     "language": {
@@ -1037,6 +1051,80 @@
       "drawerAction": "AI 排查修复",
       "cardAction": "AI 排查",
       "menuAction": "在主页 AI 中排查"
+    }
+  },
+  "about": {
+    "overview": {
+      "tagline": "把开源项目一键变成可塑的独立 Windows 桌面软件",
+      "versionAria": "当前版本 {{version}}",
+      "channelAria": "当前更新渠道：{{channel}}",
+      "metaLine": "{{platform}} {{arch}} · Tauri v2 · {{license}}",
+      "daemonHealthy": "守护进程正常",
+      "daemonUnavailable": "守护进程异常"
+    },
+    "diagnostics": {
+      "copy": "复制诊断信息",
+      "copied": "已复制",
+      "copiedAnnouncement": "已将不含密钥与完整路径的诊断摘要复制到剪贴板。",
+      "copyFailed": "无法访问剪贴板，请稍后重试。"
+    },
+    "channels": {
+      "legend": "更新渠道",
+      "stable": "正式版",
+      "preview": "预览版",
+      "stableDesc": "经完整验证的稳定发行版，适合日常长期使用。",
+      "previewDesc": "抢先体验最新功能与修复，可能包含测试特性。",
+      "prereleaseBadge": "预览版"
+    },
+    "updates": {
+      "title": "软件更新",
+      "check": "检查更新",
+      "checkingBtn": "检查中…",
+      "checking": "正在检查 GitHub Releases…",
+      "autoCheckLabel": "自动检查更新",
+      "autoCheckHint": "启动时与后台定期检查新版本并温和提醒，下载与安装始终由你确认。",
+      "upToDate": "当前已是最新版本 (v{{version}})",
+      "noReleasesForChannel": "当前版本已是最新，或所选渠道暂未发布新版本。",
+      "lastChecked": "上次检查：{{time}}",
+      "neverChecked": "尚未检查更新",
+      "skippedNotice": "已跳过 v{{version}}",
+      "skippedBadge": "已跳过",
+      "resumeReminder": "恢复提醒",
+      "skipVersion": "跳过此版本",
+      "publishedAt": "发布于 {{date}}",
+      "emptyNotes": "此版本暂未提供更新说明。",
+      "download": "下载更新 ({{size}})",
+      "downloadFallback": "下载更新",
+      "openReleasePage": "前往下载页",
+      "viewOnGitHub": "在 GitHub 查看",
+      "downloading": "正在下载 v{{version}}…",
+      "downloadingGeneric": "正在下载更新…",
+      "progressAria": "更新下载进度",
+      "cancelDownload": "取消下载",
+      "readyTitle": "v{{version}} 已下载完成，随时可安装",
+      "checksumVerified": "SHA-256 已校验",
+      "checksumUnavailable": "未附带官方校验摘要（已通过官方 HTTPS 下载）",
+      "installNow": "立即安装并重启",
+      "installing": "正在启动安装…",
+      "revealInstaller": "打开安装包目录",
+      "runningAppsConfirm": "当前有 {{count}} 个受管应用正在运行（{{names}}），安装更新将先停止它们并关闭软陶以启动安装向导。",
+      "runningAppsConfirmNoNames": "当前有 {{count}} 个受管应用正在运行，安装更新将先停止它们并关闭软陶以启动安装向导。",
+      "confirmStopAndInstall": "确认停止并安装",
+      "errorTitle": "检查或更新失败",
+      "errorFallback": "无法连接 GitHub Releases，请检查网络或代理设置后重试。",
+      "retryCheck": "重试检查",
+      "openReleases": "打开 Releases 页面"
+    },
+    "resources": {
+      "title": "项目与资源",
+      "subtitle": "查阅源码、发行说明、提交问题反馈或快速访问本地数据目录。",
+      "repo": "GitHub 仓库",
+      "releases": "更新日志 / Releases",
+      "issues": "问题反馈 / Issues",
+      "license": "开源许可（{{license}}）",
+      "dataDirLabel": "本地数据目录 (KilnRoot)",
+      "dataDirUnconfigured": "尚未配置",
+      "openDataDir": "打开数据目录"
     }
   }
 }

@@ -26,7 +26,8 @@ export type SettingsSection =
   | "ai"
   | "appearance"
   | "runtimes"
-  | "advanced";
+  | "advanced"
+  | "about";
 
 export type HomeOmniAction =
   | { kind: "empty" }

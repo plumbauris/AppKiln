@@ -24,6 +24,7 @@ import { StudioAssistantPanel } from "../components/StudioAssistantPanel";
 import type { StudioAssistantTroubleshootTrigger } from "../components/StudioAssistantPanel";
 import { UninstallAppDialog } from "../components/UninstallAppDialog";
 import type { SupportedLocale } from "../i18n";
+import { hasActionableUpdate, shouldPollUpdateState } from "../lib/about";
 import {
   buildPendingBannerItems,
   classifyHomeOmniAction,
@@ -44,12 +45,15 @@ import {
   extractErrorMessage,
   formatBytes,
   getAppLogs,
+  getAppMeta,
   getDaemonStatus,
   getPillState,
   getPillSummary,
   getStorageUsage,
   getThemeTokens,
+  getUpdateState,
   importSource,
+  isDesktopRuntime,
   isTerminalOnboardingPhase,
   launchApp,
   listApps,
@@ -60,6 +64,7 @@ import {
   takePendingStudioAction,
 } from "../lib/kilnApi";
 import type {
+  AppMeta,
   AppRecord,
   AppStorageEntry,
   CuratedRecipeInfo,
@@ -80,6 +85,7 @@ import type {
   ThemeTokensResponse,
   UninstallAppResult,
   UpdateShortcutsResult,
+  UpdateStateSnapshot,
 } from "../lib/kilnApi";
 import { reconcileStartedJobFromAssistant } from "../lib/studioAssistant";
 import { EVENT_THEME_UPDATED } from "../lib/theme";
@@ -113,6 +119,7 @@ interface StudioDashboardProps {
   onStatusChange: (next: DaemonStatus) => void;
   onSettingsChange: (next: Settings) => void;
   onSecretKeysChange: (keys: string[]) => void;
+  onActionableUpdateChange?: (hasUpdate: boolean) => void;
 }
 
 interface SecretsModalTarget {
@@ -168,6 +175,7 @@ export function StudioDashboard({
   onStatusChange,
   onSettingsChange,
   onSecretKeysChange,
+  onActionableUpdateChange,
 }: StudioDashboardProps) {
   const { t } = useTranslation();
 
@@ -207,6 +215,11 @@ export function StudioDashboard({
   const [storageError, setStorageError] = useState<string | null>(null);
   const [themePreview, setThemePreview] = useState<ThemeTokensResponse | null>(null);
   const [pillState, setPillState] = useState<PillStateSnapshot | null>(null);
+  const [appMeta, setAppMeta] = useState<AppMeta | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateStateSnapshot | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
+    string | null
+  >(null);
 
   // Overlays state
   const [importOpen, setImportOpen] = useState(false);
@@ -236,6 +249,7 @@ export function StudioDashboard({
   const recipesSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
+  const updatePollInFlightRef = useRef(false);
   const omniSubmittingRef = useRef(false);
   const installingRecipeRef = useRef(false);
   const omniTimerRef = useRef<number | null>(null);
@@ -314,6 +328,18 @@ export function StudioDashboard({
     () => hasConfiguredAiKey(settings, configuredSecretKeys),
     [settings, configuredSecretKeys],
   );
+  const actionableUpdate = useMemo(
+    () => hasActionableUpdate(updateState),
+    [updateState],
+  );
+  const shouldPollUpdate = useMemo(
+    () => shouldPollUpdateState(updateState),
+    [updateState],
+  );
+
+  useEffect(() => {
+    onActionableUpdateChange?.(actionableUpdate);
+  }, [actionableUpdate, onActionableUpdateChange]);
 
   const applyPillSummary = useCallback((summary: PillSummary) => {
     setIconsByApp(buildIconsByApp(summary));
@@ -393,6 +419,69 @@ export function StudioDashboard({
     void refreshStorage();
     void refreshRecipes();
   }, [refreshApps, refreshSummary, refreshStorage, refreshRecipes]);
+
+  // Load app metadata & update state on desktop, and recapture after the daemon's 8s startup check.
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let active = true;
+
+    void getAppMeta()
+      .then((meta) => {
+        if (active && mountedRef.current) {
+          setAppMeta(meta);
+        }
+      })
+      .catch(() => {});
+
+    void getUpdateState()
+      .then((snapshot) => {
+        if (active && mountedRef.current) {
+          setUpdateState(snapshot);
+        }
+      })
+      .catch(() => {});
+
+    const delayedTimer = window.setTimeout(() => {
+      void getUpdateState()
+        .then((snapshot) => {
+          if (active && mountedRef.current) {
+            setUpdateState(snapshot);
+          }
+        })
+        .catch(() => {});
+    }, 9500);
+
+    return () => {
+      active = false;
+      window.clearTimeout(delayedTimer);
+    };
+  }, []);
+
+  // Poll update state every 400ms only while checking or downloading.
+  useEffect(() => {
+    if (!isDesktopRuntime() || !shouldPollUpdate) return;
+    let active = true;
+
+    const timer = window.setInterval(() => {
+      if (updatePollInFlightRef.current) return;
+      updatePollInFlightRef.current = true;
+      void getUpdateState()
+        .then((snapshot) => {
+          if (active && mountedRef.current) {
+            setUpdateState(snapshot);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          updatePollInFlightRef.current = false;
+        });
+    }, 400);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [shouldPollUpdate]);
 
   const scrollToGallery = useCallback(() => {
     const target = document.getElementById("curated-gallery");
@@ -1064,8 +1153,12 @@ export function StudioDashboard({
               pillState={pillState}
               configuredSecretKeys={configuredSecretKeys}
               currentLocale={currentLocale}
+              appMeta={appMeta}
+              updateState={updateState}
+              appCount={apps.length}
               onLanguageSwitch={onLanguageSwitch}
               onSettingsChange={onSettingsChange}
+              onUpdateStateChange={setUpdateState}
               onSecretKeysChange={onSecretKeysChange}
               onThemePreviewChange={setThemePreview}
               onRefreshAll={handleRefreshAll}
@@ -1116,6 +1209,79 @@ export function StudioDashboard({
               setImportOpen(true);
             }}
           />
+
+          {/* 1b. Gentle Software Update Banner (dismissible per version for current session) */}
+          {actionableUpdate &&
+            updateState?.availableRelease &&
+            dismissedUpdateVersion !== updateState.availableRelease.version && (
+              <section
+                aria-label={t("home.updateBanner.ariaLabel")}
+                className="kiln-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2"
+                style={{
+                  borderColor:
+                    "color-mix(in oklab, var(--kiln-accent) 32%, var(--kiln-border))",
+                  backgroundColor:
+                    "color-mix(in oklab, var(--kiln-accent-soft) 52%, var(--kiln-surface))",
+                }}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                  <SparkIcon
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--kiln-accent)" }}
+                  />
+                  <span className="font-semibold">
+                    {updateState.status === "ready_to_install"
+                      ? t("home.updateBanner.readyToInstall", {
+                          version: updateState.availableRelease.version,
+                        })
+                      : t("home.updateBanner.available", {
+                          version: updateState.availableRelease.version,
+                        })}
+                  </span>
+                  {updateState.availableRelease.isPrerelease && (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--kiln-amber-soft)",
+                        color: "var(--kiln-amber)",
+                      }}
+                    >
+                      {t("home.updateBanner.prereleaseBadge")}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSettingsSectionChange("about");
+                      onViewModeChange("settings");
+                    }}
+                    className="inline-flex min-h-7 items-center rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+                    style={{
+                      backgroundColor: "var(--kiln-accent)",
+                      color: "var(--kiln-accent-ink)",
+                    }}
+                  >
+                    {t("home.updateBanner.viewAction")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("home.updateBanner.dismissAria")}
+                    onClick={() =>
+                      setDismissedUpdateVersion(
+                        updateState.availableRelease?.version ?? null,
+                      )
+                    }
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface)]"
+                    style={{ color: "var(--kiln-ink-muted)" }}
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </section>
+            )}
 
           {/* 2. Conditional Pending Attention Strip */}
           {pendingItems.length > 0 && (

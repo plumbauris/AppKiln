@@ -921,12 +921,21 @@
       "oneClickInstall": "Install",
       "installing": "Starting…",
       "emptyMatch": "No curated recipes match the current filter."
+    },
+    "updateBanner": {
+      "ariaLabel": "Software update notice",
+      "available": "New version v{{version}} is available",
+      "readyToInstall": "Version v{{version}} is ready to install",
+      "prereleaseBadge": "Preview",
+      "viewAction": "Review",
+      "dismissAria": "Dismiss reminder for this version"
     }
   },
   "settings": {
     "openAria": "Open settings",
     "openLabel": "Settings",
     "aiNotConfiguredAria": "AI model key is not configured",
+    "updateAvailableAria": "Update available",
     "backToHome": "Back to Home",
     "title": "Settings",
     "navAria": "Settings sections",
@@ -955,6 +964,11 @@
         "label": "Advanced",
         "title": "Advanced & Diagnostics",
         "subtitle": "Inspect local daemon and virtual-origin gateway status, or run a sandbox self-check."
+      },
+      "about": {
+        "label": "About",
+        "title": "About AppKiln",
+        "subtitle": "Version and environment details, dual-channel updates, diagnostics summary, and project links."
       }
     },
     "language": {
@@ -1037,6 +1051,80 @@
       "drawerAction": "Troubleshoot with AI",
       "cardAction": "Diagnose",
       "menuAction": "Troubleshoot in Home AI"
+    }
+  },
+  "about": {
+    "overview": {
+      "tagline": "Turn open-source projects into malleable standalone Windows desktop apps",
+      "versionAria": "Current version {{version}}",
+      "channelAria": "Active update channel: {{channel}}",
+      "metaLine": "{{platform}} {{arch}} · Tauri v2 · {{license}}",
+      "daemonHealthy": "Daemon healthy",
+      "daemonUnavailable": "Daemon unavailable"
+    },
+    "diagnostics": {
+      "copy": "Copy diagnostics",
+      "copied": "Copied",
+      "copiedAnnouncement": "Copied a sanitized diagnostics summary without secrets or full paths.",
+      "copyFailed": "Clipboard access failed. Please try again."
+    },
+    "channels": {
+      "legend": "Update channel",
+      "stable": "Stable",
+      "preview": "Preview",
+      "stableDesc": "Fully verified stable releases recommended for everyday use.",
+      "previewDesc": "Try new features and fixes early; may include pre-release builds.",
+      "prereleaseBadge": "Preview"
+    },
+    "updates": {
+      "title": "Software updates",
+      "check": "Check for updates",
+      "checkingBtn": "Checking…",
+      "checking": "Checking GitHub Releases…",
+      "autoCheckLabel": "Check for updates automatically",
+      "autoCheckHint": "Checks quietly at startup and periodically. Downloads and installs always require your confirmation.",
+      "upToDate": "You are up to date (v{{version}})",
+      "noReleasesForChannel": "You are up to date, or no releases have been published for the selected channel yet.",
+      "lastChecked": "Last checked: {{time}}",
+      "neverChecked": "Not checked yet",
+      "skippedNotice": "Skipped v{{version}}",
+      "skippedBadge": "Skipped",
+      "resumeReminder": "Restore reminder",
+      "skipVersion": "Skip this version",
+      "publishedAt": "Published {{date}}",
+      "emptyNotes": "No release notes were provided for this version.",
+      "download": "Download update ({{size}})",
+      "downloadFallback": "Download update",
+      "openReleasePage": "Open download page",
+      "viewOnGitHub": "View on GitHub",
+      "downloading": "Downloading v{{version}}…",
+      "downloadingGeneric": "Downloading update…",
+      "progressAria": "Update download progress",
+      "cancelDownload": "Cancel download",
+      "readyTitle": "v{{version}} is downloaded and ready to install",
+      "checksumVerified": "SHA-256 verified",
+      "checksumUnavailable": "No official checksum published (downloaded over official HTTPS)",
+      "installNow": "Install and restart",
+      "installing": "Launching installer…",
+      "revealInstaller": "Show installer in folder",
+      "runningAppsConfirm": "{{count}} managed app(s) are currently running ({{names}}). Installing the update will stop them and close AppKiln to launch the setup wizard.",
+      "runningAppsConfirmNoNames": "{{count}} managed app(s) are currently running. Installing the update will stop them and close AppKiln to launch the setup wizard.",
+      "confirmStopAndInstall": "Stop apps & install",
+      "errorTitle": "Update check or download failed",
+      "errorFallback": "Could not reach GitHub Releases. Check your network or proxy settings and try again.",
+      "retryCheck": "Retry check",
+      "openReleases": "Open Releases page"
+    },
+    "resources": {
+      "title": "Project & resources",
+      "subtitle": "Browse source code, release notes, report issues, or open your local data directory.",
+      "repo": "GitHub repository",
+      "releases": "Changelog / Releases",
+      "issues": "Report an issue / Issues",
+      "license": "Open-source license ({{license}})",
+      "dataDirLabel": "Local data directory (KilnRoot)",
+      "dataDirUnconfigured": "Not configured",
+      "openDataDir": "Open data folder"
     }
   }
 }
