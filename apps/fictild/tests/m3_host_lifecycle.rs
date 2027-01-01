@@ -196,6 +196,7 @@ server.listen(port, '127.0.0.1');
     let now = "2026-12-30T00:00:00Z".to_string();
     db.upsert_app(&AppRecord {
         id: app_id.to_string(),
+        sync_id: None,
         name: name.to_string(),
         state,
         kind: manifest.kind,
@@ -664,6 +665,7 @@ async fn uninstalling_state_blocks_launch_and_install_and_recovers_idempotently(
     let now = "2026-12-30T00:00:00Z".to_string();
     db.upsert_app(&AppRecord {
         id: "half-gone".to_string(),
+        sync_id: None,
         name: "Half Gone".to_string(),
         state: AppState::Uninstalling,
         kind: fictil_core::AppKind::Web,
@@ -928,6 +930,7 @@ async fn uninstall_app_unlinks_junction_sandbox_without_touching_external_target
     let now = "2026-12-30T00:00:00Z".to_string();
     db.upsert_app(&AppRecord {
         id: "junc-app".to_string(),
+        sync_id: None,
         name: "Junction App".to_string(),
         state: AppState::Installed,
         kind: fictil_core::AppKind::Web,

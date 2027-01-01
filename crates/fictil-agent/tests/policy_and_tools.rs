@@ -1127,7 +1127,7 @@ async fn write_manifest_rejects_dropping_userdata_escaping_paths_and_red_command
 
     // 2. Reject escaping build.staticDist.
     let mut escaped_dist = FictilManifest::sample_web("demo-app", "Demo App");
-    escaped_dist.build.as_mut().unwrap().static_dist = "../../outside".into();
+    escaped_dist.build.as_mut().unwrap().static_dist = Some("../../outside".into());
     assert!(toolbox
         .execute(
             "write_manifest",

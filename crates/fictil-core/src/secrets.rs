@@ -23,6 +23,28 @@ impl Drop for LocalBlobGuard {
     }
 }
 
+/// Platform-abstracted encryption boundary for local secret vaults.
+///
+/// Windows uses `WinDpapiVault`; future macOS/Linux ports or cross-device E2EE
+/// sync envelopes plug in without changing `fictil-core` callers.
+pub trait SecretVaultBackend: Send + Sync {
+    fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, FictilCoreError>;
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Vec<u8>, FictilCoreError>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WinDpapiVault;
+
+impl SecretVaultBackend for WinDpapiVault {
+    fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, FictilCoreError> {
+        dpapi_encrypt(plaintext)
+    }
+
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Vec<u8>, FictilCoreError> {
+        dpapi_decrypt(ciphertext)
+    }
+}
+
 pub struct SecretStore;
 
 /// Returns a safe, non-reversible preview of a secret value for UI display.
@@ -93,18 +115,33 @@ impl SecretStore {
     }
 
     pub fn load_all(path: &Path) -> Result<BTreeMap<String, String>, FictilCoreError> {
+        Self::load_all_with(path, &WinDpapiVault)
+    }
+
+    pub fn load_all_with(
+        path: &Path,
+        backend: &dyn SecretVaultBackend,
+    ) -> Result<BTreeMap<String, String>, FictilCoreError> {
         if !path.exists() {
             return Ok(BTreeMap::new());
         }
         let ciphertext = fs::read(path)?;
-        let plaintext = dpapi_decrypt(&ciphertext)?;
+        let plaintext = backend.unprotect(&ciphertext)?;
         let map: BTreeMap<String, String> = serde_json::from_slice(&plaintext)?;
         Ok(map)
     }
 
     fn save_all(path: &Path, map: &BTreeMap<String, String>) -> Result<(), FictilCoreError> {
+        Self::save_all_with(path, map, &WinDpapiVault)
+    }
+
+    pub fn save_all_with(
+        path: &Path,
+        map: &BTreeMap<String, String>,
+        backend: &dyn SecretVaultBackend,
+    ) -> Result<(), FictilCoreError> {
         let plaintext = serde_json::to_vec(map)?;
-        let ciphertext = dpapi_encrypt(&plaintext)?;
+        let ciphertext = backend.protect(&plaintext)?;
         write_atomic(path, &ciphertext)?;
         Ok(())
     }

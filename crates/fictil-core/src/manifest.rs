@@ -1,9 +1,10 @@
 use crate::error::FictilCoreError;
+use crate::permissions::{validate_file_extension, DeclaredPermissions};
 use crate::root::write_atomic;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub const MANIFEST_SCHEMA_URL: &str = "https://fictil.dev/schemas/manifest-v1.json";
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -142,6 +143,8 @@ pub fn validate_app_id(id: &str) -> Result<(), FictilCoreError> {
 pub enum AppKind {
     Web,
     NativeGui,
+    Cli,
+    Service,
 }
 
 impl AppKind {
@@ -149,6 +152,8 @@ impl AppKind {
         match self {
             Self::Web => "web",
             Self::NativeGui => "native_gui",
+            Self::Cli => "cli",
+            Self::Service => "service",
         }
     }
 
@@ -156,6 +161,8 @@ impl AppKind {
         match raw {
             "web" => Ok(Self::Web),
             "native_gui" => Ok(Self::NativeGui),
+            "cli" => Ok(Self::Cli),
+            "service" => Ok(Self::Service),
             other => Err(FictilCoreError::InvalidManifest(format!(
                 "unknown app kind: {other}"
             ))),
@@ -163,10 +170,68 @@ impl AppKind {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppMode {
+    #[default]
+    Source,
+    PrebuiltExe,
+}
+
+impl AppMode {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Source)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceKind {
+    WebWindow,
+    DesktopWidget,
+    NativeOverlay,
+    TerminalWindow,
+    Headless,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeSpec {
+    #[serde(default)]
     pub node: Option<String>,
+    #[serde(default)]
     pub python: Option<String>,
+    /// Data-driven extensible toolchain map (e.g. `"go": "1.24"`, `"rust": "stable"`).
+    /// Merged with legacy `node`/`python` fields via `effective_toolchains()`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub toolchains: BTreeMap<String, String>,
+}
+
+impl RuntimeSpec {
+    /// Returns the merged toolchain map combining explicit `toolchains` with
+    /// legacy `node` and `python` fields (explicit `toolchains` entries take
+    /// precedence when both specify the same key).
+    pub fn effective_toolchains(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        if let Some(node) = self.node.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert("node".into(), node.to_string());
+        }
+        if let Some(py) = self
+            .python
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.insert("python".into(), py.to_string());
+        }
+        for (id, ver) in &self.toolchains {
+            let key = id.trim().to_ascii_lowercase();
+            let val = ver.trim();
+            if !key.is_empty() && !val.is_empty() {
+                out.insert(key, val.to_string());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -227,7 +292,144 @@ pub struct BuildSpec {
     pub cmd: String,
     #[serde(default)]
     pub args: Vec<String>,
-    pub static_dist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_dist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_binary: Option<String>,
+}
+
+impl BuildSpec {
+    pub fn static_web(
+        cmd: impl Into<String>,
+        args: Vec<String>,
+        static_dist: impl Into<String>,
+    ) -> Self {
+        Self {
+            cmd: cmd.into(),
+            args,
+            static_dist: Some(static_dist.into()),
+            output_binary: None,
+        }
+    }
+
+    pub fn compiled_binary(
+        cmd: impl Into<String>,
+        args: Vec<String>,
+        output_binary: impl Into<String>,
+    ) -> Self {
+        Self {
+            cmd: cmd.into(),
+            args,
+            static_dist: None,
+            output_binary: Some(output_binary.into()),
+        }
+    }
+
+    pub fn static_dist_trimmed(&self) -> Option<&str> {
+        self.static_dist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn output_binary_trimmed(&self) -> Option<&str> {
+        self.output_binary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceSpec {
+    pub name: String,
+    pub cmd: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<ReadinessSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRule {
+    pub path_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_dist: Option<String>,
+    #[serde(default)]
+    pub strip_prefix: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShutdownSpec {
+    pub graceful_close_timeout_sec: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TriggerInputKind {
+    FileExtensions { extensions: Vec<String> },
+    ClipboardText,
+    ClipboardImage,
+    Regex { pattern: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerRule {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub input: TriggerInputKind,
+}
+
+impl TriggerRule {
+    pub fn validate(&self) -> Result<(), FictilCoreError> {
+        let id = self.id.trim();
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(FictilCoreError::InvalidManifest(format!(
+                "invalid trigger id: {:?}",
+                self.id
+            )));
+        }
+        match &self.input {
+            TriggerInputKind::FileExtensions { extensions } => {
+                if extensions.is_empty() {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "trigger '{id}' file_extensions must not be empty"
+                    )));
+                }
+                for ext in extensions {
+                    validate_file_extension(ext)?;
+                }
+            }
+            TriggerInputKind::ClipboardText | TriggerInputKind::ClipboardImage => {}
+            TriggerInputKind::Regex { pattern } => {
+                let p = pattern.trim();
+                if p.is_empty() || p.chars().count() > 256 || p.contains('\0') {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "trigger '{id}' regex pattern must be 1..=256 chars without NUL"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -372,6 +574,8 @@ pub struct FictilManifest {
     pub id: String,
     pub name: String,
     pub kind: AppKind,
+    #[serde(default, skip_serializing_if = "AppMode::is_default")]
+    pub app_mode: AppMode,
     pub runtimes: RuntimeSpec,
     #[serde(default)]
     pub required_secrets: Vec<SecretRequirement>,
@@ -380,13 +584,60 @@ pub struct FictilManifest {
     pub start: ManifestCommand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteRule>,
     pub readiness: ReadinessSpec,
     pub window: WindowSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget: Option<WidgetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_permissions: Option<DeclaredPermissions>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<TriggerRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown: Option<ShutdownSpec>,
     #[serde(default)]
     pub userdata_paths: Vec<String>,
     pub source: SourceMeta,
+}
+
+fn validate_safe_workspace_rel(raw: &str, field_name: &str) -> Result<(), FictilCoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(FictilCoreError::InvalidManifest(format!(
+            "{field_name} must be a non-empty relative path without control characters"
+        )));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains(':') {
+        return Err(FictilCoreError::InvalidManifest(format!(
+            "{field_name} must stay relative inside workspace: {raw:?}"
+        )));
+    }
+    let path = Path::new(trimmed);
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let norm = seg
+                    .to_string_lossy()
+                    .trim_end_matches(|c: char| c == ' ' || c == '.')
+                    .to_ascii_lowercase();
+                if norm == ".fictil" || norm == ".git" {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "{field_name} must not target protected metadata directory: {raw:?}"
+                    )));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "{field_name} must not escape workspace: {raw:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl FictilManifest {
@@ -408,20 +659,144 @@ impl FictilManifest {
                 "name must not be empty".into(),
             ));
         }
-        if self.start.cmd.trim().is_empty() {
+        if self.start.cmd.trim().is_empty() && self.services.is_empty() {
             return Err(FictilCoreError::InvalidManifest(
                 "start.cmd must not be empty".into(),
             ));
         }
+        for (tc_id, tc_ver) in &self.runtimes.toolchains {
+            let trimmed_id = tc_id.trim();
+            if trimmed_id.is_empty()
+                || trimmed_id.len() > 32
+                || !trimmed_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || tc_ver.trim().is_empty()
+            {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "invalid runtimes.toolchains entry: {tc_id:?} => {tc_ver:?}"
+                )));
+            }
+        }
         if let Some(build) = &self.build {
-            if build.cmd.trim().is_empty() || build.static_dist.trim().is_empty() {
+            if build.cmd.trim().is_empty() {
                 return Err(FictilCoreError::InvalidManifest(
-                    "build.cmd and build.staticDist must not be empty".into(),
+                    "build.cmd must not be empty".into(),
                 ));
+            }
+            let has_static = build.static_dist_trimmed().is_some();
+            let has_binary = build.output_binary_trimmed().is_some();
+            if !has_static && !has_binary {
+                return Err(FictilCoreError::InvalidManifest(
+                    "build requires non-empty build.staticDist or build.outputBinary".into(),
+                ));
+            }
+            if let Some(static_dist) = build.static_dist_trimmed() {
+                validate_safe_workspace_rel(static_dist, "build.staticDist")?;
+            }
+            if let Some(output_binary) = build.output_binary_trimmed() {
+                validate_safe_workspace_rel(output_binary, "build.outputBinary")?;
+            }
+        }
+        let mut service_names = BTreeSet::new();
+        for svc in &self.services {
+            let name = svc.name.trim();
+            if name.is_empty()
+                || name.len() > 32
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "invalid service name: {:?}",
+                    svc.name
+                )));
+            }
+            if !service_names.insert(name.to_ascii_lowercase()) {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "duplicate service name: {name:?}"
+                )));
+            }
+            if svc.cmd.trim().is_empty() {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "service '{name}' cmd must not be empty"
+                )));
+            }
+            if let Some(cwd) = svc.cwd.as_deref() {
+                validate_safe_workspace_rel(cwd, "services[*].cwd")?;
+            }
+            for key in svc.env.keys() {
+                if is_protected_manifest_env_key(key) {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "service '{name}' env must not set protected key {key:?}"
+                    )));
+                }
+            }
+        }
+        for svc in &self.services {
+            let own = svc.name.trim().to_ascii_lowercase();
+            for dep in &svc.depends_on {
+                let dep_norm = dep.trim().to_ascii_lowercase();
+                if dep_norm == own || !service_names.contains(&dep_norm) {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "service '{}' dependsOn unknown or self service {:?}",
+                        svc.name, dep
+                    )));
+                }
+            }
+        }
+        for route in &self.routes {
+            let prefix = route.path_prefix.trim();
+            if !prefix.starts_with('/') || prefix.contains("..") || prefix.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "invalid route pathPrefix: {:?}",
+                    route.path_prefix
+                )));
+            }
+            let has_svc = route
+                .service
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let has_static = route
+                .static_dist
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (has_svc, has_static) {
+                (Some(svc_name), None) => {
+                    if !service_names.contains(&svc_name.to_ascii_lowercase()) {
+                        return Err(FictilCoreError::InvalidManifest(format!(
+                            "route '{prefix}' references unknown service {svc_name:?}"
+                        )));
+                    }
+                }
+                (None, Some(dist)) => {
+                    validate_safe_workspace_rel(dist, "routes[*].staticDist")?;
+                }
+                _ => {
+                    return Err(FictilCoreError::InvalidManifest(format!(
+                        "route '{prefix}' must specify exactly one of service or staticDist"
+                    )));
+                }
             }
         }
         if let Some(widget) = &self.widget {
             widget.validate()?;
+        }
+        if let Some(perms) = &self.declared_permissions {
+            perms.validate()?;
+        }
+        for trigger in &self.triggers {
+            trigger.validate()?;
+        }
+        if let Some(shutdown) = &self.shutdown {
+            if shutdown.graceful_close_timeout_sec == 0 || shutdown.graceful_close_timeout_sec > 60 {
+                return Err(FictilCoreError::InvalidManifest(format!(
+                    "shutdown.gracefulCloseTimeoutSec must be within 1..=60, got {}",
+                    shutdown.graceful_close_timeout_sec
+                )));
+            }
         }
         for req in &self.required_secrets {
             if let Some(ref alias) = req.byok_base_url_env {
@@ -456,9 +831,11 @@ impl FictilManifest {
             id: id.into(),
             name: name.into(),
             kind: AppKind::Web,
+            app_mode: AppMode::Source,
             runtimes: RuntimeSpec {
                 node: Some("22".into()),
                 python: None,
+                toolchains: BTreeMap::new(),
             },
             required_secrets: vec![],
             setup: vec![ManifestCommand {
@@ -479,11 +856,13 @@ impl FictilManifest {
                 cwd: Some(".".into()),
                 env: BTreeMap::new(),
             },
-            build: Some(BuildSpec {
-                cmd: "pnpm".into(),
-                args: vec!["build".into()],
-                static_dist: "dist".into(),
-            }),
+            build: Some(BuildSpec::static_web(
+                "pnpm",
+                vec!["build".into()],
+                "dist",
+            )),
+            services: vec![],
+            routes: vec![],
             readiness: ReadinessSpec::Http {
                 url: "http://127.0.0.1:{{PORT}}/".into(),
                 timeout_sec: 45,
@@ -494,6 +873,9 @@ impl FictilManifest {
                 title: name.into(),
             },
             widget: None,
+            declared_permissions: None,
+            triggers: vec![],
+            shutdown: None,
             userdata_paths: vec!["data".into(), "*.sqlite".into(), "*.db".into()],
             source: SourceMeta {
                 source_type: "template".into(),

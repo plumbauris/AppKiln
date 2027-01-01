@@ -223,6 +223,7 @@ fn make_manifest(id: &str, name: &str, cmd: &Path, args: Vec<String>, timeout_se
         id: id.into(),
         name: name.into(),
         kind: AppKind::Web,
+        app_mode: Default::default(),
         runtimes: RuntimeSpec::default(),
         required_secrets: vec![],
         setup: vec![],
@@ -233,6 +234,8 @@ fn make_manifest(id: &str, name: &str, cmd: &Path, args: Vec<String>, timeout_se
             env: BTreeMap::new(),
         },
         build: None,
+        services: vec![],
+        routes: vec![],
         readiness: ReadinessSpec::Http {
             url: "http://127.0.0.1:{{PORT}}/".into(),
             timeout_sec,
@@ -243,6 +246,9 @@ fn make_manifest(id: &str, name: &str, cmd: &Path, args: Vec<String>, timeout_se
             title: name.into(),
         },
         widget: None,
+        declared_permissions: None,
+        triggers: vec![],
+        shutdown: None,
         userdata_paths: vec!["data".into()],
         source: SourceMeta {
             source_type: "local".into(),

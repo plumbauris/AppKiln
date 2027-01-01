@@ -345,6 +345,7 @@ async fn win_userland_sandbox_resolves_managed_runtime_execs_and_terminates_tree
             &RuntimeSpec {
                 node: None,
                 python: Some("3.12".into()),
+                ..Default::default()
             },
             None,
         )

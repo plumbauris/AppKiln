@@ -1,9 +1,14 @@
 use crate::error::FictilCoreError;
 use crate::manifest::{AppKind, WidgetLayer, DEFAULT_WIDGET_HEIGHT, DEFAULT_WIDGET_OPACITY, DEFAULT_WIDGET_WIDTH};
+use crate::permissions::{
+    AppPermissionsRecord, CapabilitySet, GrantedFolder, IsolationLevel, NetworkAuditDecision,
+    NetworkAuditEvent, NetworkPolicy, MAX_NETWORK_AUDIT_EVENTS_PER_APP,
+};
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +46,8 @@ impl AppState {
 #[serde(rename_all = "camelCase")]
 pub struct AppRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_id: Option<String>,
     pub name: String,
     pub state: AppState,
     pub kind: AppKind,
@@ -117,7 +124,8 @@ impl RegistryDb {
                  shortcut_paths_json TEXT NOT NULL,
                  installed_tag TEXT,
                  created_at TEXT NOT NULL,
-                 updated_at TEXT NOT NULL
+                 updated_at TEXT NOT NULL,
+                 sync_id TEXT
              );
              CREATE TABLE IF NOT EXISTS widgets (
                  app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
@@ -130,19 +138,49 @@ impl RegistryDb {
                  layer TEXT NOT NULL DEFAULT 'desktop',
                  locked INTEGER NOT NULL DEFAULT 0,
                  opacity REAL NOT NULL DEFAULT 0.92
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS app_permissions (
+                 app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+                 isolation_level TEXT NOT NULL DEFAULT 'appcontainer',
+                 network_policy TEXT NOT NULL DEFAULT 'offline',
+                 allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+                 granted_folders_json TEXT NOT NULL DEFAULT '[]',
+                 capabilities_json TEXT NOT NULL DEFAULT '{}',
+                 appcontainer_sid TEXT,
+                 security_audit_json TEXT,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS network_audit_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                 timestamp TEXT NOT NULL,
+                 host TEXT NOT NULL,
+                 port INTEGER,
+                 decision TEXT NOT NULL,
+                 reason TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_network_audit_app_id
+                 ON network_audit_events(app_id, id DESC);",
         )?;
+        ensure_apps_sync_id_column(&conn)?;
         Ok(Self { conn })
     }
 
     pub fn upsert_app(&self, record: &AppRecord) -> Result<(), FictilCoreError> {
         let shortcut_paths_json = serde_json::to_string(&record.shortcut_paths)?;
         let sandbox_path = record.sandbox_path.to_string_lossy();
+        let sync_id = record
+            .sync_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         self.conn.execute(
             "INSERT INTO apps (
                  id, name, state, kind, sandbox_path, shortcut_paths_json,
-                 installed_tag, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 installed_tag, created_at, updated_at, sync_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name,
                  state = excluded.state,
@@ -150,7 +188,8 @@ impl RegistryDb {
                  sandbox_path = excluded.sandbox_path,
                  shortcut_paths_json = excluded.shortcut_paths_json,
                  installed_tag = excluded.installed_tag,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 sync_id = COALESCE(apps.sync_id, excluded.sync_id)",
             params![
                 record.id,
                 record.name,
@@ -161,6 +200,7 @@ impl RegistryDb {
                 record.installed_tag,
                 record.created_at,
                 record.updated_at,
+                sync_id,
             ],
         )?;
         Ok(())
@@ -171,7 +211,7 @@ impl RegistryDb {
             .conn
             .query_row(
                 "SELECT id, name, state, kind, sandbox_path, shortcut_paths_json,
-                        installed_tag, created_at, updated_at
+                        installed_tag, created_at, updated_at, sync_id
                  FROM apps WHERE id = ?1",
                 params![id],
                 row_to_app_record,
@@ -183,7 +223,7 @@ impl RegistryDb {
     pub fn list_apps(&self) -> Result<Vec<AppRecord>, FictilCoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, state, kind, sandbox_path, shortcut_paths_json,
-                    installed_tag, created_at, updated_at
+                    installed_tag, created_at, updated_at, sync_id
              FROM apps ORDER BY updated_at DESC, id ASC",
         )?;
         let rows = stmt.query_map([], row_to_app_record)?;
@@ -280,6 +320,189 @@ impl RegistryDb {
             .execute("DELETE FROM widgets WHERE app_id = ?1", params![app_id])?;
         Ok(())
     }
+
+    pub fn upsert_app_permissions(
+        &self,
+        record: &AppPermissionsRecord,
+    ) -> Result<(), FictilCoreError> {
+        let allowed_domains_json = serde_json::to_string(&record.allowed_domains)?;
+        let granted_folders_json = serde_json::to_string(&record.granted_folders)?;
+        let capabilities_json = serde_json::to_string(&record.capabilities)?;
+        self.conn.execute(
+            "INSERT INTO app_permissions (
+                 app_id, isolation_level, network_policy, allowed_domains_json,
+                 granted_folders_json, capabilities_json, appcontainer_sid,
+                 security_audit_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(app_id) DO UPDATE SET
+                 isolation_level = excluded.isolation_level,
+                 network_policy = excluded.network_policy,
+                 allowed_domains_json = excluded.allowed_domains_json,
+                 granted_folders_json = excluded.granted_folders_json,
+                 capabilities_json = excluded.capabilities_json,
+                 appcontainer_sid = excluded.appcontainer_sid,
+                 security_audit_json = excluded.security_audit_json,
+                 updated_at = excluded.updated_at",
+            params![
+                record.app_id,
+                record.isolation_level.as_db_str(),
+                record.network_policy.as_db_str(),
+                allowed_domains_json,
+                granted_folders_json,
+                capabilities_json,
+                record.appcontainer_sid,
+                record.security_audit_json,
+                record.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_app_permissions(
+        &self,
+        app_id: &str,
+    ) -> Result<Option<AppPermissionsRecord>, FictilCoreError> {
+        let record = self
+            .conn
+            .query_row(
+                "SELECT app_id, isolation_level, network_policy, allowed_domains_json,
+                        granted_folders_json, capabilities_json, appcontainer_sid,
+                        security_audit_json, updated_at
+                 FROM app_permissions WHERE app_id = ?1",
+                params![app_id],
+                row_to_app_permissions_record,
+            )
+            .optional()?;
+        Ok(record)
+    }
+
+    pub fn record_network_audit_event(
+        &self,
+        event: &NetworkAuditEvent,
+    ) -> Result<i64, FictilCoreError> {
+        self.conn.execute(
+            "INSERT INTO network_audit_events (
+                 app_id, timestamp, host, port, decision, reason
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                event.app_id,
+                event.timestamp,
+                event.host,
+                event.port.map(i64::from),
+                event.decision.as_db_str(),
+                event.reason,
+            ],
+        )?;
+        let inserted_id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM network_audit_events
+             WHERE app_id = ?1
+               AND id NOT IN (
+                   SELECT id FROM network_audit_events
+                   WHERE app_id = ?1
+                   ORDER BY id DESC
+                   LIMIT ?2
+               )",
+            params![event.app_id, MAX_NETWORK_AUDIT_EVENTS_PER_APP as i64],
+        )?;
+        Ok(inserted_id)
+    }
+
+    pub fn list_network_audit_events(
+        &self,
+        app_id: &str,
+        limit: usize,
+    ) -> Result<Vec<NetworkAuditEvent>, FictilCoreError> {
+        let capped = limit.clamp(1, MAX_NETWORK_AUDIT_EVENTS_PER_APP) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, app_id, timestamp, host, port, decision, reason
+             FROM network_audit_events
+             WHERE app_id = ?1
+             ORDER BY id DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![app_id, capped], row_to_network_audit_event)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}
+
+fn ensure_apps_sync_id_column(conn: &Connection) -> Result<(), FictilCoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(apps)")?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !cols.iter().any(|c| c.eq_ignore_ascii_case("sync_id")) {
+        conn.execute("ALTER TABLE apps ADD COLUMN sync_id TEXT", [])?;
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_sync_id
+         ON apps(sync_id) WHERE sync_id IS NOT NULL",
+        [],
+    )?;
+    let mut missing_stmt = conn.prepare(
+        "SELECT id FROM apps WHERE sync_id IS NULL OR TRIM(sync_id) = ''",
+    )?;
+    let missing_ids = missing_stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for app_id in missing_ids {
+        conn.execute(
+            "UPDATE apps SET sync_id = ?1 WHERE id = ?2",
+            params![Uuid::new_v4().to_string(), app_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn row_to_app_permissions_record(row: &Row<'_>) -> rusqlite::Result<AppPermissionsRecord> {
+    let iso_raw: String = row.get(1)?;
+    let net_raw: String = row.get(2)?;
+    let domains_raw: String = row.get(3)?;
+    let folders_raw: String = row.get(4)?;
+    let caps_raw: String = row.get(5)?;
+
+    let isolation_level = IsolationLevel::from_db_str(&iso_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e)))?;
+    let network_policy = NetworkPolicy::from_db_str(&net_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e)))?;
+    let allowed_domains: Vec<String> = serde_json::from_str(&domains_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, Type::Text, Box::new(e)))?;
+    let granted_folders: Vec<GrantedFolder> = serde_json::from_str(&folders_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(e)))?;
+    let capabilities: CapabilitySet = serde_json::from_str(&caps_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, Type::Text, Box::new(e)))?;
+
+    Ok(AppPermissionsRecord {
+        app_id: row.get(0)?,
+        isolation_level,
+        network_policy,
+        allowed_domains,
+        granted_folders,
+        capabilities,
+        appcontainer_sid: row.get(6)?,
+        security_audit_json: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn row_to_network_audit_event(row: &Row<'_>) -> rusqlite::Result<NetworkAuditEvent> {
+    let port_i: Option<i64> = row.get(4)?;
+    let decision_raw: String = row.get(5)?;
+    let decision = NetworkAuditDecision::from_db_str(&decision_raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, Type::Text, Box::new(e)))?;
+    Ok(NetworkAuditEvent {
+        id: row.get(0)?,
+        app_id: row.get(1)?,
+        timestamp: row.get(2)?,
+        host: row.get(3)?,
+        port: port_i.and_then(|p| u16::try_from(p).ok()),
+        decision,
+        reason: row.get(6)?,
+    })
 }
 
 fn row_to_widget_record(row: &Row<'_>) -> rusqlite::Result<WidgetRecord> {
@@ -332,6 +555,7 @@ fn row_to_app_record(row: &Row<'_>) -> rusqlite::Result<AppRecord> {
 
     Ok(AppRecord {
         id: row.get(0)?,
+        sync_id: row.get(9)?,
         name: row.get(1)?,
         state,
         kind,
@@ -377,6 +601,7 @@ mod tests {
 
         let app = AppRecord {
             id: "notes1".into(),
+            sync_id: None,
             name: "Notes Widget".into(),
             state: AppState::Installed,
             kind: AppKind::Web,

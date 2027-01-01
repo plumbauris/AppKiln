@@ -689,7 +689,7 @@ impl ManagedAppSupervisor {
         }
 
         let origin = match kind {
-            AppKind::Web => {
+            AppKind::Web | AppKind::Service => {
                 let port = handle.port.ok_or_else(|| {
                     format!("web app '{app_id}' launched without an allocated loopback port")
                 })?;
@@ -702,7 +702,7 @@ impl ManagedAppSupervisor {
                 }
                 Some(GatewayServer::app_origin(&app_id))
             }
-            AppKind::NativeGui => None,
+            AppKind::NativeGui | AppKind::Cli => None,
         };
 
         let adopt_res = {
@@ -725,8 +725,8 @@ impl ManagedAppSupervisor {
                     backend_watch_stop.clone(),
                 );
                 let serve_mode = match kind {
-                    AppKind::Web => ServeMode::DevServer,
-                    AppKind::NativeGui => ServeMode::NativeGui,
+                    AppKind::Web | AppKind::Service => ServeMode::DevServer,
+                    AppKind::NativeGui | AppKind::Cli => ServeMode::NativeGui,
                 };
                 let entry = ManagedAppEntry {
                     app_id: app_id.clone(),
@@ -1000,8 +1000,8 @@ impl ManagedAppSupervisor {
         // directly from fictil-gateway with zero dev-server child process.
         if !force_dev_mode && app_state == Some(AppState::Installed) && manifest.kind == AppKind::Web
         {
-            if let Some(build) = manifest.build.as_ref() {
-                if let Ok(dist_dir) = resolve_safe_static_dist(&sandbox_dir, &build.static_dist) {
+            if let Some(static_dist) = manifest.build.as_ref().and_then(|b| b.static_dist_trimmed()) {
+                if let Ok(dist_dir) = resolve_safe_static_dist(&sandbox_dir, static_dist) {
                     self.gateway
                         .set_route(app_id, UpstreamTarget::StaticDir { path: dist_dir })?;
                     let origin = GatewayServer::app_origin(app_id);
@@ -1101,7 +1101,7 @@ impl ManagedAppSupervisor {
         let _cancel_guard = self.register_in_flight_cancel(app_id, cancel.clone());
 
         let (origin, serve_mode) = match manifest.kind {
-            AppKind::Web => {
+            AppKind::Web | AppKind::Service => {
                 let Some(port) = handle.port else {
                     let _ = driver.terminate_tree(&handle.id).await;
                     return Err("web app launched without an allocated loopback port".into());
@@ -1115,7 +1115,7 @@ impl ManagedAppSupervisor {
                 }
                 (Some(GatewayServer::app_origin(app_id)), ServeMode::DevServer)
             }
-            AppKind::NativeGui => (None, ServeMode::NativeGui),
+            AppKind::NativeGui | AppKind::Cli => (None, ServeMode::NativeGui),
         };
 
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
@@ -1465,7 +1465,8 @@ impl ManagedAppSupervisor {
                 let has_static = manifest
                     .build
                     .as_ref()
-                    .is_some_and(|b| resolve_safe_static_dist(&sandbox_dir, &b.static_dist).is_ok());
+                    .and_then(|b| b.static_dist_trimmed())
+                    .is_some_and(|dist| resolve_safe_static_dist(&sandbox_dir, dist).is_ok());
                 Ok((
                     if has_static {
                         ServeMode::StaticDist
@@ -1519,9 +1520,12 @@ impl ManagedAppSupervisor {
             &build.args,
             ".",
         )?;
+        let Some(static_dist) = build.static_dist_trimmed() else {
+            return Err("app manifest build does not define staticDist".into());
+        };
         // Validate staticDist containment BEFORE executing build so untrusted manifests
         // cannot direct static serving outside workspace/.
-        validate_static_dist_target_lexical(&sandbox_dir, &build.static_dist)?;
+        validate_static_dist_target_lexical(&sandbox_dir, static_dist)?;
 
         let extra_env = self.load_app_extra_env(root, settings, app_id)?;
         let redactor = self.build_redactor_for_app(root, app_id);
@@ -1568,7 +1572,7 @@ impl ManagedAppSupervisor {
             return Ok(Err(msg));
         }
 
-        match resolve_safe_static_dist(&sandbox_dir, &build.static_dist) {
+        match resolve_safe_static_dist(&sandbox_dir, static_dist) {
             Ok(dist_dir) => Ok(Ok(dist_dir)),
             Err(err) => Ok(Err(redact_byok_token_patterns(&redactor.redact(&err)))),
         }
@@ -2435,8 +2439,8 @@ pub(crate) fn app_requires_backend(
         return true;
     }
     if app_state == Some(AppState::Installed) {
-        if let Some(build) = manifest.build.as_ref() {
-            if resolve_safe_static_dist(sandbox_dir, &build.static_dist).is_ok() {
+        if let Some(static_dist) = manifest.build.as_ref().and_then(|b| b.static_dist_trimmed()) {
+            if resolve_safe_static_dist(sandbox_dir, static_dist).is_ok() {
                 return false;
             }
         }
@@ -3438,11 +3442,11 @@ mod tests {
         fs::write(workspace.join("build.js"), "setTimeout(() => {}, 5000);\n").unwrap();
 
         let mut manifest = FictilManifest::sample_web(app_id, "Timeout Build");
-        manifest.build = Some(fictil_core::BuildSpec {
-            cmd: "node".into(),
-            args: vec!["build.js".into()],
-            static_dist: "dist".into(),
-        });
+        manifest.build = Some(fictil_core::BuildSpec::static_web(
+            "node",
+            vec!["build.js".into()],
+            "dist",
+        ));
 
         let gw = GatewayServer::start().await.unwrap();
         let gateway = Arc::new(GatewayHolder::new(gw));
@@ -3498,11 +3502,11 @@ mod tests {
         .unwrap();
 
         let mut manifest = FictilManifest::sample_web(app_id, "Stopped Build");
-        manifest.build = Some(fictil_core::BuildSpec {
-            cmd: "node".into(),
-            args: vec!["build.js".into()],
-            static_dist: "dist".into(),
-        });
+        manifest.build = Some(fictil_core::BuildSpec::static_web(
+            "node",
+            vec!["build.js".into()],
+            "dist",
+        ));
         fs::write(
             sandbox_dir.join("fictil.manifest.json"),
             serde_json::to_string_pretty(&manifest).unwrap(),

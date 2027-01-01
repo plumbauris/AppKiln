@@ -814,13 +814,27 @@ impl WorkspaceToolbox {
             }
         }
         if let Some(build) = &manifest.build {
-            let (_, rel) = self.policy.check_read_path(build.static_dist.as_str()).and_then(|_| {
-                self.policy.check_write_path_with_rel(build.static_dist.as_str())
-            })?;
-            if rel.as_os_str().is_empty() {
-                return Err(AgentError::PolicyDenied(
-                    "build.staticDist must not point to workspace root".into(),
-                ));
+            if let Some(static_dist) = build.static_dist_trimmed() {
+                let (_, rel) = self
+                    .policy
+                    .check_read_path(static_dist)
+                    .and_then(|_| self.policy.check_write_path_with_rel(static_dist))?;
+                if rel.as_os_str().is_empty() {
+                    return Err(AgentError::PolicyDenied(
+                        "build.staticDist must not point to workspace root".into(),
+                    ));
+                }
+            }
+            if let Some(output_binary) = build.output_binary_trimmed() {
+                let (_, rel) = self
+                    .policy
+                    .check_read_path(output_binary)
+                    .and_then(|_| self.policy.check_write_path_with_rel(output_binary))?;
+                if rel.as_os_str().is_empty() {
+                    return Err(AgentError::PolicyDenied(
+                        "build.outputBinary must not point to workspace root".into(),
+                    ));
+                }
             }
         }
 

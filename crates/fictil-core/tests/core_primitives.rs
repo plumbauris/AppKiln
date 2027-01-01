@@ -278,6 +278,7 @@ fn settings_and_registry_sqlite_wal_crud() {
 
     let mut rec = AppRecord {
         id: "a1b2c3d4".into(),
+        sync_id: None,
         name: "Demo".into(),
         state: AppState::Draft,
         kind: AppKind::Web,
@@ -469,4 +470,283 @@ fn json_loaders_accept_utf8_bom_prefixed_files() {
         FictilRoot::load_bootstrap(&bootstrap_path).unwrap(),
         Some(root_path)
     );
+}
+
+#[test]
+fn legacy_v01_to_v03_manifest_with_bom_deserializes_with_m8a_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let legacy_json = r#"{
+        "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+        "schemaVersion": 1,
+        "id": "legacy01",
+        "name": "Legacy Tool",
+        "kind": "web",
+        "runtimes": { "node": "22", "python": null },
+        "requiredSecrets": [],
+        "setup": [],
+        "start": { "cmd": "pnpm", "args": ["dev"] },
+        "build": { "cmd": "pnpm", "args": ["build"], "staticDist": "dist" },
+        "readiness": { "type": "http", "url": "http://127.0.0.1:{{PORT}}/", "timeoutSec": 30 },
+        "window": { "width": 1000, "height": 700, "title": "Legacy Tool" },
+        "userdataPaths": ["data"],
+        "source": { "type": "git", "url": "https://github.com/example/legacy", "importedAt": "2026-12-30T00:00:00Z" }
+    }"#;
+    let path = tmp.path().join("fictil.manifest.json");
+    std::fs::write(&path, format!("\u{feff}{legacy_json}")).unwrap();
+
+    let loaded = FictilManifest::load(&path).unwrap();
+    assert_eq!(loaded.app_mode, fictil_core::AppMode::Source);
+    assert!(loaded.services.is_empty());
+    assert!(loaded.routes.is_empty());
+    assert!(loaded.triggers.is_empty());
+    assert!(loaded.declared_permissions.is_none());
+    let build = loaded.build.as_ref().expect("build present");
+    assert_eq!(build.static_dist.as_deref(), Some("dist"));
+    assert_eq!(build.output_binary, None);
+    let tc = loaded.runtimes.effective_toolchains();
+    assert_eq!(tc.get("node").map(String::as_str), Some("22"));
+    assert!(!tc.contains_key("python"));
+}
+
+#[test]
+fn compiled_multi_service_manifest_validates_output_binary_routes_and_triggers() {
+    let mut manifest = FictilManifest::sample_web("gofull1", "Go Fullstack");
+    manifest.runtimes.node = None;
+    manifest.runtimes.toolchains.insert("go".into(), "1.24".into());
+    manifest.build = Some(fictil_core::BuildSpec {
+        cmd: "go".into(),
+        args: vec!["build".into(), "-o".into(), "bin/app.exe".into(), ".".into()],
+        static_dist: None,
+        output_binary: Some("bin/app.exe".into()),
+    });
+    manifest.services.push(fictil_core::ServiceSpec {
+        name: "api".into(),
+        cmd: "bin/app.exe".into(),
+        args: vec!["--port".into(), "{{PORT:api}}".into()],
+        cwd: Some(".".into()),
+        env: std::collections::BTreeMap::new(),
+        readiness: Some(fictil_core::ReadinessSpec::Http {
+            url: "http://127.0.0.1:{{PORT:api}}/health".into(),
+            timeout_sec: 15,
+        }),
+        depends_on: vec![],
+    });
+    manifest.routes.push(fictil_core::RouteRule {
+        path_prefix: "/api".into(),
+        service: Some("api".into()),
+        static_dist: None,
+        strip_prefix: false,
+    });
+    manifest.declared_permissions = Some(fictil_core::DeclaredPermissions {
+        isolation_level: fictil_core::IsolationLevel::AppContainer,
+        network_policy: fictil_core::NetworkPolicy::Allowlist,
+        allowed_domains: vec!["api.github.com".into(), "*.example.com".into()],
+        capabilities: fictil_core::CapabilitySet::default(),
+        file_associations: vec![".sqlite".into()],
+        oauth_schemes: vec!["fictil-demo".into()],
+    });
+    manifest.triggers.push(fictil_core::TriggerRule {
+        id: "open-sqlite".into(),
+        label: Some("Open SQLite DB".into()),
+        input: fictil_core::TriggerInputKind::FileExtensions {
+            extensions: vec![".sqlite".into(), ".db".into()],
+        },
+    });
+    manifest.shutdown = Some(fictil_core::ShutdownSpec {
+        graceful_close_timeout_sec: 5,
+    });
+    manifest.validate().unwrap();
+
+    // Reject build with neither staticDist nor outputBinary.
+    let mut bad_build = manifest.clone();
+    bad_build.build = Some(fictil_core::BuildSpec {
+        cmd: "go".into(),
+        args: vec![],
+        static_dist: None,
+        output_binary: None,
+    });
+    assert!(matches!(
+        bad_build.validate(),
+        Err(FictilCoreError::InvalidManifest(_))
+    ));
+
+    // Reject escaping outputBinary path.
+    let mut bad_bin = manifest.clone();
+    bad_bin.build.as_mut().unwrap().output_binary = Some("../outside.exe".into());
+    assert!(matches!(
+        bad_bin.validate(),
+        Err(FictilCoreError::InvalidManifest(_))
+    ));
+
+    // Reject route referencing unknown service.
+    let mut bad_route = manifest.clone();
+    bad_route.routes[0].service = Some("missing".into());
+    assert!(matches!(
+        bad_route.validate(),
+        Err(FictilCoreError::InvalidManifest(_))
+    ));
+
+    // Reject empty file-extension trigger.
+    let mut bad_trigger = manifest.clone();
+    bad_trigger.triggers[0].input = fictil_core::TriggerInputKind::FileExtensions {
+        extensions: vec![],
+    };
+    assert!(matches!(
+        bad_trigger.validate(),
+        Err(FictilCoreError::InvalidManifest(_))
+    ));
+}
+
+#[test]
+fn app_local_state_atomic_roundtrip_and_bom_tolerance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = FictilRoot::new(tmp.path().join("Fictil")).unwrap();
+    let state_path = root.try_app_local_state_path("demo1").unwrap();
+    assert_eq!(
+        state_path,
+        tmp.path()
+            .join("Fictil")
+            .join("sandboxes")
+            .join("demo1")
+            .join(".fictil")
+            .join("local-state.json")
+    );
+    assert_eq!(
+        fictil_core::AppLocalState::load_or_default(&state_path).unwrap(),
+        fictil_core::AppLocalState::default()
+    );
+
+    let mut state = fictil_core::AppLocalState::default();
+    state.driver_id = Some("win-appcontainer".into());
+    state.appcontainer_sid = Some("S-1-15-2-12345".into());
+    state.granted_folders.push(fictil_core::GrantedFolder {
+        path: r"D:\MyNotes".into(),
+        mode: fictil_core::FolderAccessMode::ReadWrite,
+    });
+    state.save(&state_path).unwrap();
+
+    let raw = std::fs::read_to_string(&state_path).unwrap();
+    std::fs::write(&state_path, format!("\u{feff}{raw}")).unwrap();
+    let loaded = fictil_core::AppLocalState::load_or_default(&state_path).unwrap();
+    assert_eq!(loaded, state);
+}
+
+#[test]
+fn registry_db_migrates_legacy_apps_sync_id_and_cascades_permissions_and_audit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("legacy_registry.db");
+
+    // Seed a legacy v0.1-v0.3 database without `sync_id`, `app_permissions`, or `network_audit_events`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE apps (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                state TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                sandbox_path TEXT NOT NULL,
+                shortcut_paths_json TEXT NOT NULL,
+                installed_tag TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO apps VALUES (
+                'legacy1', 'Legacy', 'installed', 'web', 'D:\\Fictil\\sandboxes\\legacy1',
+                '[]', 'v1', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z'
+            );",
+        )
+        .unwrap();
+    }
+
+    let db = RegistryDb::open(&db_path).unwrap();
+    let legacy = db.get_app("legacy1").unwrap().expect("migrated legacy app");
+    let assigned_sync_id = legacy.sync_id.clone().expect("sync_id backfilled");
+    assert!(!assigned_sync_id.is_empty());
+
+    // Re-opening preserves existing sync_id idempotently.
+    drop(db);
+    let db = RegistryDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.get_app("legacy1").unwrap().unwrap().sync_id.as_deref(),
+        Some(assigned_sync_id.as_str())
+    );
+
+    let perms = fictil_core::AppPermissionsRecord {
+        app_id: "legacy1".into(),
+        isolation_level: fictil_core::IsolationLevel::AppContainer,
+        network_policy: fictil_core::NetworkPolicy::Allowlist,
+        allowed_domains: vec!["api.github.com".into()],
+        granted_folders: vec![fictil_core::GrantedFolder {
+            path: r"D:\Notes".into(),
+            mode: fictil_core::FolderAccessMode::ReadOnly,
+        }],
+        capabilities: fictil_core::CapabilitySet::default(),
+        appcontainer_sid: Some("S-1-15-2-999".into()),
+        security_audit_json: Some(r#"{"risk":"low"}"#.into()),
+        updated_at: "2027-01-02T00:00:00Z".into(),
+    };
+    db.upsert_app_permissions(&perms).unwrap();
+    assert_eq!(db.get_app_permissions("legacy1").unwrap(), Some(perms));
+
+    // Verify ring-buffer retention cap (200 events per app).
+    for i in 0..205u32 {
+        db.record_network_audit_event(&fictil_core::NetworkAuditEvent {
+            id: 0,
+            app_id: "legacy1".into(),
+            timestamp: format!("2027-01-02T00:00:{:02}Z", i % 60),
+            host: format!("host-{i}.example.com"),
+            port: Some(443),
+            decision: fictil_core::NetworkAuditDecision::Blocked,
+            reason: Some("not in allowlist".into()),
+        })
+        .unwrap();
+    }
+    let events = db.list_network_audit_events("legacy1", 250).unwrap();
+    assert_eq!(events.len(), 200);
+    assert_eq!(events[0].host, "host-204.example.com");
+
+    // Deleting app cascades to both app_permissions and network_audit_events.
+    db.delete_app("legacy1").unwrap();
+    assert!(db.get_app_permissions("legacy1").unwrap().is_none());
+    assert!(db.list_network_audit_events("legacy1", 10).unwrap().is_empty());
+}
+
+#[test]
+fn portable_settings_strips_machine_local_paths_and_autostart() {
+    let mut settings = Settings::default();
+    settings.language = UiLanguage::ZhCn;
+    settings.download_dir = Some(r"D:\PrivateDownloads".into());
+    settings.autostart_enabled = true;
+    settings.skipped_update_version = Some("v0.3.0-beta.1".into());
+    settings.ai.providers.push(fictil_core::AiProviderProfile {
+        id: "claude-cli".into(),
+        display_name: "Claude Code CLI".into(),
+        protocol: AiProviderKind::ClaudeCli,
+        base_url: None,
+        cli_path: Some(r"C:\Users\alice\AppData\Roaming\npm\claude.cmd".into()),
+        secret_key_name: "CLAUDE_CLI_AUTH".into(),
+        retry_policy: fictil_core::AiRetryPolicy::DefaultTransient,
+        template_id: Some("claude-cli".into()),
+        models: vec![],
+    });
+
+    let portable = settings.to_portable();
+    assert_eq!(portable.language, UiLanguage::ZhCn);
+    let json = serde_json::to_string(&portable).unwrap();
+    assert!(!json.contains("PrivateDownloads"));
+    assert!(!json.contains("autostartEnabled"));
+    assert!(!json.contains("claude.cmd"));
+    assert!(!json.contains("skippedUpdateVersion"));
+}
+
+#[test]
+fn secret_vault_backend_dpapi_roundtrip() {
+    use fictil_core::{SecretVaultBackend, WinDpapiVault};
+    let vault = WinDpapiVault;
+    let plaintext = b"super-secret-payload-v04";
+    let ciphertext = vault.protect(plaintext).unwrap();
+    assert_ne!(ciphertext.as_slice(), plaintext);
+    let recovered = vault.unprotect(&ciphertext).unwrap();
+    assert_eq!(recovered.as_slice(), plaintext);
 }

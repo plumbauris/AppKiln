@@ -75,6 +75,7 @@ fn seed_app_sandbox(
     let now = "2026-12-30T00:00:00Z".to_string();
     db.upsert_app(&AppRecord {
         id: app_id.to_string(),
+        sync_id: None,
         name: name.to_string(),
         state,
         kind: manifest.kind,

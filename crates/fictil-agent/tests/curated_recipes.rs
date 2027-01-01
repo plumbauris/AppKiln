@@ -133,6 +133,7 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
         match recipe.kind {
             AppKind::Web => has_web = true,
             AppKind::NativeGui => has_native_gui = true,
+            AppKind::Cli | AppKind::Service => {}
         }
 
         assert!(!recipe.name_zh.trim().is_empty(), "empty name_zh on {}", recipe.id);

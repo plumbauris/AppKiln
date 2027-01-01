@@ -97,6 +97,8 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         let (tier, stack_hint) = match manifest.kind {
             AppKind::Web => (SupportTier::Tier1, "fictil-manifest-web"),
             AppKind::NativeGui => (SupportTier::Tier1NativeGui, "fictil-manifest-native-gui"),
+            AppKind::Cli => (SupportTier::Tier1NativeGui, "fictil-manifest-cli"),
+            AppKind::Service => (SupportTier::Tier1, "fictil-manifest-service"),
         };
         let mut stack = BTreeSet::new();
         stack.insert(stack_hint.to_string());

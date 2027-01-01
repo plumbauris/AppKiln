@@ -815,6 +815,107 @@ impl Settings {
         write_atomic(path, &bytes)?;
         Ok(())
     }
+
+    /// Projects this `Settings` into a machine-independent portable snapshot
+    /// safe for future cross-device sync (stripping machine-local paths such as
+    /// `download_dir`, `autostart_enabled`, `skipped_update_version`, and per-
+    /// provider local `cli_path`).
+    pub fn to_portable(&self) -> PortableSettings {
+        PortableSettings {
+            language: self.language,
+            mirror_preset: self.mirror_preset,
+            mirror_config: self.mirror_config.clone(),
+            ai: PortableAiConfig {
+                provider: self.ai.provider,
+                model: self.ai.model.clone(),
+                base_url: self.ai.base_url.clone(),
+                active_provider_id: self.ai.active_provider_id.clone(),
+                active_model_id: self.ai.active_model_id.clone(),
+                active_reasoning_level: self.ai.active_reasoning_level.clone(),
+                providers: self
+                    .ai
+                    .providers
+                    .iter()
+                    .map(|p| PortableAiProviderProfile {
+                        id: p.id.clone(),
+                        display_name: p.display_name.clone(),
+                        protocol: p.protocol,
+                        base_url: p.base_url.clone(),
+                        secret_key_name: p.secret_key_name.clone(),
+                        retry_policy: p.retry_policy,
+                        template_id: p.template_id.clone(),
+                        models: p.models.clone(),
+                    })
+                    .collect(),
+            },
+            inherit_system_proxy: self.inherit_system_proxy,
+            idle_exit_secs: self.idle_exit_secs,
+            tray_keep_alive: self.tray_keep_alive,
+            border_width_px: self.border_width_px,
+            border_visible: self.border_visible,
+            theme_mode: self.theme_mode,
+            pill_enabled: self.pill_enabled,
+            pill_auto_hide: self.pill_auto_hide,
+            pill_hotkey: self.pill_hotkey.clone(),
+            auto_tile_companion: self.auto_tile_companion,
+            auto_update_enabled: self.auto_update_enabled,
+            update_channel: self.update_channel,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PortableAiProviderProfile {
+    pub id: String,
+    pub display_name: String,
+    pub protocol: AiProviderKind,
+    pub base_url: Option<String>,
+    pub secret_key_name: String,
+    pub retry_policy: AiRetryPolicy,
+    pub template_id: Option<String>,
+    pub models: Vec<AiModelEntry>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PortableAiConfig {
+    pub provider: AiProviderKind,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub active_provider_id: String,
+    pub active_model_id: String,
+    pub active_reasoning_level: Option<String>,
+    pub providers: Vec<PortableAiProviderProfile>,
+}
+
+/// Cross-device portable subset of `Settings`, excluding machine-local fields
+/// (`download_dir`, `autostart_enabled`, `skipped_update_version`, `cli_path`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PortableSettings {
+    pub language: UiLanguage,
+    pub mirror_preset: MirrorPreset,
+    pub mirror_config: MirrorConfig,
+    pub ai: PortableAiConfig,
+    pub inherit_system_proxy: bool,
+    pub idle_exit_secs: u64,
+    pub tray_keep_alive: bool,
+    pub border_width_px: u32,
+    pub border_visible: bool,
+    pub theme_mode: ThemeMode,
+    pub pill_enabled: bool,
+    pub pill_auto_hide: bool,
+    pub pill_hotkey: String,
+    pub auto_tile_companion: bool,
+    pub auto_update_enabled: bool,
+    pub update_channel: UpdateChannel,
+}
+
+impl Default for PortableSettings {
+    fn default() -> Self {
+        Settings::default().to_portable()
+    }
 }
 
 /// Validates and normalizes an optional skipped update version string.

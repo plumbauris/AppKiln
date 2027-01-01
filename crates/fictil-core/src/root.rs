@@ -63,18 +63,7 @@ impl FictilRoot {
         }
 
         let mut comps = path.components();
-        let is_verbatim = match (comps.next(), comps.next()) {
-            (Some(Component::Prefix(prefix)), Some(Component::RootDir))
-                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
-            {
-                matches!(prefix.kind(), Prefix::VerbatimDisk(_))
-            }
-            _ => {
-                return Err(FictilCoreError::InvalidRootPath(format!(
-                    "path must start with a Windows drive prefix and root separator: {raw}"
-                )));
-            }
-        };
+        let is_verbatim = validate_platform_root_prefix(&mut comps, raw)?;
         for comp in comps {
             match comp {
                 Component::Normal(seg) => {
@@ -200,6 +189,13 @@ impl FictilRoot {
         Ok(self.try_sandbox_dir(app_id)?.join(".fictil").join("logs"))
     }
 
+    pub fn try_app_local_state_path(&self, app_id: &str) -> Result<PathBuf, FictilCoreError> {
+        Ok(self
+            .try_sandbox_dir(app_id)?
+            .join(".fictil")
+            .join("local-state.json"))
+    }
+
     pub fn ensure_layout(&self) -> Result<(), FictilCoreError> {
         for dir in [
             self.root.clone(),
@@ -273,6 +269,34 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), std::io::Erro
     }
 
     Ok(())
+}
+
+fn validate_platform_root_prefix<'a>(
+    comps: &mut std::path::Components<'a>,
+    raw: &str,
+) -> Result<bool, FictilCoreError> {
+    #[cfg(windows)]
+    {
+        match (comps.next(), comps.next()) {
+            (Some(Component::Prefix(prefix)), Some(Component::RootDir))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+            {
+                Ok(matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+            }
+            _ => Err(FictilCoreError::InvalidRootPath(format!(
+                "path must start with a Windows drive prefix and root separator: {raw}"
+            ))),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match comps.next() {
+            Some(Component::RootDir) => Ok(false),
+            _ => Err(FictilCoreError::InvalidRootPath(format!(
+                "path must start with a root separator: {raw}"
+            ))),
+        }
+    }
 }
 
 fn is_fixed_drive(drive_root: &str) -> bool {

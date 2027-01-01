@@ -552,6 +552,7 @@ impl DaemonHandler {
         let now = current_utc_rfc3339();
         let record = AppRecord {
             id: imported.app_id.clone(),
+            sync_id: None,
             name: imported.name.clone(),
             state: AppState::Importing,
             kind: initial_kind,
@@ -2548,8 +2549,8 @@ impl DaemonHandler {
             .supervisor
             .current_serve_mode(&app_id)
             .unwrap_or(match manifest.kind {
-                AppKind::NativeGui => ServeMode::NativeGui,
-                AppKind::Web => ServeMode::DevServer,
+                AppKind::NativeGui | AppKind::Cli => ServeMode::NativeGui,
+                AppKind::Web | AppKind::Service => ServeMode::DevServer,
             });
         let browser_errors = self.window_hub.get_browser_errors(&app_id, false);
         let latest_picked = self.window_hub.get_picked_element(&app_id);
@@ -2627,8 +2628,8 @@ impl DaemonHandler {
             .supervisor
             .current_serve_mode(&app_id)
             .unwrap_or(match manifest.kind {
-                AppKind::NativeGui => ServeMode::NativeGui,
-                AppKind::Web => ServeMode::DevServer,
+                AppKind::NativeGui | AppKind::Cli => ServeMode::NativeGui,
+                AppKind::Web | AppKind::Service => ServeMode::DevServer,
             });
         let redact = |text: &str| self.supervisor.redact_text(&root, &app_id, text);
         if let Some(ref mut elem) = picked_element {
@@ -3446,6 +3447,7 @@ impl DaemonHandler {
             .collect();
         let updated_record = AppRecord {
             id: app_record.id.clone(),
+            sync_id: app_record.sync_id.clone(),
             name: display_name,
             state: AppState::Installed,
             kind: manifest.kind,
@@ -4867,11 +4869,11 @@ fn placeholder_manifest(app: &AppRecord) -> FictilManifest {
         env: BTreeMap::new(),
     };
     manifest.readiness = match app.kind {
-        AppKind::Web => ReadinessSpec::Http {
+        AppKind::Web | AppKind::Service => ReadinessSpec::Http {
             url: "http://127.0.0.1:{{PORT}}/".into(),
             timeout_sec: 15,
         },
-        AppKind::NativeGui => ReadinessSpec::Window { timeout_sec: 15 },
+        AppKind::NativeGui | AppKind::Cli => ReadinessSpec::Window { timeout_sec: 15 },
     };
     manifest.window = WindowSpec {
         width: 960,
@@ -5176,6 +5178,7 @@ fn make_on_ready_callback(registry: Arc<StdMutex<RegistryDb>>) -> OnReadyCallbac
             .unwrap_or_else(|| now.clone());
         let record = AppRecord {
             id: manifest.id.clone(),
+            sync_id: None,
             name: manifest.name.clone(),
             state: AppState::Draft,
             kind: manifest.kind,
@@ -5916,6 +5919,7 @@ mod tests {
             guard
                 .upsert_app(&AppRecord {
                     id: "secret-app".into(),
+                    sync_id: None,
                     name: "Secret App".into(),
                     state: AppState::Importing,
                     kind: AppKind::Web,
@@ -6268,6 +6272,7 @@ mod tests {
                 guard
                     .upsert_app(&AppRecord {
                         id: id.into(),
+                        sync_id: None,
                         name: name.into(),
                         state: AppState::Installed,
                         kind: AppKind::Web,
@@ -6504,6 +6509,7 @@ mod tests {
             guard
                 .upsert_app(&AppRecord {
                     id: "desk-note".into(),
+                    sync_id: None,
                     name: "Desk Note".into(),
                     state: AppState::Installed,
                     kind: AppKind::Web,
@@ -6517,6 +6523,7 @@ mod tests {
             guard
                 .upsert_app(&AppRecord {
                     id: "native-tool".into(),
+                    sync_id: None,
                     name: "Native Tool".into(),
                     state: AppState::Installed,
                     kind: AppKind::NativeGui,

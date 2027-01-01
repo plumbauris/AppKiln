@@ -1578,11 +1578,11 @@ const DEFAULT_USERDATA_PATHS: &[&str] = &["data", "*.sqlite", "*.db"];
 
 fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> FictilManifest {
     let readiness = match kind {
-        AppKind::Web => ReadinessSpec::Http {
+        AppKind::Web | AppKind::Service => ReadinessSpec::Http {
             url: "http://127.0.0.1:{{PORT}}/".into(),
             timeout_sec: 45,
         },
-        AppKind::NativeGui => ReadinessSpec::Window { timeout_sec: 30 },
+        AppKind::NativeGui | AppKind::Cli => ReadinessSpec::Window { timeout_sec: 30 },
     };
     FictilManifest {
         schema: "https://fictil.dev/schemas/manifest-v1.json".into(),
@@ -1590,6 +1590,7 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> FictilManifest 
         id: imported.app_id.clone(),
         name: imported.name.clone(),
         kind,
+        app_mode: Default::default(),
         runtimes: RuntimeSpec::default(),
         required_secrets: vec![],
         setup: vec![],
@@ -1600,6 +1601,8 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> FictilManifest 
             env: BTreeMap::new(),
         },
         build: None,
+        services: vec![],
+        routes: vec![],
         readiness,
         window: WindowSpec {
             width: 1180,
@@ -1607,6 +1610,9 @@ fn bootstrap_manifest(imported: &ImportResult, kind: AppKind) -> FictilManifest 
             title: imported.name.clone(),
         },
         widget: None,
+        declared_permissions: None,
+        triggers: vec![],
+        shutdown: None,
         userdata_paths: DEFAULT_USERDATA_PATHS.iter().map(|s| (*s).into()).collect(),
         source: imported.source_meta.clone(),
     }
