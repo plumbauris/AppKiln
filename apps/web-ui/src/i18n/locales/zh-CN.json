@@ -542,7 +542,7 @@
     "setActiveModel": "设为当前模型",
     "moveModelUp": "上移",
     "moveModelDown": "下移",
-    "dragToReorder": "拖拽调整顺序",
+    "dragToReorder": "拖拽或聚焦后按 ↑ / ↓ 调整顺序",
     "expandModelDetails": "展开模型参数",
     "collapseModelDetails": "收起模型参数",
     "deleteModel": "移除模型",

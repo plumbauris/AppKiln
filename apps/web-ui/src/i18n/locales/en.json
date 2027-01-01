@@ -542,7 +542,7 @@
     "setActiveModel": "Set active model",
     "moveModelUp": "Move up",
     "moveModelDown": "Move down",
-    "dragToReorder": "Drag to reorder",
+    "dragToReorder": "Drag or press ↑ / ↓ to reorder",
     "expandModelDetails": "Expand model details",
     "collapseModelDetails": "Collapse model details",
     "deleteModel": "Remove model",

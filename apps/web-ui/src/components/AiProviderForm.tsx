@@ -6,7 +6,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ChevronUpIcon,
   CloseIcon,
   EyeIcon,
   GripIcon,
@@ -423,7 +422,7 @@ export function AiProviderForm({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
-  const moveBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const lastResetTokenRef = useRef(resetToken);
   const isDirtyRef = useRef(false);
   const lastSyncedAiSnapshotRef = useRef<string>(
@@ -950,7 +949,7 @@ export function AiProviderForm({
   function handleMoveModel(
     fromIndex: number,
     toIndex: number,
-    sourceControl?: "up" | "down",
+    keepFocusOnHandle = false,
   ) {
     if (!selectedProvider) return;
     if (
@@ -975,16 +974,10 @@ export function AiProviderForm({
     setReorderAnnouncement(
       `${movedModel.displayName || movedModel.id || t("aiSettings.catalogTitle")} -> ${toIndex + 1} / ${reordered.length}`,
     );
-    if (sourceControl) {
-      const hitTop = sourceControl === "up" && toIndex === 0;
-      const hitBottom =
-        sourceControl === "down" && toIndex === reordered.length - 1;
-      if (hitTop || hitBottom) {
-        const nextBtnKey = `${movedModel._uid}:${hitTop ? "down" : "up"}`;
-        queueMicrotask(() => {
-          moveBtnRefs.current.get(nextBtnKey)?.focus();
-        });
-      }
+    if (keepFocusOnHandle) {
+      queueMicrotask(() => {
+        dragHandleRefs.current.get(movedModel._uid)?.focus();
+      });
     }
     markDirty();
   }
@@ -2111,12 +2104,27 @@ export function AiProviderForm({
                         {isActiveModel && <CheckIcon className="h-3.5 w-3.5" />}
                       </button>
 
-                      {/* Drag Handle */}
-                      <span
+                      {/* Drag & Keyboard Reorder Handle */}
+                      <button
+                        ref={(el) => {
+                          if (el) dragHandleRefs.current.set(model._uid, el);
+                          else dragHandleRefs.current.delete(model._uid);
+                        }}
+                        type="button"
+                        aria-label={t("aiSettings.dragToReorder")}
                         title={t("aiSettings.dragToReorder")}
                         onPointerDown={() => setDragArmedUid(model._uid)}
                         onPointerUp={() => setDragArmedUid(null)}
-                        className="inline-flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded active:cursor-grabbing"
+                        onKeyDown={(e) => {
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            handleMoveModel(index, index - 1, true);
+                          } else if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            handleMoveModel(index, index + 1, true);
+                          }
+                        }}
+                        className="inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] active:cursor-grabbing"
                         style={{
                           color: "var(--kiln-ink-muted)",
                           touchAction: "none",
@@ -2125,7 +2133,7 @@ export function AiProviderForm({
                         }}
                       >
                         <GripIcon className="h-3.5 w-3.5" />
-                      </span>
+                      </button>
 
                       {/* Model ID & Display Name Inputs */}
                       <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -2170,40 +2178,8 @@ export function AiProviderForm({
                         />
                       </div>
 
-                      {/* Accessible move up/down, expand, delete controls */}
+                      {/* Expand & Delete controls */}
                       <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          ref={(el) => {
-                            const key = `${model._uid}:up`;
-                            if (el) moveBtnRefs.current.set(key, el);
-                            else moveBtnRefs.current.delete(key);
-                          }}
-                          type="button"
-                          disabled={index === 0}
-                          aria-label={t("aiSettings.moveModelUp")}
-                          title={t("aiSettings.moveModelUp")}
-                          onClick={() => handleMoveModel(index, index - 1, "up")}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-35"
-                          style={{ color: "var(--kiln-ink-muted)" }}
-                        >
-                          <ChevronUpIcon className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          ref={(el) => {
-                            const key = `${model._uid}:down`;
-                            if (el) moveBtnRefs.current.set(key, el);
-                            else moveBtnRefs.current.delete(key);
-                          }}
-                          type="button"
-                          disabled={index === selectedProvider.models.length - 1}
-                          aria-label={t("aiSettings.moveModelDown")}
-                          title={t("aiSettings.moveModelDown")}
-                          onClick={() => handleMoveModel(index, index + 1, "down")}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-35"
-                          style={{ color: "var(--kiln-ink-muted)" }}
-                        >
-                          <ChevronDownIcon className="h-3.5 w-3.5" />
-                        </button>
                         <button
                           type="button"
                           aria-expanded={isExpanded}
@@ -2227,9 +2203,9 @@ export function AiProviderForm({
                           style={{ color: "var(--kiln-ink)" }}
                         >
                           {isExpanded ? (
-                            <ChevronUpIcon className="h-4 w-4" />
-                          ) : (
                             <ChevronDownIcon className="h-4 w-4" />
+                          ) : (
+                            <ChevronRightIcon className="h-4 w-4" />
                           )}
                         </button>
                         <button
