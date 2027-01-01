@@ -1,9 +1,15 @@
 use crate::error::AgentError;
 use crate::policy::{is_reparse_or_symlink, normalize_win_segment};
 use crate::recipes::{find_curated_recipe, CuratedRecipeInfo};
-use fictil_core::{validate_app_id, AppKind, FictilManifest, FictilRoot, MirrorConfig, SourceMeta};
+use fictil_core::manifest::{MANIFEST_SCHEMA_URL, MANIFEST_SCHEMA_VERSION};
+use fictil_core::{
+    validate_app_id, AppKind, AppMode, DeclaredPermissions, FictilManifest, FictilRoot,
+    ManifestCommand, MirrorConfig, ReadinessSpec, RuntimeSpec, ShutdownSpec, SourceMeta,
+    WindowSpec,
+};
+use fictil_host::{ensure_app_icon, inspect_pe_file, PeMetadata, PeSubsystem};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +43,11 @@ pub enum ImportSource {
     ZipFile { path: PathBuf },
     Template { template_id: String },
     Recipe { recipe_id: String },
+    PortableExe {
+        path: PathBuf,
+        #[serde(default)]
+        wrap_cli_with_web_shell: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +274,7 @@ pub async fn import_source_with_options(
     inherit_system_proxy: bool,
 ) -> Result<ImportResult, AgentError> {
     // Validate source inputs before allocating any sandbox directory on disk.
-    let (validated_git, template_ref, recipe_ref) = match source {
+    let (validated_git, template_ref, recipe_ref, portable_pe_meta) = match source {
         ImportSource::GitUrl { url } => {
             if git_exe.as_os_str().is_empty() {
                 return Err(AgentError::InvalidConfig(
@@ -272,19 +283,19 @@ pub async fn import_source_with_options(
             }
             let validated = validate_git_url(url)?;
             let clone_url = resolve_git_clone_url(&validated, mirror_config)?;
-            (Some((validated, clone_url)), None, None)
+            (Some((validated, clone_url)), None, None, None)
         }
         ImportSource::LocalDir { path } => {
             validate_local_dir_root(path)?;
-            (None, None, None)
+            (None, None, None, None)
         }
         ImportSource::ZipFile { path } => {
             validate_zip_file_path(path)?;
-            (None, None, None)
+            (None, None, None, None)
         }
         ImportSource::Template { template_id } => {
             let tpl = find_template(template_id)?;
-            (None, Some(tpl), None)
+            (None, Some(tpl), None, None)
         }
         ImportSource::Recipe { recipe_id } => {
             if git_exe.as_os_str().is_empty() {
@@ -295,7 +306,16 @@ pub async fn import_source_with_options(
             let (recipe, manifest) = find_curated_recipe(recipe_id)?;
             let validated = validate_git_url(&recipe.repo_url)?;
             let clone_url = resolve_git_clone_url(&validated, mirror_config)?;
-            (Some((validated, clone_url)), None, Some((recipe, manifest)))
+            (
+                Some((validated, clone_url)),
+                None,
+                Some((recipe, manifest)),
+                None,
+            )
+        }
+        ImportSource::PortableExe { path, .. } => {
+            let pe_meta = validate_portable_exe_path(path)?;
+            (None, None, None, Some(pe_meta))
         }
     };
 
@@ -401,6 +421,28 @@ pub async fn import_source_with_options(
                 inherit_system_proxy,
             )
             .await?
+        }
+        ImportSource::PortableExe {
+            path,
+            wrap_cli_with_web_shell,
+        } => {
+            let pe_meta = portable_pe_meta.expect("validated above");
+            let meta = SourceMeta {
+                source_type: "portable_exe".into(),
+                url: None,
+                imported_at,
+            };
+            let app_name = materialize_portable_exe(
+                path,
+                &pe_meta,
+                *wrap_cli_with_web_shell,
+                &app_id,
+                trimmed_preferred.as_deref(),
+                &meta,
+                &sandbox_dir,
+                &workspace_dir,
+            )?;
+            (app_name, meta)
         }
     };
 
@@ -1299,6 +1341,530 @@ fn derive_name_from_zip_path(path: &Path, fallback: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback)
         .to_string()
+}
+
+fn validate_portable_exe_path(path: &Path) -> Result<PeMetadata, AgentError> {
+    if path.as_os_str().is_empty() {
+        return Err(AgentError::InvalidConfig(
+            "portable executable path must not be empty".into(),
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() != Some("exe") {
+        return Err(AgentError::InvalidConfig(format!(
+            "portable executable must be a .exe file: {}",
+            path.display()
+        )));
+    }
+    let meta = inspect_pe_file(path).map_err(|e| {
+        AgentError::InvalidConfig(format!("failed to inspect portable executable: {e}"))
+    })?;
+    if meta.requires_admin {
+        return Err(AgentError::PolicyDenied(format!(
+            "executable '{}' declares requireAdministrator / highestAvailable; Fictil zero-privilege sandboxes do not run UAC-elevated installers or admin binaries",
+            meta.file_name
+        )));
+    }
+    Ok(meta)
+}
+
+fn sanitize_portable_exe_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("app.exe");
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !cleaned.to_ascii_lowercase().ends_with(".exe") {
+        cleaned.push_str(".exe");
+    }
+    if cleaned.len() <= 4 || cleaned.starts_with('.') {
+        "app.exe".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_portable_exe(
+    src_exe_path: &Path,
+    pe_meta: &PeMetadata,
+    wrap_cli_with_web_shell: bool,
+    app_id: &str,
+    preferred_name: Option<&str>,
+    source_meta: &SourceMeta,
+    sandbox_dir: &Path,
+    workspace_dir: &Path,
+) -> Result<String, AgentError> {
+    let exe_name = sanitize_portable_exe_filename(&pe_meta.file_name);
+    let dst_exe_path = workspace_dir.join(&exe_name);
+    fs::copy(src_exe_path, &dst_exe_path).map_err(|e| {
+        AgentError::ToolExecution(format!(
+            "failed to copy portable executable into sandbox workspace: {e}"
+        ))
+    })?;
+
+    let app_name = preferred_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| derive_name_from_zip_path(src_exe_path, app_id));
+
+    // Extract embedded Win32 PE icon immediately if present (falls back cleanly for CLI tools).
+    let _ = ensure_app_icon(sandbox_dir, app_id, &app_name, None);
+
+    let use_cli_web_shell = wrap_cli_with_web_shell && pe_meta.subsystem == PeSubsystem::Console;
+    let manifest = if use_cli_web_shell {
+        let shell_dir = workspace_dir.join("shell");
+        fs::create_dir_all(&shell_dir).map_err(|e| {
+            AgentError::ToolExecution(format!("failed to create CLI Web shell directory: {e}"))
+        })?;
+        let server_mjs = build_cli_web_shell_server_mjs(&exe_name, &app_name, &pe_meta.sha256);
+        let index_html = build_cli_web_shell_index_html(&exe_name, &app_name, &pe_meta.sha256);
+        fs::write(shell_dir.join("server.mjs"), server_mjs.as_bytes()).map_err(|e| {
+            AgentError::ToolExecution(format!("failed to write shell/server.mjs: {e}"))
+        })?;
+        fs::write(shell_dir.join("index.html"), index_html.as_bytes()).map_err(|e| {
+            AgentError::ToolExecution(format!("failed to write shell/index.html: {e}"))
+        })?;
+
+        FictilManifest {
+            schema: MANIFEST_SCHEMA_URL.into(),
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: app_id.to_string(),
+            name: app_name.clone(),
+            kind: AppKind::Web,
+            app_mode: AppMode::Source,
+            runtimes: RuntimeSpec {
+                node: Some("22".into()),
+                python: None,
+                toolchains: BTreeMap::new(),
+            },
+            required_secrets: Vec::new(),
+            setup: Vec::new(),
+            start: ManifestCommand {
+                cmd: "node".into(),
+                args: vec!["shell/server.mjs".into()],
+                cwd: None,
+                env: BTreeMap::new(),
+            },
+            build: None,
+            services: Vec::new(),
+            routes: Vec::new(),
+            readiness: ReadinessSpec::Http {
+                url: "http://127.0.0.1:{{PORT}}/api/info".into(),
+                timeout_sec: 20,
+            },
+            window: WindowSpec {
+                width: 980,
+                height: 680,
+                title: app_name.clone(),
+            },
+            widget: None,
+            declared_permissions: Some(DeclaredPermissions::default()),
+            triggers: Vec::new(),
+            shutdown: Some(ShutdownSpec {
+                graceful_close_timeout_sec: 5,
+            }),
+            userdata_paths: Vec::new(),
+            source: source_meta.clone(),
+        }
+    } else {
+        let kind = match pe_meta.subsystem {
+            PeSubsystem::Console => AppKind::Cli,
+            PeSubsystem::Gui | PeSubsystem::Unknown => AppKind::NativeGui,
+        };
+        FictilManifest {
+            schema: MANIFEST_SCHEMA_URL.into(),
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: app_id.to_string(),
+            name: app_name.clone(),
+            kind,
+            app_mode: AppMode::PrebuiltExe,
+            runtimes: RuntimeSpec::default(),
+            required_secrets: Vec::new(),
+            setup: Vec::new(),
+            start: ManifestCommand {
+                cmd: format!("./{exe_name}"),
+                args: Vec::new(),
+                cwd: None,
+                env: BTreeMap::new(),
+            },
+            build: None,
+            services: Vec::new(),
+            routes: Vec::new(),
+            readiness: ReadinessSpec::Window { timeout_sec: 15 },
+            window: WindowSpec {
+                width: 1024,
+                height: 700,
+                title: app_name.clone(),
+            },
+            widget: None,
+            declared_permissions: Some(DeclaredPermissions::default()),
+            triggers: Vec::new(),
+            shutdown: Some(ShutdownSpec {
+                graceful_close_timeout_sec: 5,
+            }),
+            userdata_paths: Vec::new(),
+            source: source_meta.clone(),
+        }
+    };
+
+    manifest.validate().map_err(|e| {
+        AgentError::ToolExecution(format!("generated portable exe manifest is invalid: {e}"))
+    })?;
+    manifest
+        .save(&workspace_dir.join("fictil.manifest.json"))
+        .map_err(|e| {
+            AgentError::ToolExecution(format!("failed to save workspace manifest: {e}"))
+        })?;
+    manifest
+        .save(&sandbox_dir.join("fictil.manifest.json"))
+        .map_err(|e| {
+            AgentError::ToolExecution(format!("failed to save sandbox manifest: {e}"))
+        })?;
+
+    Ok(app_name)
+}
+
+/// Generates a zero-dependency, zero-shell-interpolation Node.js Web GUI server
+/// that wraps a Console CLI `.exe` via `spawn(exePath, argsArray, { shell: false })`.
+fn build_cli_web_shell_server_mjs(exe_name: &str, app_name: &str, sha256: &str) -> String {
+    let exe_json = serde_json::to_string(exe_name).unwrap_or_else(|_| "\"app.exe\"".into());
+    let name_json = serde_json::to_string(app_name).unwrap_or_else(|_| "\"CLI Tool\"".into());
+    let sha_json = serde_json::to_string(sha256).unwrap_or_else(|_| "\"\"".into());
+
+    format!(
+        r#"import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {{ spawn }} from 'node:child_process';
+import {{ fileURLToPath }} from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const WORKSPACE_DIR = path.resolve(__dirname, '..');
+const EXE_NAME = {exe_json};
+const APP_NAME = {name_json};
+const EXE_SHA256 = {sha_json};
+const EXE_PATH = path.resolve(WORKSPACE_DIR, EXE_NAME);
+const INDEX_HTML_PATH = path.join(__dirname, 'index.html');
+const PORT = Number(process.env.PORT || 0);
+const MAX_ARGS = 64;
+const MAX_ARG_LEN = 4096;
+const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const EXEC_TIMEOUT_MS = 60_000;
+
+function readJsonBody(req, maxBytes = 256 * 1024) {{
+  return new Promise((resolve, reject) => {{
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {{
+      size += chunk.length;
+      if (size > maxBytes) {{
+        reject(new Error('request body too large'));
+        req.destroy();
+        return;
+      }}
+      chunks.push(chunk);
+    }});
+    req.on('end', () => {{
+      try {{
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {{}});
+      }} catch (err) {{
+        reject(new Error('invalid JSON payload'));
+      }}
+    }});
+    req.on('error', reject);
+  }});
+}}
+
+function validateArgs(rawArgs) {{
+  if (!Array.isArray(rawArgs)) {{
+    throw new Error('args must be an array of strings');
+  }}
+  if (rawArgs.length > MAX_ARGS) {{
+    throw new Error(`too many arguments (max ${{MAX_ARGS}})`);
+  }}
+  return rawArgs.map((item, idx) => {{
+    if (typeof item !== 'string') {{
+      throw new Error(`argument #${{idx}} must be a string`);
+    }}
+    if (item.length > MAX_ARG_LEN) {{
+      throw new Error(`argument #${{idx}} exceeds ${{MAX_ARG_LEN}} characters`);
+    }}
+    if (item.includes('\0')) {{
+      throw new Error(`argument #${{idx}} contains NUL byte`);
+    }}
+    return item;
+  }});
+}}
+
+function runCliBinary(args) {{
+  return new Promise((resolve) => {{
+    const started = Date.now();
+    // Strict zero-shell-interpolation invocation (`shell: false`).
+    const child = spawn(EXE_PATH, args, {{
+      cwd: WORKSPACE_DIR,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }});
+
+    const outChunks = [];
+    const errChunks = [];
+    let outLen = 0;
+    let errLen = 0;
+    let timedOut = false;
+
+    const timer = setTimeout(() => {{
+      timedOut = true;
+      try {{
+        child.kill();
+      }} catch {{}}
+    }}, EXEC_TIMEOUT_MS);
+
+    child.stdout.on('data', (chunk) => {{
+      if (outLen < MAX_OUTPUT_BYTES) {{
+        const slice = chunk.subarray(0, MAX_OUTPUT_BYTES - outLen);
+        outChunks.push(slice);
+        outLen += slice.length;
+      }}
+    }});
+
+    child.stderr.on('data', (chunk) => {{
+      if (errLen < MAX_OUTPUT_BYTES) {{
+        const slice = chunk.subarray(0, MAX_OUTPUT_BYTES - errLen);
+        errChunks.push(slice);
+        errLen += slice.length;
+      }}
+    }});
+
+    child.on('error', (err) => {{
+      clearTimeout(timer);
+      resolve({{
+        exitCode: -1,
+        stdout: '',
+        stderr: String(err?.message || err),
+        timedOut,
+        durationMs: Date.now() - started,
+      }});
+    }});
+
+    child.on('close', (code) => {{
+      clearTimeout(timer);
+      resolve({{
+        exitCode: typeof code === 'number' ? code : -1,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        timedOut,
+        durationMs: Date.now() - started,
+      }});
+    }});
+  }});
+}}
+
+const server = http.createServer(async (req, res) => {{
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (req.method === 'GET' && url.pathname === '/api/info') {{
+    res.writeHead(200, {{ 'Content-Type': 'application/json; charset=utf-8' }});
+    res.end(JSON.stringify({{
+      ok: true,
+      name: APP_NAME,
+      exeName: EXE_NAME,
+      sha256: EXE_SHA256,
+      presets: [
+        {{ label: '--help', args: ['--help'] }},
+        {{ label: '--version', args: ['--version'] }},
+      ],
+    }}));
+    return;
+  }}
+
+  if (req.method === 'POST' && url.pathname === '/api/run') {{
+    try {{
+      const body = await readJsonBody(req);
+      const args = validateArgs(body.args ?? []);
+      const result = await runCliBinary(args);
+      res.writeHead(200, {{ 'Content-Type': 'application/json; charset=utf-8' }});
+      res.end(JSON.stringify(result));
+    }} catch (err) {{
+      res.writeHead(400, {{ 'Content-Type': 'application/json; charset=utf-8' }});
+      res.end(JSON.stringify({{ error: String(err?.message || err) }}));
+    }}
+    return;
+  }}
+
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {{
+    const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+    res.writeHead(200, {{ 'Content-Type': 'text/html; charset=utf-8' }});
+    res.end(html);
+    return;
+  }}
+
+  res.writeHead(404, {{ 'Content-Type': 'application/json; charset=utf-8' }});
+  res.end(JSON.stringify({{ error: 'not found' }}));
+}});
+
+server.listen(PORT, '127.0.0.1', () => {{
+  const addr = server.address();
+  const boundPort = typeof addr === 'object' && addr ? addr.port : PORT;
+  console.log(`[fictil-cli-shell] listening on http://127.0.0.1:${{boundPort}} wrapping ${{EXE_NAME}}`);
+}});
+"#
+    )
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_cli_web_shell_index_html(exe_name: &str, app_name: &str, sha256: &str) -> String {
+    let safe_name = escape_html(app_name);
+    let safe_exe = escape_html(exe_name);
+    let short_sha = escape_html(&sha256[..sha256.len().min(16)]);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_name}</title>
+  <style>
+    :root {{ color-scheme: light dark; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }}
+    body {{ margin: 0; padding: 24px; background: #0f1115; color: #eceef2; }}
+    .wrap {{ max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }}
+    header {{ display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-bottom: 1px solid #262a34; padding-bottom: 12px; }}
+    h1 {{ margin: 0; font-size: 20px; }}
+    .meta {{ font-size: 12px; color: #9aa3b2; font-family: ui-monospace, Consolas, monospace; }}
+    .card {{ background: #171a21; border: 1px solid #262a34; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }}
+    .row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
+    input[type="text"] {{ flex: 1; min-width: 240px; padding: 10px 12px; border-radius: 8px; border: 1px solid #323846; background: #0f1115; color: #eceef2; font-family: ui-monospace, Consolas, monospace; }}
+    button {{ padding: 9px 14px; border-radius: 8px; border: 1px solid #323846; background: #222733; color: #eceef2; cursor: pointer; font-weight: 500; }}
+    button.primary {{ background: #d97757; border-color: #d97757; color: #fff; }}
+    button:disabled {{ opacity: 0.5; cursor: not-allowed; }}
+    pre {{ margin: 0; padding: 14px; background: #0b0d11; border: 1px solid #222630; border-radius: 8px; overflow: auto; min-height: 200px; max-height: 460px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }}
+    .status {{ font-size: 12px; color: #9aa3b2; display: flex; justify-content: space-between; }}
+    .ok {{ color: #4ade80; }}
+    .err {{ color: #f87171; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>{safe_name}</h1>
+      <span class="meta">{safe_exe} · sha256:{short_sha}…</span>
+    </header>
+    <div class="card">
+      <div class="row">
+        <input id="argsInput" type="text" placeholder="输入参数数组（支持引号分组，零 Shell 拼接直传给 {safe_exe}）" />
+        <button id="runBtn" class="primary">运行命令</button>
+      </div>
+      <div class="row">
+        <button type="button" data-preset="--help">--help</button>
+        <button type="button" data-preset="--version">--version</button>
+        <button type="button" id="clearBtn">清空输出</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="status">
+        <span id="statusText">就绪（安全直调模式：shell=false）</span>
+        <span id="durationText"></span>
+      </div>
+      <pre id="outputBox"></pre>
+    </div>
+  </div>
+  <script>
+    const input = document.getElementById('argsInput');
+    const runBtn = document.getElementById('runBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const statusText = document.getElementById('statusText');
+    const durationText = document.getElementById('durationText');
+    const outputBox = document.getElementById('outputBox');
+
+    function tokenizeArgs(line) {{
+      const args = [];
+      let cur = '';
+      let quote = null;
+      for (let i = 0; i < line.length; i++) {{
+        const ch = line[i];
+        if (quote) {{
+          if (ch === quote) quote = null;
+          else cur += ch;
+        }} else if (ch === '"' || ch === "'") {{
+          quote = ch;
+        }} else if (/\s/.test(ch)) {{
+          if (cur.length > 0) {{ args.push(cur); cur = ''; }}
+        }} else {{
+          cur += ch;
+        }}
+      }}
+      if (cur.length > 0) args.push(cur);
+      return args;
+    }}
+
+    async function runArgs(args) {{
+      runBtn.disabled = true;
+      statusText.className = '';
+      statusText.textContent = '执行中…';
+      durationText.textContent = '';
+      try {{
+        const res = await fetch('/api/run', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ args }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          statusText.className = 'err';
+          statusText.textContent = '参数错误：' + (data.error || res.status);
+          return;
+        }}
+        statusText.className = data.exitCode === 0 ? 'ok' : 'err';
+        statusText.textContent = `退出码 ${{data.exitCode}}${{data.timedOut ? '（已超时中止）' : ''}}`;
+        durationText.textContent = `${{data.durationMs}} ms`;
+        const parts = [];
+        if (data.stdout) parts.push(data.stdout);
+        if (data.stderr) parts.push('[stderr]\n' + data.stderr);
+        outputBox.textContent = parts.join('\n') || '（无输出）';
+      }} catch (err) {{
+        statusText.className = 'err';
+        statusText.textContent = '调用失败：' + String(err);
+      }} finally {{
+        runBtn.disabled = false;
+      }}
+    }}
+
+    runBtn.addEventListener('click', () => runArgs(tokenizeArgs(input.value)));
+    input.addEventListener('keydown', (e) => {{ if (e.key === 'Enter') runArgs(tokenizeArgs(input.value)); }});
+    clearBtn.addEventListener('click', () => {{ outputBox.textContent = ''; }});
+    document.querySelectorAll('[data-preset]').forEach((btn) => {{
+      btn.addEventListener('click', () => {{
+        const val = btn.getAttribute('data-preset') || '';
+        input.value = val;
+        runArgs(tokenizeArgs(val));
+      }});
+    }});
+  </script>
+</body>
+</html>
+"#
+    )
 }
 
 /// Formats the current system time as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)

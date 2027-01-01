@@ -1398,6 +1398,41 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
             Some("log") => is_metadata_only_git_log_flags(&args[1..]),
             _ => false,
         },
+        "go" => match (first, second) {
+            (Some("version" | "env" | "build" | "test" | "vet" | "fmt" | "list"), _) => true,
+            (Some("mod"), Some("tidy" | "download" | "verify" | "graph")) => true,
+            _ => false,
+        },
+        "cargo" => match first {
+            Some(
+                "--version" | "-V" | "check" | "build" | "test" | "fetch" | "metadata" | "tree"
+                | "fmt" | "clippy" | "clean",
+            ) => true,
+            _ => false,
+        },
+        "rustc" => matches!(first, Some("--version" | "-V")),
+        "cmake" => {
+            // Never auto-allow `-P` (arbitrary CMake script execution) or `-E` (shell-like file ops).
+            if args.iter().any(|a| a == "-P" || a == "-E") {
+                return false;
+            }
+            matches!(
+                first,
+                Some("--version" | "-S" | "-B" | "--build" | "--install")
+            )
+        }
+        "ninja" => true,
+        "clang" | "clang++" | "gcc" | "g++" => {
+            matches!(first, Some("--version" | "-v"))
+                || args.iter().any(|a| a == "-c" || a == "-o")
+        }
+        "dotnet" => match first {
+            Some("--version" | "--info" | "restore" | "build" | "publish" | "test" | "clean") => {
+                true
+            }
+            _ => false,
+        },
+        "sccache" => matches!(first, Some("--version" | "-V" | "--show-stats" | "-s")),
         _ => false,
     }
 }

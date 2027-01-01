@@ -1,13 +1,14 @@
 use crate::error::AgentError;
 use crate::importer::is_skipped_dir_name;
 use crate::policy::{is_reparse_or_symlink, normalize_win_segment};
-use fictil_core::{AppKind, FictilManifest, SecretRequirement};
+use fictil_core::{AppKind, AppMode, FictilManifest, SecretRequirement};
+use fictil_host::{inspect_pe_file, PeSubsystem};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_SCAN_DEPTH: usize = 3;
 const MAX_SCAN_ENTRIES: usize = 2000;
@@ -23,6 +24,10 @@ pub enum SupportTier {
     Tier1,
     #[serde(rename = "tier_1_5")]
     Tier1NativeGui,
+    #[serde(rename = "tier_2_compiled")]
+    Tier2Compiled,
+    #[serde(rename = "tier_2_portable_exe")]
+    Tier2PortableExe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +51,8 @@ pub struct ScanReport {
     pub verdict: CompatibilityVerdict,
     pub detected_secrets: Vec<SecretRequirement>,
     pub key_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_toolchains: Vec<String>,
 }
 
 pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
@@ -94,11 +101,22 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
 
     if let Some(manifest) = existing_manifest {
         merge_manifest_secrets(&mut detected_secrets, &manifest.required_secrets);
-        let (tier, stack_hint) = match manifest.kind {
-            AppKind::Web => (SupportTier::Tier1, "fictil-manifest-web"),
-            AppKind::NativeGui => (SupportTier::Tier1NativeGui, "fictil-manifest-native-gui"),
-            AppKind::Cli => (SupportTier::Tier1NativeGui, "fictil-manifest-cli"),
-            AppKind::Service => (SupportTier::Tier1, "fictil-manifest-service"),
+        let (tier, stack_hint) = if manifest.app_mode == AppMode::PrebuiltExe {
+            (SupportTier::Tier2PortableExe, "fictil-manifest-prebuilt-exe")
+        } else if manifest
+            .build
+            .as_ref()
+            .and_then(|b| b.output_binary_trimmed())
+            .is_some()
+        {
+            (SupportTier::Tier2Compiled, "fictil-manifest-compiled")
+        } else {
+            match manifest.kind {
+                AppKind::Web => (SupportTier::Tier1, "fictil-manifest-web"),
+                AppKind::NativeGui => (SupportTier::Tier1NativeGui, "fictil-manifest-native-gui"),
+                AppKind::Cli => (SupportTier::Tier1NativeGui, "fictil-manifest-cli"),
+                AppKind::Service => (SupportTier::Tier1, "fictil-manifest-service"),
+            }
         };
         let mut stack = BTreeSet::new();
         stack.insert(stack_hint.to_string());
@@ -111,6 +129,11 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
             &mut BTreeSet::new(),
             &mut BTreeSet::new(),
         );
+        let required_toolchains: Vec<String> = manifest
+            .runtimes
+            .effective_toolchains()
+            .into_keys()
+            .collect();
         return Ok(ScanReport {
             verdict: CompatibilityVerdict::Supported {
                 tier,
@@ -120,10 +143,11 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
             },
             detected_secrets,
             key_files,
+            required_toolchains,
         });
     }
 
-    // External backing services required via docker-compose / compose files are hard Tier 2+ blockers
+    // External backing services required via docker-compose / compose files are hard blockers
     // even when a supported frontend/backend package file is also present.
     let compose_blockers = detect_docker_compose_blockers(workspace_dir);
     if !compose_blockers.is_empty() {
@@ -131,58 +155,48 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         return Ok(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
-                    "该项目依赖需要 Docker 或独立部署的外部服务（{services}），暂不支持在 v0.1 轻量本地沙盒中直接运行。"
+                    "该项目依赖需要 Docker 或独立部署的外部服务（{services}），暂不支持在 Fictil 本地沙盒中直接运行。"
                 ),
                 reason_en: format!(
-                    "This project requires external backing services ({services}) via Docker Compose, which are not supported in the v0.1 lightweight local sandbox."
+                    "This project requires external backing services ({services}) via Docker Compose, which are not supported in the Fictil local sandbox."
                 ),
                 detected_blockers: compose_blockers,
             },
             detected_secrets,
             key_files,
+            required_toolchains: Vec::new(),
         });
     }
 
-    // Native Node C/C++ addon builds (`binding.gyp` / `node-gyp`) are hard Tier 2+ blockers
-    // even when `package.json` also lists web dependencies.
+    // Native Node C/C++ addon builds (`binding.gyp` / `node-gyp`) remain unsupported for auto-onboarding
+    // unless accompanied by a verified manifest.
     let node_gyp_blockers = detect_node_gyp_blockers(workspace_dir);
     if !node_gyp_blockers.is_empty() {
         let markers = node_gyp_blockers.join(", ");
         return Ok(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
-                    "检测到原生 Node 扩展编译依赖（{markers}），需要本地 C/C++ 构建工具链（node-gyp），暂不支持在 v0.1 轻量沙盒中直接运行。"
+                    "检测到原生 Node 扩展编译依赖（{markers}），需要特定 node-gyp/MSVC 绑定构建流程，暂不支持自动接管。"
                 ),
                 reason_en: format!(
-                    "Detected native Node addon build requirements ({markers}), which require a local C/C++ toolchain (node-gyp) and are not supported in the v0.1 lightweight sandbox."
+                    "Detected native Node addon build requirements ({markers}), which require custom node-gyp bindings and are not auto-supported."
                 ),
                 detected_blockers: node_gyp_blockers,
             },
             detected_secrets,
             key_files,
+            required_toolchains: Vec::new(),
         });
     }
 
-    // Native desktop shells (Tauri, Electron, Wails) and root Rust workspaces are hard Tier 2+
-    // blockers even when `package.json` also lists React/Svelte/Vite/Express dependencies for UI.
+    // Native desktop shells (Tauri, Electron, Wails) remain blocked for auto-onboarding
+    // even when `package.json` also lists React/Svelte/Vite/Express dependencies for UI.
     if let Some(report) = detect_native_desktop_shell_blockers(
         workspace_dir,
         detected_secrets.clone(),
         key_files.clone(),
     ) {
         return Ok(report);
-    }
-
-    if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
-        return Ok(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: "检测到 Rust 编译型项目（Cargo.toml）。v0.1 暂不内置 Rust 编译工具链，仅支持 Web 与轻量 Python GUI 应用。".into(),
-                reason_en: "Detected a Rust compiled project (Cargo.toml). The v0.1 sandbox does not bundle a Rust compilation toolchain.".into(),
-                detected_blockers: vec!["Cargo.toml (Rust toolchain)".into()],
-            },
-            detected_secrets,
-            key_files,
-        });
     }
 
     let mut web_stack = BTreeSet::new();
@@ -202,14 +216,36 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
     web_stack.extend(explicit_web_stack.iter().cloned());
     gui_stack.extend(explicit_gui_stack.iter().cloned());
 
+    // M8-C: Detect supported compiled source projects (Go / Rust / CMake C++ / .NET)
+    // before falling back to helper scripts or bare HTML, while merging any explicit
+    // frontend web stack (e.g. Go + React hybrid repos).
+    if let Some(report) = detect_supported_compiled_project(
+        workspace_dir,
+        &root_dotnet_files,
+        &explicit_web_stack,
+        detected_secrets.clone(),
+        key_files.clone(),
+    ) {
+        return Ok(report);
+    }
+
     let has_explicit_app_stack = !explicit_web_stack.is_empty() || !explicit_gui_stack.is_empty();
 
-    // Check root compiled / native toolchain blockers before falling back to nested script imports
-    // or bare `index.html`, so helper scripts under `scripts/` cannot shadow a Tier 2+ repo.
+    // Check remaining unsupported compiled toolchains (Java/Maven/Gradle) before nested scripts/HTML.
     if !has_explicit_app_stack {
-        if let Some(report) = check_compiled_blockers(
+        if let Some(report) = check_unsupported_compiled_blockers(
             workspace_dir,
-            &root_dotnet_files,
+            detected_secrets.clone(),
+            key_files.clone(),
+        ) {
+            return Ok(report);
+        }
+    }
+
+    // M8-C: Check portable standalone `.exe` files at workspace root when no source stack was found.
+    if !has_explicit_app_stack && web_stack.is_empty() && gui_stack.is_empty() {
+        if let Some(report) = detect_portable_exe_workspace(
+            workspace_dir,
             detected_secrets.clone(),
             key_files.clone(),
         ) {
@@ -225,6 +261,16 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
     }
 
     if !web_stack.is_empty() {
+        let mut required_toolchains = BTreeSet::new();
+        if is_safe_regular_file(&workspace_dir.join("package.json")) {
+            required_toolchains.insert("node".to_string());
+        }
+        if is_safe_regular_file(&workspace_dir.join("pyproject.toml"))
+            || is_safe_regular_file(&workspace_dir.join("requirements.txt"))
+            || !py_files.is_empty()
+        {
+            required_toolchains.insert("uv".to_string());
+        }
         web_stack.extend(gui_stack);
         return Ok(ScanReport {
             verdict: CompatibilityVerdict::Supported {
@@ -235,6 +281,7 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
             },
             detected_secrets,
             key_files,
+            required_toolchains: required_toolchains.into_iter().collect(),
         });
     }
 
@@ -248,67 +295,201 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
             },
             detected_secrets,
             key_files,
+            required_toolchains: vec!["uv".to_string()],
         });
     }
 
     Ok(ScanReport {
         verdict: CompatibilityVerdict::Unsupported {
-            reason_zh: "未检测到受支持的 Tier 1 Web 或 Tier 1.5 Python 桌面 GUI 技术栈（如 Vite/React/Express/Streamlit/Gradio/Tkinter/PySide6）。".into(),
-            reason_en: "No supported Tier 1 Web or Tier 1.5 Python desktop GUI stack was detected (e.g., Vite, React, Express, Streamlit, Gradio, Tkinter, PySide6).".into(),
+            reason_zh: "未检测到受支持的 Web、Python 桌面 GUI、Go/Rust/C++/.NET 编译项目或便携 .exe 程序。".into(),
+            reason_en: "No supported Web, Python GUI, Go/Rust/C++/.NET compiled project, or portable .exe binary was detected.".into(),
             detected_blockers: vec!["no-supported-stack".into()],
         },
         detected_secrets,
         key_files,
+        required_toolchains: Vec::new(),
     })
 }
 
-fn check_compiled_blockers(
+fn detect_supported_compiled_project(
     workspace_dir: &Path,
     root_dotnet_files: &[String],
+    explicit_web_stack: &BTreeSet<String>,
     detected_secrets: Vec<SecretRequirement>,
     key_files: Vec<String>,
 ) -> Option<ScanReport> {
-    if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
-        return Some(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: "检测到纯 Rust 项目（Cargo.toml）。v0.1 暂不内置 Rust 编译工具链，仅支持 Web 与轻量 Python GUI 应用。".into(),
-                reason_en: "Detected a pure Rust project (Cargo.toml). The v0.1 sandbox does not bundle a Rust compilation toolchain.".into(),
-                detected_blockers: vec!["Cargo.toml (Rust toolchain)".into()],
-            },
-            detected_secrets,
-            key_files,
-        });
+    let mut stack = BTreeSet::<String>::new();
+    let mut toolchains = BTreeSet::<String>::new();
+    let mut suggested_kind = AppKind::Cli;
+
+    let has_go = is_safe_regular_file(&workspace_dir.join("go.mod"));
+    let has_rust = is_safe_regular_file(&workspace_dir.join("Cargo.toml"));
+    let has_cmake = is_safe_regular_file(&workspace_dir.join("CMakeLists.txt"));
+    let has_dotnet = !root_dotnet_files.is_empty();
+
+    if !has_go && !has_rust && !has_cmake && !has_dotnet {
+        return None;
     }
-    if is_safe_regular_file(&workspace_dir.join("CMakeLists.txt")) {
-        return Some(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: "检测到 C/C++ 原生构建项目（CMakeLists.txt）。v0.1 暂不支持本地 C/C++ 编译工具链。".into(),
-                reason_en: "Detected a C/C++ CMake project (CMakeLists.txt). Native C/C++ build toolchains are not supported in v0.1.".into(),
-                detected_blockers: vec!["CMakeLists.txt (C/C++ toolchain)".into()],
-            },
-            detected_secrets,
-            key_files,
-        });
+
+    if has_go {
+        stack.insert("go".into());
+        toolchains.insert("go".into());
+        let go_mod = read_text_capped(&workspace_dir.join("go.mod"), MAX_TEXT_READ_BYTES)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let main_go = read_text_capped(&workspace_dir.join("main.go"), MAX_TEXT_READ_BYTES)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if go_mod.contains("gin-gonic")
+            || go_mod.contains("labstack/echo")
+            || go_mod.contains("gofiber/fiber")
+            || go_mod.contains("go-chi/chi")
+            || main_go.contains("net/http")
+            || main_go.contains("listenandserve")
+        {
+            suggested_kind = AppKind::Web;
+        }
     }
-    if !root_dotnet_files.is_empty() {
-        return Some(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: format!(
-                    "检测到 C# / .NET 编译项目（{}）。v0.1 暂不支持 .NET 构建工具链。",
-                    root_dotnet_files.join(", ")
-                ),
-                reason_en: format!(
-                    "Detected a C# / .NET project ({}). The .NET build toolchain is not supported in v0.1.",
-                    root_dotnet_files.join(", ")
-                ),
-                detected_blockers: root_dotnet_files.to_vec(),
-            },
-            detected_secrets,
-            key_files,
-        });
+
+    if has_rust {
+        stack.insert("rust".into());
+        toolchains.insert("rust".into());
+        let cargo_toml = read_text_capped(&workspace_dir.join("Cargo.toml"), MAX_TEXT_READ_BYTES)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if cargo_toml.contains("axum")
+            || cargo_toml.contains("actix-web")
+            || cargo_toml.contains("rocket")
+            || cargo_toml.contains("warp")
+            || cargo_toml.contains("salvo")
+            || cargo_toml.contains("poem")
+            || cargo_toml.contains("tiny_http")
+        {
+            suggested_kind = AppKind::Web;
+        } else if cargo_toml.contains("eframe")
+            || cargo_toml.contains("egui")
+            || cargo_toml.contains("iced")
+            || cargo_toml.contains("slint")
+            || cargo_toml.contains("fltk")
+        {
+            suggested_kind = AppKind::NativeGui;
+        }
     }
+
+    if has_cmake {
+        stack.insert("cmake".into());
+        stack.insert("c-cpp".into());
+        toolchains.insert("cmake".into());
+        toolchains.insert("ninja".into());
+        toolchains.insert("llvm-mingw".into());
+        let cmake = read_text_capped(&workspace_dir.join("CMakeLists.txt"), MAX_TEXT_READ_BYTES)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if cmake.contains("win32")
+            || cmake.contains("qt6")
+            || cmake.contains("qt5")
+            || cmake.contains("sdl2")
+            || cmake.contains("glfw")
+            || cmake.contains("imgui")
+        {
+            suggested_kind = AppKind::NativeGui;
+        }
+    }
+
+    if has_dotnet {
+        stack.insert("dotnet".into());
+        toolchains.insert("dotnet".into());
+        for rel in root_dotnet_files {
+            if let Some(txt) = read_text_capped(&workspace_dir.join(rel), MAX_TEXT_READ_BYTES) {
+                let lower = txt.to_ascii_lowercase();
+                if lower.contains("microsoft.net.sdk.web") {
+                    suggested_kind = AppKind::Web;
+                } else if lower.contains("<usewpf>true</usewpf>")
+                    || lower.contains("<usewindowsforms>true</usewindowsforms>")
+                    || lower.contains("avalonia")
+                {
+                    suggested_kind = AppKind::NativeGui;
+                }
+            }
+        }
+    }
+
+    // Merge explicit frontend stack (e.g. Go/Rust backend + React/Vite frontend -> full-stack Web).
+    if !explicit_web_stack.is_empty() {
+        stack.extend(explicit_web_stack.iter().cloned());
+        if is_safe_regular_file(&workspace_dir.join("package.json")) {
+            toolchains.insert("node".into());
+        }
+        suggested_kind = AppKind::Web;
+    }
+
+    Some(ScanReport {
+        verdict: CompatibilityVerdict::Supported {
+            tier: SupportTier::Tier2Compiled,
+            detected_stack: stack.into_iter().collect(),
+            suggested_kind,
+            has_existing_manifest: false,
+        },
+        detected_secrets,
+        key_files,
+        required_toolchains: toolchains.into_iter().collect(),
+    })
+}
+
+fn detect_portable_exe_workspace(
+    workspace_dir: &Path,
+    detected_secrets: Vec<SecretRequirement>,
+    key_files: Vec<String>,
+) -> Option<ScanReport> {
+    let entries = fs::read_dir(workspace_dir).ok()?;
+    let mut exe_paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && is_safe_regular_file(p)
+        })
+        .collect();
+    exe_paths.sort();
+
+    for exe_path in exe_paths {
+        if let Ok(meta) = inspect_pe_file(&exe_path) {
+            let mut stack = vec!["portable-exe".to_string()];
+            let suggested_kind = match meta.subsystem {
+                PeSubsystem::Gui => {
+                    stack.push("pe-gui".into());
+                    AppKind::NativeGui
+                }
+                PeSubsystem::Console => {
+                    stack.push("pe-console".into());
+                    AppKind::Cli
+                }
+                PeSubsystem::Unknown => AppKind::NativeGui,
+            };
+            return Some(ScanReport {
+                verdict: CompatibilityVerdict::Supported {
+                    tier: SupportTier::Tier2PortableExe,
+                    detected_stack: stack,
+                    suggested_kind,
+                    has_existing_manifest: false,
+                },
+                detected_secrets,
+                key_files,
+                required_toolchains: Vec::new(),
+            });
+        }
+    }
+    None
+}
+
+fn check_unsupported_compiled_blockers(
+    workspace_dir: &Path,
+    detected_secrets: Vec<SecretRequirement>,
+    key_files: Vec<String>,
+) -> Option<ScanReport> {
     for (file_name, lang_zh, lang_en) in [
-        ("go.mod", "Go 编译型项目", "Go compiled project"),
         ("pom.xml", "Java Maven 项目", "Java Maven project"),
         (
             "build.gradle",
@@ -325,15 +506,16 @@ fn check_compiled_blockers(
             return Some(ScanReport {
                 verdict: CompatibilityVerdict::Unsupported {
                     reason_zh: format!(
-                        "检测到 {lang_zh}（{file_name}）。v0.1 暂不内置该编译工具链。"
+                        "检测到 {lang_zh}（{file_name}）。当前版本暂不内置该编译工具链。"
                     ),
                     reason_en: format!(
-                        "Detected a {lang_en} ({file_name}). This build toolchain is not bundled in v0.1."
+                        "Detected a {lang_en} ({file_name}). This build toolchain is not bundled in the current version."
                     ),
                     detected_blockers: vec![file_name.to_string()],
                 },
                 detected_secrets,
                 key_files,
+                required_toolchains: Vec::new(),
             });
         }
     }
@@ -545,6 +727,7 @@ fn detect_native_desktop_shell_blockers(
             },
             detected_secrets,
             key_files,
+            required_toolchains: Vec::new(),
         });
     }
 
@@ -554,15 +737,16 @@ fn detect_native_desktop_shell_blockers(
         return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
-                    "检测到 Electron 原生桌面项目（{summary}），依赖 Electron 桌面宿主 API，暂不支持在 v0.1 WebView2 / Python 轻量沙盒中直接运行。"
+                    "检测到 Electron 原生桌面项目（{summary}），依赖 Electron 桌面宿主 API，暂不支持在 Fictil WebView2 / 沙盒中直接运行。"
                 ),
                 reason_en: format!(
-                    "Detected an Electron native desktop project ({summary}), which requires Electron host APIs and is not supported in the v0.1 lightweight sandbox."
+                    "Detected an Electron native desktop project ({summary}), which requires Electron host APIs and is not supported in the Fictil sandbox."
                 ),
                 detected_blockers: blockers,
             },
             detected_secrets,
             key_files,
+            required_toolchains: Vec::new(),
         });
     }
 
@@ -572,15 +756,16 @@ fn detect_native_desktop_shell_blockers(
         return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
-                    "检测到 Wails / Go 原生桌面项目（{summary}），需要本地 Go 编译工具链，暂不支持在 v0.1 轻量沙盒中直接运行。"
+                    "检测到 Wails / Go 原生桌面项目（{summary}），依赖 Wails 原生绑定框架，暂不支持自动接管。"
                 ),
                 reason_en: format!(
-                    "Detected a Wails / Go native desktop project ({summary}), which requires a local Go compilation toolchain and is not supported in the v0.1 lightweight sandbox."
+                    "Detected a Wails / Go native desktop project ({summary}), which relies on Wails bindings and is not auto-supported."
                 ),
                 detected_blockers: blockers,
             },
             detected_secrets,
             key_files,
+            required_toolchains: Vec::new(),
         });
     }
 

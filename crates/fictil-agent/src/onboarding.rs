@@ -2515,15 +2515,15 @@ mod tests {
         let workspace_dir = sandbox_dir.join("workspace");
         fs::create_dir_all(&workspace_dir).unwrap();
         fs::write(
-            workspace_dir.join("Cargo.toml"),
-            "[package]\nname = \"blocker\"\nversion = \"0.1.0\"\n",
+            workspace_dir.join("pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion></project>\n",
         )
         .unwrap();
 
         let report = scan_workspace(&workspace_dir).unwrap();
         assert!(
             matches!(report.verdict, CompatibilityVerdict::Unsupported { .. }),
-            "expected Cargo.toml workspace to scan as Unsupported, got {:?}",
+            "expected pom.xml workspace to scan as Unsupported, got {:?}",
             report.verdict
         );
 

@@ -9,6 +9,7 @@ async-trait.workspace = true
 base64 = "0.22"
 futures-util = "0.3"
 fictil-core = { path = "../fictil-core" }
+fictil-host = { path = "../fictil-host" }
 fictil-sandbox = { path = "../fictil-sandbox" }
 fictil-snapshot = { path = "../fictil-snapshot" }
 fictil-window = { path = "../fictil-window" }

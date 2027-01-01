@@ -583,10 +583,55 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         other => panic!("expected Supported PySide6, got {other:?}"),
     }
 
-    // Tier 2+ Unsupported cases
+    // M8-C Tier 2 Compiled supported cases (Rust / CMake C++ / .NET / Go)
     let rust_dir = tmp.path().join("rust-app");
     write_file(&rust_dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
-    match scan_workspace(&rust_dir).unwrap().verdict {
+    let rust_report = scan_workspace(&rust_dir).unwrap();
+    match rust_report.verdict {
+        CompatibilityVerdict::Supported {
+            tier,
+            detected_stack,
+            ..
+        } => {
+            assert_eq!(tier, SupportTier::Tier2Compiled);
+            assert!(detected_stack.iter().any(|s| s == "rust"));
+            assert!(rust_report.required_toolchains.iter().any(|t| t == "rust"));
+        }
+        other => panic!("expected Tier2Compiled Rust, got {other:?}"),
+    }
+
+    let cpp_dir = tmp.path().join("cpp-app");
+    write_file(&cpp_dir.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\n");
+    let cpp_report = scan_workspace(&cpp_dir).unwrap();
+    assert!(matches!(
+        cpp_report.verdict,
+        CompatibilityVerdict::Supported {
+            tier: SupportTier::Tier2Compiled,
+            ..
+        }
+    ));
+    assert!(cpp_report.required_toolchains.iter().any(|t| t == "cmake"));
+    assert!(cpp_report.required_toolchains.iter().any(|t| t == "llvm-mingw"));
+
+    let cs_dir = tmp.path().join("cs-app");
+    write_file(&cs_dir.join("Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
+    let cs_report = scan_workspace(&cs_dir).unwrap();
+    assert!(matches!(
+        cs_report.verdict,
+        CompatibilityVerdict::Supported {
+            tier: SupportTier::Tier2Compiled,
+            ..
+        }
+    ));
+    assert!(cs_report.required_toolchains.iter().any(|t| t == "dotnet"));
+
+    // Remaining unsupported compiled stack: Java Maven (`pom.xml`)
+    let maven_dir = tmp.path().join("maven-app");
+    write_file(
+        &maven_dir.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion></project>\n",
+    );
+    match scan_workspace(&maven_dir).unwrap().verdict {
         CompatibilityVerdict::Unsupported {
             reason_zh,
             reason_en,
@@ -594,24 +639,10 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         } => {
             assert!(!reason_zh.is_empty());
             assert!(!reason_en.is_empty());
-            assert!(!detected_blockers.is_empty());
+            assert!(detected_blockers.iter().any(|b| b == "pom.xml"));
         }
-        other => panic!("expected Unsupported Rust, got {other:?}"),
+        other => panic!("expected Unsupported Maven, got {other:?}"),
     }
-
-    let cpp_dir = tmp.path().join("cpp-app");
-    write_file(&cpp_dir.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\n");
-    assert!(matches!(
-        scan_workspace(&cpp_dir).unwrap().verdict,
-        CompatibilityVerdict::Unsupported { .. }
-    ));
-
-    let cs_dir = tmp.path().join("cs-app");
-    write_file(&cs_dir.join("Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
-    assert!(matches!(
-        scan_workspace(&cs_dir).unwrap().verdict,
-        CompatibilityVerdict::Unsupported { .. }
-    ));
 
     let docker_dir = tmp.path().join("docker-app");
     write_file(
@@ -700,27 +731,30 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         );
     }
 
-    // Root compiled blockers must NOT be shadowed by wrapper package.json scripts or helper scripts/.py imports.
-    let rust_shadow_dir = tmp.path().join("rust-with-helper");
-    write_file(&rust_shadow_dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
+    // Root unsupported compiled blockers (e.g. Maven) must NOT be shadowed by wrapper package.json scripts or helper scripts/.py imports.
+    let maven_shadow_dir = tmp.path().join("maven-with-helper");
     write_file(
-        &rust_shadow_dir.join("package.json"),
-        r#"{"name":"wrapper","scripts":{"build":"cargo build"}}"#,
+        &maven_shadow_dir.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion></project>\n",
     );
     write_file(
-        &rust_shadow_dir.join("scripts/helper.py"),
+        &maven_shadow_dir.join("package.json"),
+        r#"{"name":"wrapper","scripts":{"build":"mvn package"}}"#,
+    );
+    write_file(
+        &maven_shadow_dir.join("scripts/helper.py"),
         "import tkinter as tk\nfrom flask import Flask\n",
     );
-    match scan_workspace(&rust_shadow_dir).unwrap().verdict {
+    match scan_workspace(&maven_shadow_dir).unwrap().verdict {
         CompatibilityVerdict::Unsupported {
             detected_blockers, ..
         } => {
             assert!(
-                detected_blockers.iter().any(|b| b.contains("Cargo.toml")),
-                "expected Cargo.toml blocker, got {detected_blockers:?}"
+                detected_blockers.iter().any(|b| b.contains("pom.xml")),
+                "expected pom.xml blocker, got {detected_blockers:?}"
             );
         }
-        other => panic!("expected Unsupported Rust repo with helper script, got {other:?}"),
+        other => panic!("expected Unsupported Maven repo with helper script, got {other:?}"),
     }
 
     // Tier 2+: Tauri + Rust + Svelte/Express hybrid desktop repos (e.g. Seelen-UI) must be blocked as Unsupported.

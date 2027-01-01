@@ -1564,8 +1564,11 @@ fn m4_high_dpi_125_150_docking_and_tier2_unsupported_guard() {
             ],
         ),
         (
-            "rust-cargo",
-            vec![("Cargo.toml", "[package]\nname = \"pure-rust\"\nversion = \"0.1.0\"\n")],
+            "java-maven",
+            vec![(
+                "pom.xml",
+                "<project><modelVersion>4.0.0</modelVersion><artifactId>demo</artifactId></project>\n",
+            )],
         ),
     ];
 

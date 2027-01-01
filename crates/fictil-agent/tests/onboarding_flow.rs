@@ -322,16 +322,16 @@ fn flatten_messages_text(messages: &[ChatMessage]) -> String {
 }
 
 #[tokio::test]
-async fn unsupported_rust_repo_terminates_without_llm_calls() {
+async fn unsupported_maven_repo_terminates_without_llm_calls() {
     let (_tmp, root) = make_temp_root();
     let src = tempfile::tempdir().unwrap();
     fs::write(
-        src.path().join("Cargo.toml"),
-        "[package]\nname = \"pure-rust\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        src.path().join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion><artifactId>pure-java</artifactId></project>\n",
     )
     .unwrap();
     fs::create_dir_all(src.path().join("src")).unwrap();
-    fs::write(src.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(src.path().join("src/Main.java"), "class Main {}\n").unwrap();
 
     let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));
     let provider = ScriptedLlmProvider::new(vec![]);
