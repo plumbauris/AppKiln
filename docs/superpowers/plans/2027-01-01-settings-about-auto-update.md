@@ -319,6 +319,7 @@ Expected: FAIL（`../lib/about` 模块不存在）。
     - `更新渠道`分段选择（`正式版` / `预览版`，带 `aria-pressed` 与对应 1 行渠道说明；切换渠道后保存设置并自动触发 `checkForUpdates(true)`）；
     - 动态状态区：`up_to_date`（含 `noReleasesForChannel` 温和文案 + 上次检查时间 + 若有 `skippedVersion` 则附「已跳过 vX · 恢复提醒」）、`available`（版本跃迁、预览徽标、发布日期、可滚动更新日志、下载按钮或无包时的「前往下载页」、跳过此版本、在 GitHub 查看）、`downloading`（进度条 + MB 计数 + 百分比 + 取消按钮）、`ready_to_install`（SHA-256 已校验 / 未附带校验清单徽章 + 运行中应用内联二次确认态 + 「立即安装并重启」主按钮 + 「打开安装包目录」）、`error`（友好错误提示 + 重试 + 打开 Releases 页）。
   - **项目与资源卡**：GitHub 仓库、更新日志 / Releases、问题反馈 / Issues、Apache-2.0 许可协议（均走 `openExternalUrl`）与「打开数据目录」（走 `openKilnRootDir`，未配置 KilnRoot 时禁用）。
+- **设置页中文细节顺手补齐**：将 `zh-CN.json` 中遗留英文的 `dashboard.prefs.global` / `china` 改为「全球官方源」「国内镜像」（以及 `wizard.network.globalTitle` / `chinaTitle` 同步为纯中文，`en.json` 保持 `Global` / `China Mirrors`）。
 - `StudioDashboard.tsx` & `App.tsx`：
   - 启动加载后读取 `getUpdateState()` + `getAppMeta()`，仅当 `shouldPollUpdateState(updateState)` 时按 400ms 轮询（非活跃状态零轮询）；
   - 顶栏「设置」按钮：未配置 AI 密钥仍显示琥珀点；AI 密钥已配置且 `hasActionableUpdate` 为 `true` 时显示主题强调色圆点；
