@@ -30,6 +30,7 @@ import {
   resolveActiveAiSelection,
   toggleFetchedModelInCatalog,
 } from "../lib/aiCatalog";
+import { shouldAutoFetchModels } from "../components/AiProviderForm";
 import type { AiConfig, AiModelEntry, AiProviderProfile } from "../lib/kilnApi";
 
 function makeModel(id: string, displayName = id): AiModelEntry {
@@ -667,5 +668,134 @@ describe("aiSettings & companion.modelSwitcher i18n keys", () => {
     );
     expect((zhStudioEmpty as string).trim().length).toBeGreaterThan(0);
     expect((enStudioEmpty as string).trim().length).toBeGreaterThan(0);
+  });
+});
+
+describe("shouldAutoFetchModels", () => {
+  it("returns false when no draft key, no saved key, and not a loopback OpenAI endpoint", () => {
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+      }),
+    ).toBe(false);
+  });
+
+  it("returns true when a draft key or saved key is present and baseUrl is empty or valid", () => {
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: true,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: true,
+        hasSavedKey: false,
+        protocol: "anthropic",
+        baseUrl: "   ",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: true,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: true,
+        protocol: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false when a draft key or saved key is present but baseUrl is invalid", () => {
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: true,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "not-a-valid-url",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: true,
+        protocol: "openai_compatible",
+        baseUrl: "https://user:pass@api.openai.com/v1",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: true,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "https://api.openai.com/v1?key=abc",
+      }),
+    ).toBe(false);
+  });
+
+  it("returns true for OpenAI-compatible loopback endpoints without a key", () => {
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "http://127.0.0.1:11434/v1",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "http://localhost:8000/v1",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "openai_compatible",
+        baseUrl: "http://127.0.0.1:11434/v1?bad=1",
+      }),
+    ).toBe(false);
+  });
+
+  it("returns false for Anthropic or Gemini loopback endpoints without a key", () => {
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "anthropic",
+        baseUrl: "http://127.0.0.1:8080",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoFetchModels({
+        hasDraftKey: false,
+        hasSavedKey: false,
+        protocol: "gemini",
+        baseUrl: "http://localhost:8080",
+      }),
+    ).toBe(false);
   });
 });

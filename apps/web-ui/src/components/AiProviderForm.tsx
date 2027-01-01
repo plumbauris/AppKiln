@@ -24,11 +24,10 @@ import {
   formatTokenCount,
   isDeletableProviderSecretKey,
   isOpenAiLoopbackUrl,
-  mergeFetchedModels,
   normalizeAiConfigForUi,
   parseTokenCount,
   reorderModels,
-  restoreDefaultModelsForProvider,
+  toggleFetchedModelInCatalog,
 } from "../lib/aiCatalog";
 import {
   AI_PROVIDER_DEFAULT_BASE_URLS,
@@ -134,6 +133,24 @@ function isValidProviderBaseUrl(raw: string): boolean {
   return true;
 }
 
+export function shouldAutoFetchModels(params: {
+  hasDraftKey: boolean;
+  hasSavedKey: boolean;
+  protocol: AiProviderKind;
+  baseUrl: string | null | undefined;
+}): boolean {
+  const { hasDraftKey, hasSavedKey, protocol, baseUrl } = params;
+  const trimmedBase = baseUrl?.trim() ?? "";
+  if (trimmedBase.length > 0 && !isValidProviderBaseUrl(trimmedBase)) {
+    return false;
+  }
+  return (
+    hasDraftKey ||
+    hasSavedKey ||
+    isOpenAiLoopbackUrl(protocol, trimmedBase || null)
+  );
+}
+
 function serializeAiConfigSnapshot(ai: AiConfig | undefined): string {
   return JSON.stringify(normalizeAiConfigForUi(ai));
 }
@@ -186,50 +203,6 @@ function protocolShortBadge(protocol: AiProviderKind): string {
     case "gemini":
       return "Gemini";
   }
-}
-
-function isProviderCatalogCustomized(profile: UiProviderProfile): boolean {
-  if (!profile.templateId) {
-    return false;
-  }
-  const tpl = AI_PROVIDER_TEMPLATES.find(
-    (item) => item.templateId === profile.templateId,
-  );
-  if (!tpl) {
-    return false;
-  }
-  if (profile.models.length !== tpl.models.length) {
-    return true;
-  }
-  return profile.models.some((model, idx) => {
-    const base = tpl.models[idx];
-    if (!base) return true;
-    const parsedContext =
-      model.contextDraft.trim() === ""
-        ? null
-        : parseTokenCount(model.contextDraft);
-    const parsedOutput =
-      model.maxOutputDraft.trim() === ""
-        ? null
-        : parseTokenCount(model.maxOutputDraft);
-    if (
-      model.id.trim() !== base.id ||
-      model.displayName.trim() !== base.displayName ||
-      parsedContext !== base.contextWindow ||
-      parsedOutput !== base.maxOutputTokens ||
-      model.inputs.text !== base.inputs.text ||
-      model.inputs.image !== base.inputs.image ||
-      model.reasoningEnabled !== base.reasoningEnabled ||
-      model.reasoningLevels.length !== base.reasoningLevels.length
-    ) {
-      return true;
-    }
-    return model.reasoningLevels.some(
-      (opt, optIdx) =>
-        opt.level.trim() !== base.reasoningLevels[optIdx].level ||
-        opt.apiValue.trim() !== base.reasoningLevels[optIdx].apiValue,
-    );
-  });
 }
 
 function validateModelTokens(
@@ -403,7 +376,6 @@ export function AiProviderForm({
   const [fetchPanelProviderId, setFetchPanelProviderId] = useState<string | null>(null);
   const [fetchedModels, setFetchedModels] = useState<FetchedModelInfo[]>([]);
   const [fetchSearch, setFetchSearch] = useState("");
-  const [selectedFetchIds, setSelectedFetchIds] = useState<Set<string>>(() => new Set());
 
   const [draggedModelUid, setDraggedModelUid] = useState<string | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
@@ -416,6 +388,10 @@ export function AiProviderForm({
   const savingRef = useRef(false);
   const hintsSeqRef = useRef(0);
   const fetchSeqRef = useRef(0);
+  const autoFetchTimerRef = useRef<number | null>(null);
+  const lastAutoFetchSigRef = useRef<string>("");
+  const inFlightFetchSigRef = useRef<string>("");
+  const userEditedFetchInputRef = useRef<string | null>(null);
   const pendingDeletedSecretKeysRef = useRef<Set<string>>(new Set());
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +439,58 @@ export function AiProviderForm({
       });
   }, []);
 
+  const clearAutoFetchTimer = useCallback(() => {
+    if (autoFetchTimerRef.current !== null) {
+      window.clearTimeout(autoFetchTimerRef.current);
+      autoFetchTimerRef.current = null;
+    }
+  }, []);
+
+  const executeFetchModels = useCallback(
+    async (params: {
+      providerId: string;
+      protocol: AiProviderKind;
+      baseUrl: string | null;
+      secretKeyName: string;
+      draftKey: string;
+      sig: string;
+      clearErrorsOnStart: boolean;
+    }) => {
+      const seq = ++fetchSeqRef.current;
+      inFlightFetchSigRef.current = params.sig;
+      setFetchingModels(true);
+      setFetchError(null);
+      setFetchPanelProviderId(params.providerId);
+      if (params.clearErrorsOnStart) {
+        setError(null);
+        setSavedMsg(null);
+      }
+      try {
+        const result = await fetchProviderModels({
+          protocol: params.protocol,
+          baseUrl: params.baseUrl,
+          secretKeyName: params.secretKeyName,
+          apiKeyOverride: params.draftKey.length > 0 ? params.draftKey : null,
+        });
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+        setFetchedModels(Array.isArray(result) ? result : []);
+        setFetchPanelProviderId(params.providerId);
+        setFetchSearch("");
+      } catch (err) {
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+        setFetchedModels([]);
+        setFetchError(extractErrorMessage(err));
+        setFetchPanelProviderId(params.providerId);
+      } finally {
+        if (mountedRef.current && seq === fetchSeqRef.current) {
+          inFlightFetchSigRef.current = "";
+          setFetchingModels(false);
+        }
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     loadSecretHints();
@@ -470,11 +498,15 @@ export function AiProviderForm({
       mountedRef.current = false;
       hintsSeqRef.current += 1;
       fetchSeqRef.current += 1;
+      clearAutoFetchTimer();
+      lastAutoFetchSigRef.current = "";
+      inFlightFetchSigRef.current = "";
+      userEditedFetchInputRef.current = null;
       pointerDragCleanupRef.current?.();
       pointerDragCleanupRef.current = null;
       onSavingChangeRef.current?.(false);
     };
-  }, [loadSecretHints]);
+  }, [loadSecretHints, clearAutoFetchTimer]);
 
   // Keep the "+ Add provider" popover horizontally inside the provider strip at all widths.
   useLayoutEffect(() => {
@@ -538,6 +570,10 @@ export function AiProviderForm({
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
+    clearAutoFetchTimer();
+    lastAutoFetchSigRef.current = "";
+    inFlightFetchSigRef.current = "";
+    userEditedFetchInputRef.current = null;
     fetchSeqRef.current += 1;
     pendingDeletedSecretKeysRef.current.clear();
     const fresh = buildInitialState(settingsAiRef.current);
@@ -558,14 +594,13 @@ export function AiProviderForm({
     setFetchPanelProviderId(null);
     setFetchedModels([]);
     setFetchSearch("");
-    setSelectedFetchIds(new Set());
     pointerDragCleanupRef.current?.();
     setDraggedModelUid(null);
     setReorderAnnouncement("");
     setError(null);
     setSavedMsg(null);
     loadSecretHints();
-  }, [resetToken, buildInitialState, loadSecretHints]);
+  }, [resetToken, buildInitialState, loadSecretHints, clearAutoFetchTimer]);
 
   // Keep form synced with external `settings.ai` updates (e.g. Companion model switcher)
   // whenever the user does not have unsaved local edits.
@@ -623,10 +658,109 @@ export function AiProviderForm({
   const isCustomOpen = selectedProvider
     ? Boolean(customSettingsOpen[selectedProvider.id])
     : false;
-  const catalogCustomized = useMemo(
-    () => (selectedProvider ? isProviderCatalogCustomized(selectedProvider) : false),
-    [selectedProvider],
+
+  const autoFetchProviderId = selectedProvider?.id ?? "";
+  const autoFetchProtocol = selectedProvider?.protocol ?? "openai_compatible";
+  const autoFetchBaseUrl = (selectedProvider?.baseUrl ?? "").trim();
+  const autoFetchDraftKey = selectedDraftKey.trim();
+  const autoFetchHasSavedKey = selectedKeyConfigured;
+  const autoFetchModelCount = selectedProvider?.models.length ?? 0;
+
+  const autoFetchEligible = Boolean(
+    selectedProvider &&
+      shouldAutoFetchModels({
+        hasDraftKey: autoFetchDraftKey.length > 0,
+        hasSavedKey: autoFetchHasSavedKey,
+        protocol: autoFetchProtocol,
+        baseUrl: autoFetchBaseUrl || null,
+      }),
   );
+
+  const autoFetchSig = selectedProvider
+    ? `${autoFetchProviderId}|${autoFetchProtocol}|${autoFetchBaseUrl}|${autoFetchDraftKey}|${autoFetchHasSavedKey ? "1" : "0"}`
+    : "";
+
+  useEffect(() => {
+    if (!isDesktopRuntime() || !autoFetchProviderId) {
+      clearAutoFetchTimer();
+      return;
+    }
+
+    if (!autoFetchEligible) {
+      clearAutoFetchTimer();
+      if (
+        inFlightFetchSigRef.current &&
+        inFlightFetchSigRef.current !== autoFetchSig
+      ) {
+        fetchSeqRef.current += 1;
+        inFlightFetchSigRef.current = "";
+        setFetchingModels(false);
+      }
+      return;
+    }
+
+    if (autoFetchSig === lastAutoFetchSigRef.current) {
+      return;
+    }
+
+    const shouldTrigger =
+      autoFetchDraftKey.length > 0 ||
+      userEditedFetchInputRef.current === autoFetchProviderId ||
+      autoFetchModelCount === 0;
+
+    if (!shouldTrigger) {
+      clearAutoFetchTimer();
+      return;
+    }
+
+    clearAutoFetchTimer();
+    if (
+      inFlightFetchSigRef.current &&
+      inFlightFetchSigRef.current !== autoFetchSig
+    ) {
+      fetchSeqRef.current += 1;
+      inFlightFetchSigRef.current = "";
+      setFetchingModels(false);
+    }
+
+    const reqProviderId = autoFetchProviderId;
+    const reqProtocol = autoFetchProtocol;
+    const reqBaseUrl = autoFetchBaseUrl || null;
+    const reqSecretKeyName = selectedSecretKey;
+    const reqDraftKey = autoFetchDraftKey;
+    const reqSig = autoFetchSig;
+
+    autoFetchTimerRef.current = window.setTimeout(() => {
+      autoFetchTimerRef.current = null;
+      if (!mountedRef.current) return;
+      lastAutoFetchSigRef.current = reqSig;
+      void executeFetchModels({
+        providerId: reqProviderId,
+        protocol: reqProtocol,
+        baseUrl: reqBaseUrl,
+        secretKeyName: reqSecretKeyName,
+        draftKey: reqDraftKey,
+        sig: reqSig,
+        clearErrorsOnStart: false,
+      });
+    }, 600);
+
+    return () => {
+      clearAutoFetchTimer();
+    };
+  }, [
+    autoFetchProviderId,
+    autoFetchProtocol,
+    autoFetchBaseUrl,
+    autoFetchDraftKey,
+    autoFetchHasSavedKey,
+    autoFetchModelCount,
+    autoFetchEligible,
+    autoFetchSig,
+    selectedSecretKey,
+    clearAutoFetchTimer,
+    executeFetchModels,
+  ]);
 
   const duplicateModelIdsForSelected = useMemo(() => {
     const counts = new Map<string, number>();
@@ -688,20 +822,25 @@ export function AiProviderForm({
     }));
   }
 
+  function resetFetchState() {
+    clearAutoFetchTimer();
+    lastAutoFetchSigRef.current = "";
+    inFlightFetchSigRef.current = "";
+    userEditedFetchInputRef.current = null;
+    fetchSeqRef.current += 1;
+    setFetchingModels(false);
+    setFetchError(null);
+    setFetchPanelProviderId(null);
+    setFetchedModels([]);
+    setFetchSearch("");
+  }
+
   function handleSelectProvider(providerId: string) {
     if (providerId === selectedProviderId) return;
     setSelectedProviderId(providerId);
     setShowKey(false);
     setConfirmDeleteProviderId(null);
-    if (fetchPanelProviderId !== providerId) {
-      fetchSeqRef.current += 1;
-      setFetchingModels(false);
-      setFetchError(null);
-      setFetchPanelProviderId(null);
-      setFetchedModels([]);
-      setFetchSearch("");
-      setSelectedFetchIds(new Set());
-    }
+    resetFetchState();
     pointerDragCleanupRef.current?.();
     setDraggedModelUid(null);
     clearFeedback();
@@ -716,11 +855,16 @@ export function AiProviderForm({
     };
     setProviders((prev) => [...prev, uiProfile]);
     setSelectedProviderId(uiProfile.id);
+    if (providers.length === 0 || !activeProviderId) {
+      setActiveProviderId(uiProfile.id);
+      setActiveModelId("");
+      setActiveModelUid(null);
+      setActiveReasoningLevel(null);
+    }
     setAddMenuOpen(false);
     setShowKey(false);
     setConfirmDeleteProviderId(null);
-    setFetchPanelProviderId(null);
-    setFetchError(null);
+    resetFetchState();
     markDirty();
   }
 
@@ -733,12 +877,17 @@ export function AiProviderForm({
     };
     setProviders((prev) => [...prev, uiProfile]);
     setSelectedProviderId(uiProfile.id);
+    if (providers.length === 0 || !activeProviderId) {
+      setActiveProviderId(uiProfile.id);
+      setActiveModelId("");
+      setActiveModelUid(null);
+      setActiveReasoningLevel(null);
+    }
     setCustomSettingsOpen((prev) => ({ ...prev, [uiProfile.id]: true }));
     setAddMenuOpen(false);
     setShowKey(false);
     setConfirmDeleteProviderId(null);
-    setFetchPanelProviderId(null);
-    setFetchError(null);
+    resetFetchState();
     markDirty();
   }
 
@@ -752,9 +901,9 @@ export function AiProviderForm({
   }
 
   function handleConfirmDeleteProvider(target: UiProviderProfile) {
-    if (providers.length <= 1) return;
     const remaining = providers.filter((p) => p.id !== target.id);
     const fallback = remaining[0];
+    const deletingSelected = selectedProvider?.id === target.id;
     setProviders(remaining);
     setConfirmDeleteProviderId(null);
 
@@ -775,115 +924,119 @@ export function AiProviderForm({
       });
     }
 
-    if (selectedProviderId === target.id && fallback) {
-      setSelectedProviderId(fallback.id);
-      setShowKey(false);
-      setFetchPanelProviderId(null);
-      setFetchError(null);
+    if (
+      remaining.length === 0 ||
+      deletingSelected ||
+      fetchPanelProviderId === target.id
+    ) {
+      resetFetchState();
     }
-    if (activeProviderId === target.id && fallback) {
-      setActiveProviderId(fallback.id);
-      const firstModel = fallback.models[0];
-      setActiveModelId(firstModel?.id.trim() ?? "");
-      setActiveModelUid(firstModel?._uid ?? null);
-      setActiveReasoningLevel(null);
-    }
-    markDirty();
-  }
 
-  function handleRestoreDefaultModels() {
-    if (!selectedProvider) return;
-    const defaults = restoreDefaultModelsForProvider({
-      ...selectedProvider,
-      models: selectedProvider.models.map(toPlainModel),
-    });
-    const nextModels = defaults.map(toUiModel);
-    updateProvider(selectedProvider.id, (p) => ({
-      ...p,
-      models: nextModels,
-    }));
-    if (activeProviderId === selectedProvider.id) {
-      const matched = nextModels.find(
-        (m) => m.id.trim() === activeModelId.trim(),
-      );
-      if (matched) {
-        setActiveModelUid(matched._uid);
-      } else {
-        setActiveModelId(nextModels[0]?.id.trim() ?? "");
-        setActiveModelUid(nextModels[0]?._uid ?? null);
+    if (remaining.length === 0) {
+      setSelectedProviderId("");
+      setActiveProviderId("");
+      setActiveModelId("");
+      setActiveModelUid(null);
+      setActiveReasoningLevel(null);
+      setShowKey(false);
+    } else {
+      if (deletingSelected && fallback) {
+        setSelectedProviderId(fallback.id);
+        setShowKey(false);
+      }
+      if (activeProviderId === target.id && fallback) {
+        setActiveProviderId(fallback.id);
+        const firstModel = fallback.models[0];
+        setActiveModelId(firstModel?.id.trim() ?? "");
+        setActiveModelUid(firstModel?._uid ?? null);
         setActiveReasoningLevel(null);
       }
     }
-    setExpandedModelUids((prev) => {
-      const next = { ...prev };
-      for (const m of selectedProvider.models) {
-        delete next[m._uid];
-      }
-      return next;
-    });
     markDirty();
   }
 
   async function handleFetchModels() {
     if (!selectedProvider || fetchingModels) return;
-    const reqProviderId = selectedProvider.id;
-    const seq = ++fetchSeqRef.current;
-    setFetchingModels(true);
-    setFetchError(null);
-    clearFeedback();
-    try {
-      const draftKey = (keyDrafts[selectedProvider.secretKeyName] ?? "").trim();
-      const result = await fetchProviderModels({
-        protocol: selectedProvider.protocol,
-        baseUrl: selectedProvider.baseUrl?.trim() || null,
-        secretKeyName: selectedProvider.secretKeyName,
-        apiKeyOverride: draftKey.length > 0 ? draftKey : null,
-      });
-      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
-      setFetchedModels(Array.isArray(result) ? result : []);
-      setFetchPanelProviderId(reqProviderId);
-      setFetchSearch("");
-      setSelectedFetchIds(new Set());
-    } catch (err) {
-      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
-      setFetchError(extractErrorMessage(err));
-      setFetchPanelProviderId(reqProviderId);
-    } finally {
-      if (mountedRef.current && seq === fetchSeqRef.current) {
-        setFetchingModels(false);
-      }
-    }
+    clearAutoFetchTimer();
+    const baseUrl = selectedProvider.baseUrl?.trim() || null;
+    const draftKey = (keyDrafts[selectedProvider.secretKeyName] ?? "").trim();
+    const hasSavedKey = configuredKeys.includes(selectedProvider.secretKeyName);
+    const sig = `${selectedProvider.id}|${selectedProvider.protocol}|${baseUrl ?? ""}|${draftKey}|${hasSavedKey ? "1" : "0"}`;
+    lastAutoFetchSigRef.current = sig;
+    await executeFetchModels({
+      providerId: selectedProvider.id,
+      protocol: selectedProvider.protocol,
+      baseUrl,
+      secretKeyName: selectedProvider.secretKeyName,
+      draftKey,
+      sig,
+      clearErrorsOnStart: true,
+    });
   }
 
-  function handleImportFetchedModels() {
-    if (!selectedProvider || selectedFetchIds.size === 0) return;
-    const chosen = fetchedModels.filter((item) => selectedFetchIds.has(item.id));
-    if (chosen.length === 0) return;
+  function handleToggleFetchedModel(item: FetchedModelInfo) {
+    if (!selectedProvider) return;
+    const targetId = item.id.trim();
+    if (!targetId) return;
 
-    const existingPlain = selectedProvider.models.map(toPlainModel);
-    const merged = mergeFetchedModels(existingPlain, chosen);
-    const existingBuckets = new Map<string, UiModelEntry[]>();
-    for (const model of selectedProvider.models) {
-      const key = model.id.trim();
-      const bucket = existingBuckets.get(key);
-      if (bucket) {
-        bucket.push(model);
-      } else {
-        existingBuckets.set(key, [model]);
+    const currentProvider =
+      providersRef.current.find((p) => p.id === selectedProvider.id) ??
+      selectedProvider;
+    const existingPlain = currentProvider.models.map(toPlainModel);
+    const { models: toggledPlain, added } = toggleFetchedModelInCatalog(
+      existingPlain,
+      item,
+    );
+
+    if (added) {
+      const addedPlain = toggledPlain.find((m) => m.id === targetId);
+      if (!addedPlain) return;
+      const addedUi = toUiModel(addedPlain);
+      updateProvider(currentProvider.id, (p) => ({
+        ...p,
+        models: [...p.models, addedUi],
+      }));
+      if (currentProvider.id === activeProviderId && !activeModelId.trim()) {
+        setActiveModelId(addedPlain.id);
+        setActiveModelUid(addedUi._uid);
+      }
+    } else {
+      const removedModels = currentProvider.models.filter(
+        (m) => m.id.trim() === targetId,
+      );
+      const remaining = currentProvider.models.filter(
+        (m) => m.id.trim() !== targetId,
+      );
+      updateProvider(currentProvider.id, (p) => ({
+        ...p,
+        models: remaining,
+      }));
+      if (removedModels.length > 0) {
+        setExpandedModelUids((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const m of removedModels) {
+            if (m._uid in next) {
+              delete next[m._uid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      const removedActive =
+        currentProvider.id === activeProviderId &&
+        removedModels.some(
+          (m) =>
+            m._uid === activeModelUid || m.id.trim() === activeModelId.trim(),
+        );
+      if (removedActive) {
+        const nextActive = remaining[0];
+        setActiveModelId(nextActive?.id.trim() ?? "");
+        setActiveModelUid(nextActive?._uid ?? null);
+        setActiveReasoningLevel(null);
       }
     }
-    const nextModels: UiModelEntry[] = merged.map((item) => {
-      const existing = existingBuckets.get(item.id)?.shift();
-      return existing ?? toUiModel(item);
-    });
-
-    updateProvider(selectedProvider.id, (p) => ({
-      ...p,
-      models: nextModels,
-    }));
-    setFetchPanelProviderId(null);
-    setSelectedFetchIds(new Set());
-    setFetchSearch("");
     markDirty();
   }
 
@@ -905,12 +1058,16 @@ export function AiProviderForm({
       ...p,
       models: [...p.models, starter],
     }));
+    if (selectedProvider.id === activeProviderId && !activeModelUid) {
+      setActiveModelUid(starter._uid);
+      setActiveModelId("");
+    }
     setExpandedModelUids((prev) => ({ ...prev, [starter._uid]: true }));
     markDirty();
   }
 
   function handleDeleteModel(model: UiModelEntry) {
-    if (!selectedProvider || selectedProvider.models.length <= 1) return;
+    if (!selectedProvider) return;
     const remaining = selectedProvider.models.filter((m) => m._uid !== model._uid);
     updateProvider(selectedProvider.id, (p) => ({
       ...p,
@@ -1194,10 +1351,6 @@ export function AiProviderForm({
         setCustomSettingsOpen((prev) => ({ ...prev, [provider.id]: true }));
         return `${provider.displayName || provider.id}: ${t("aiSettings.validationInvalidBaseUrl")}`;
       }
-      if (provider.models.length === 0) {
-        setSelectedProviderId(provider.id);
-        return `${provider.displayName || provider.id}: ${t("aiSettings.catalogCount", { count: 0 })}`;
-      }
       const seenModelIds = new Set<string>();
       for (const model of provider.models) {
         const modelId = model.id.trim();
@@ -1247,42 +1400,48 @@ export function AiProviderForm({
     const savedDraftKeys: string[] = [];
     try {
       const plainProviders = toPlainProviders(providers);
-      const remainingSecretKeys = new Set(
-        plainProviders.map((p) => p.secretKeyName),
-      );
+      let aiPayload;
 
-      // 1. Save non-empty draft API keys ONLY for remaining providers.
-      for (const secretKeyName of remainingSecretKeys) {
-        const draftVal = (keyDrafts[secretKeyName] ?? "").trim();
-        if (draftVal.length > 0) {
-          await saveByokSecret(secretKeyName, draftVal);
-          savedDraftKeys.push(secretKeyName);
-          if (mountedRef.current) {
-            setKeyDrafts((prev) => {
-              if (!(secretKeyName in prev)) return prev;
-              const next = { ...prev };
-              delete next[secretKeyName];
-              return next;
-            });
+      if (plainProviders.length === 0) {
+        aiPayload = buildAiConfigUpdate([], "", "", null);
+      } else {
+        const remainingSecretKeys = new Set(
+          plainProviders.map((p) => p.secretKeyName),
+        );
+
+        // 1. Save non-empty draft API keys ONLY for remaining providers.
+        for (const secretKeyName of remainingSecretKeys) {
+          const draftVal = (keyDrafts[secretKeyName] ?? "").trim();
+          if (draftVal.length > 0) {
+            await saveByokSecret(secretKeyName, draftVal);
+            savedDraftKeys.push(secretKeyName);
+            if (mountedRef.current) {
+              setKeyDrafts((prev) => {
+                if (!(secretKeyName in prev)) return prev;
+                const next = { ...prev };
+                delete next[secretKeyName];
+                return next;
+              });
+            }
           }
         }
+
+        // 2. Persist full normalized multi-provider catalog.
+        const effectiveProvider =
+          plainProviders.find((p) => p.id === activeProviderId) ?? plainProviders[0];
+        const effectiveModelId = effectiveProvider.models.some(
+          (m) => m.id === activeModelId,
+        )
+          ? activeModelId
+          : (effectiveProvider.models[0]?.id ?? "");
+
+        aiPayload = buildAiConfigUpdate(
+          plainProviders,
+          effectiveProvider.id,
+          effectiveModelId,
+          effectiveModelId ? activeReasoningLevel : null,
+        );
       }
-
-      // 2. Persist full normalized multi-provider catalog.
-      const effectiveProvider =
-        plainProviders.find((p) => p.id === activeProviderId) ?? plainProviders[0];
-      const effectiveModelId = effectiveProvider.models.some(
-        (m) => m.id === activeModelId,
-      )
-        ? activeModelId
-        : effectiveProvider.models[0].id;
-
-      const aiPayload = buildAiConfigUpdate(
-        plainProviders,
-        effectiveProvider.id,
-        effectiveModelId,
-        activeReasoningLevel,
-      );
       const nextSettings = await saveSettings({ ai: aiPayload });
 
       // 3. ONLY AFTER saveSettings succeeds: best-effort cleanup of unreferenced deletable orphan keys.
@@ -1316,11 +1475,18 @@ export function AiProviderForm({
       lastSyncedAiSnapshotRef.current = serializeAiConfigSnapshot(
         nextSettings.ai,
       );
+      userEditedFetchInputRef.current = null;
+      const savedNormalized = normalizeAiConfigForUi(nextSettings.ai);
+      const postSaveSelected =
+        savedNormalized.providers.find((p) => p.id === selectedProviderId) ??
+        savedNormalized.providers[0];
+      lastAutoFetchSigRef.current = postSaveSelected
+        ? `${postSaveSelected.id}|${postSaveSelected.protocol}|${(postSaveSelected.baseUrl ?? "").trim()}||${refreshedKeys.includes(postSaveSelected.secretKeyName) ? "1" : "0"}`
+        : "";
 
       if (mountedRef.current) {
         setKeyDrafts({});
         setShowKey(false);
-        const savedNormalized = normalizeAiConfigForUi(nextSettings.ai);
         const mergedProviders = mergeSyncedUiProviders(
           providersRef.current,
           savedNormalized.providers,
@@ -1421,109 +1587,44 @@ export function AiProviderForm({
         </div>
       )}
 
-      {/* 1. Provider Strip */}
-      <div className="flex flex-wrap items-center gap-2">
-        {providers.map((p) => {
-          const isSelected = selectedProvider?.id === p.id;
-          const isActive = p.id === activeProviderId;
-          const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
-          const isReady =
-            isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
-            configuredKeys.includes(p.secretKeyName) ||
-            hasDraft;
+      {/* 1. Zero-provider onboarding OR Provider Strip */}
+      {providers.length === 0 ? (
+        <div
+          className="space-y-4 rounded-2xl border border-dashed p-5 text-center sm:p-6"
+          style={{
+            borderColor: "var(--kiln-border-strong)",
+            backgroundColor: "var(--kiln-bg)",
+          }}
+        >
+          <div className="mx-auto max-w-md space-y-1.5">
+            <h2 className="text-base font-bold tracking-tight">
+              {t("aiSettings.emptyProvidersTitle")}
+            </h2>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersDesc")}
+            </p>
+          </div>
 
-          return (
-            <button
-              key={p.id}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => handleSelectProvider(p.id)}
-              className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                isSelected ? "" : "hover:bg-[var(--kiln-surface-muted)]"
-              }`}
-              style={
-                isSelected
-                  ? {
-                      borderColor: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-accent-soft)",
-                      color: "var(--kiln-accent)",
-                    }
-                  : {
-                      borderColor: "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink)",
-                    }
-              }
-            >
-              <span
-                role="img"
-                aria-label={
-                  isReady
-                    ? t("aiSettings.providerKeyReady")
-                    : t("aiSettings.providerKeyMissing")
-                }
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{
-                  backgroundColor: isReady
-                    ? "var(--kiln-sage)"
-                    : "var(--kiln-amber)",
-                  forcedColorAdjust: "none",
-                }}
-              />
-              <span className="truncate max-w-[160px]">{p.displayName || p.id}</span>
-              {isActive && (
-                <span
-                  className="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
-                  style={{
-                    backgroundColor: "var(--kiln-accent)",
-                    color: "var(--kiln-accent-ink)",
-                  }}
-                >
-                  {t("aiSettings.activeBadge")}
-                </span>
-              )}
-            </button>
-          );
-        })}
-
-        {/* + Add Provider Dropdown */}
-        <div ref={addMenuRef} className="relative">
-          <button
-            ref={addBtnRef}
-            type="button"
-            aria-expanded={addMenuOpen}
-            aria-haspopup="menu"
-            onClick={() => setAddMenuOpen((prev) => !prev)}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
-            style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
-              color: "var(--kiln-ink)",
-            }}
-          >
-            <PlusIcon className="h-3.5 w-3.5" />
-            <span>{t("aiSettings.addProvider")}</span>
-          </button>
-
-          {addMenuOpen && (
-            <div
-              role="menu"
-              aria-label={t("aiSettings.addProvider")}
-              className={`kiln-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
-                addMenuAlignEnd ? "end-0" : "start-0"
-              }`}
-            >
+          <div className="space-y-2.5">
+            <p className="text-[11px] font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersTemplatesLabel")}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {AI_PROVIDER_TEMPLATES.map((tpl) => (
                 <button
                   key={tpl.templateId}
                   type="button"
-                  role="menuitem"
                   onClick={() => handleAddFromTemplate(tpl.templateId)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                  className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface)",
+                    color: "var(--kiln-ink)",
+                  }}
                 >
-                  <span className="truncate">{tpl.displayName}</span>
+                  <span>{tpl.displayName}</span>
                   <span
-                    className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                    className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
                     style={{
                       backgroundColor: "var(--kiln-surface-muted)",
                       color: "var(--kiln-ink-muted)",
@@ -1533,24 +1634,153 @@ export function AiProviderForm({
                   </span>
                 </button>
               ))}
-              <div
-                className="my-1 border-t"
-                style={{ borderColor: "var(--kiln-border)" }}
-              />
               <button
                 type="button"
-                role="menuitem"
                 onClick={handleAddCustomProvider}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
-                style={{ color: "var(--kiln-accent)" }}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+                style={{
+                  borderColor: "var(--kiln-accent)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-accent)",
+                }}
               >
-                <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                <PlusIcon className="h-3.5 w-3.5" />
                 <span>{t("aiSettings.customProvider")}</span>
               </button>
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {providers.map((p) => {
+            const isSelected = selectedProvider?.id === p.id;
+            const isActive = p.id === activeProviderId;
+            const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
+            const isReady =
+              isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
+              configuredKeys.includes(p.secretKeyName) ||
+              hasDraft;
+
+            return (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleSelectProvider(p.id)}
+                className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  isSelected ? "" : "hover:bg-[var(--kiln-surface-muted)]"
+                }`}
+                style={
+                  isSelected
+                    ? {
+                        borderColor: "var(--kiln-accent)",
+                        backgroundColor: "var(--kiln-accent-soft)",
+                        color: "var(--kiln-accent)",
+                      }
+                    : {
+                        borderColor: "var(--kiln-border)",
+                        backgroundColor: "var(--kiln-surface)",
+                        color: "var(--kiln-ink)",
+                      }
+                }
+              >
+                <span
+                  role="img"
+                  aria-label={
+                    isReady
+                      ? t("aiSettings.providerKeyReady")
+                      : t("aiSettings.providerKeyMissing")
+                  }
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: isReady
+                      ? "var(--kiln-sage)"
+                      : "var(--kiln-amber)",
+                    forcedColorAdjust: "none",
+                  }}
+                />
+                <span className="truncate max-w-[160px]">{p.displayName || p.id}</span>
+                {isActive && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
+                    style={{
+                      backgroundColor: "var(--kiln-accent)",
+                      color: "var(--kiln-accent-ink)",
+                    }}
+                  >
+                    {t("aiSettings.activeBadge")}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {/* + Add Provider Dropdown */}
+          <div ref={addMenuRef} className="relative">
+            <button
+              ref={addBtnRef}
+              type="button"
+              aria-expanded={addMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setAddMenuOpen((prev) => !prev)}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+              style={{
+                borderColor: "var(--kiln-border-strong)",
+                backgroundColor: "var(--kiln-surface)",
+                color: "var(--kiln-ink)",
+              }}
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              <span>{t("aiSettings.addProvider")}</span>
+            </button>
+
+            {addMenuOpen && (
+              <div
+                role="menu"
+                aria-label={t("aiSettings.addProvider")}
+                className={`kiln-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
+                  addMenuAlignEnd ? "end-0" : "start-0"
+                }`}
+              >
+                {AI_PROVIDER_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.templateId}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleAddFromTemplate(tpl.templateId)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                  >
+                    <span className="truncate">{tpl.displayName}</span>
+                    <span
+                      className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: "var(--kiln-surface-muted)",
+                        color: "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {protocolShortBadge(tpl.protocol)}
+                    </span>
+                  </button>
+                ))}
+                <div
+                  className="my-1 border-t"
+                  style={{ borderColor: "var(--kiln-border)" }}
+                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleAddCustomProvider}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                  style={{ color: "var(--kiln-accent)" }}
+                >
+                  <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("aiSettings.customProvider")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {selectedProvider && (
         <div
@@ -1605,31 +1835,29 @@ export function AiProviderForm({
                 </span>
               )}
 
-              {providers.length > 1 && (
-                <button
-                  type="button"
-                  aria-label={t("aiSettings.deleteProvider")}
-                  onClick={() =>
-                    setConfirmDeleteProviderId((prev) =>
-                      prev === selectedProvider.id ? null : selectedProvider.id,
-                    )
-                  }
-                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-danger-soft)]"
-                  style={{
-                    borderColor: "var(--kiln-border)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-danger)",
-                  }}
-                >
-                  <TrashIcon className="h-3.5 w-3.5" />
-                  <span>{t("aiSettings.deleteProvider")}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                aria-label={t("aiSettings.deleteProvider")}
+                onClick={() =>
+                  setConfirmDeleteProviderId((prev) =>
+                    prev === selectedProvider.id ? null : selectedProvider.id,
+                  )
+                }
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-danger-soft)]"
+                style={{
+                  borderColor: "var(--kiln-border)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-danger)",
+                }}
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+                <span>{t("aiSettings.deleteProvider")}</span>
+              </button>
             </div>
           </div>
 
           {/* Inline Delete Confirmation */}
-          {confirmDeleteProviderId === selectedProvider.id && providers.length > 1 && (
+          {confirmDeleteProviderId === selectedProvider.id && (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
@@ -1717,6 +1945,7 @@ export function AiProviderForm({
                 placeholder={selectedKeyHint || t("aiSettings.keyPlaceholderEmpty")}
                 onChange={(e) => {
                   const val = e.target.value;
+                  userEditedFetchInputRef.current = selectedProvider.id;
                   setKeyDrafts((prev) => ({
                     ...prev,
                     [selectedSecretKey]: val,
@@ -1845,6 +2074,7 @@ export function AiProviderForm({
                     value={selectedProvider.protocol}
                     onChange={(e) => {
                       const val = e.target.value as AiProviderKind;
+                      userEditedFetchInputRef.current = selectedProvider.id;
                       updateProvider(selectedProvider.id, (p) => ({
                         ...p,
                         protocol: val,
@@ -1878,6 +2108,7 @@ export function AiProviderForm({
                     placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[selectedProvider.protocol]}
                     onChange={(e) => {
                       const val = e.target.value;
+                      userEditedFetchInputRef.current = selectedProvider.id;
                       updateProvider(selectedProvider.id, (p) => ({
                         ...p,
                         baseUrl: val || null,
@@ -1944,67 +2175,31 @@ export function AiProviderForm({
                     count: selectedProvider.models.length,
                   })}
                 </span>
-                {catalogCustomized && (
-                  <span className="kiln-soft-badge rounded-full px-2 py-0.5 text-[10px] font-semibold">
-                    {t("aiSettings.catalogCustomized")}
-                  </span>
-                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {selectedProvider.templateId && (
-                  <button
-                    type="button"
-                    onClick={handleRestoreDefaultModels}
-                    className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
-                    style={{
-                      borderColor: "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink)",
-                    }}
-                  >
-                    <span>{t("aiSettings.restoreDefaults")}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={fetchingModels}
-                  onClick={() => void handleFetchModels()}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
-                  style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink)",
-                  }}
-                >
-                  <RefreshIcon
-                    className={`h-3.5 w-3.5 ${fetchingModels ? "motion-safe:animate-spin" : ""}`}
-                  />
-                  <span>
-                    {fetchingModels
-                      ? t("aiSettings.fetchingModels")
-                      : t("aiSettings.fetchModels")}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleAddModel}
-                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
-                  style={{
-                    borderColor: "var(--kiln-accent)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-accent)",
-                  }}
-                >
-                  <PlusIcon className="h-3.5 w-3.5" />
-                  <span>{t("aiSettings.addModel")}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={fetchingModels}
+                onClick={() => void handleFetchModels()}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  backgroundColor: "var(--kiln-surface)",
+                  color: "var(--kiln-ink)",
+                }}
+              >
+                <RefreshIcon
+                  className={`h-3.5 w-3.5 ${fetchingModels ? "motion-safe:animate-spin" : ""}`}
+                />
+                <span>
+                  {fetchingModels
+                    ? t("aiSettings.fetchingModels")
+                    : t("aiSettings.fetchModels")}
+                </span>
+              </button>
             </div>
 
-            {/* Inline Fetched Models Picker Panel */}
+            {/* Inline Fetched Models Picker Panel (instant-toggle) */}
             {fetchPanelProviderId === selectedProvider.id && (
               <div
                 className="space-y-2.5 rounded-xl border p-3"
@@ -2025,60 +2220,85 @@ export function AiProviderForm({
                   />
                   <button
                     type="button"
-                    aria-label={t("common.close")}
                     onClick={() => {
+                      clearAutoFetchTimer();
+                      fetchSeqRef.current += 1;
+                      inFlightFetchSigRef.current = "";
+                      setFetchingModels(false);
                       setFetchPanelProviderId(null);
                       setFetchError(null);
                     }}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition hover:bg-[var(--kiln-surface-muted)]"
-                    style={{ borderColor: "var(--kiln-border)" }}
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                    style={{
+                      borderColor: "var(--kiln-border)",
+                      color: "var(--kiln-ink)",
+                    }}
                   >
                     <CloseIcon className="h-3.5 w-3.5" />
+                    <span>{t("aiSettings.fetchModelsCollapse")}</span>
                   </button>
                 </div>
 
-                {fetchError ? (
+                {fetchingModels ? (
                   <p
-                    role="alert"
-                    className="flex items-start gap-1.5 text-xs"
-                    style={{ color: "var(--kiln-danger)" }}
+                    role="status"
+                    className="flex items-center justify-center gap-2 py-3 text-xs"
+                    style={{ color: "var(--kiln-ink-muted)" }}
                   >
-                    <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span className="break-words">{fetchError}</span>
+                    <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                    <span>{t("aiSettings.autoFetchingModels")}</span>
                   </p>
+                ) : fetchError ? (
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <p
+                      role="alert"
+                      className="flex min-w-0 flex-1 items-start gap-1.5 text-xs"
+                      style={{ color: "var(--kiln-danger)" }}
+                    >
+                      <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">{fetchError}</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchModels()}
+                      className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                      style={{
+                        borderColor: "var(--kiln-border-strong)",
+                        backgroundColor: "var(--kiln-bg)",
+                        color: "var(--kiln-ink)",
+                      }}
+                    >
+                      <RefreshIcon className="h-3 w-3" />
+                      <span>{t("aiSettings.fetchModelsRetry")}</span>
+                    </button>
+                  </div>
                 ) : filteredFetchedModels.length === 0 ? (
                   <p className="py-2 text-center text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
                     {t("aiSettings.fetchModelsEmpty")}
                   </p>
                 ) : (
                   <>
+                    <p
+                      className="text-[11px] font-medium"
+                      style={{ color: "var(--kiln-ink-muted)" }}
+                    >
+                      {t("aiSettings.fetchModelsCount", {
+                        count: filteredFetchedModels.length,
+                      })}
+                    </p>
                     <div className="kiln-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
                       {filteredFetchedModels.map((item) => {
-                        const alreadyAdded = existingModelIdSet.has(item.id);
-                        const checked = selectedFetchIds.has(item.id);
+                        const checked = existingModelIdSet.has(item.id.trim());
                         return (
                           <label
                             key={item.id}
-                            className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs ${
-                              alreadyAdded
-                                ? "opacity-65"
-                                : "cursor-pointer hover:bg-[var(--kiln-surface-muted)]"
-                            }`}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-[var(--kiln-surface-muted)]"
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               <input
                                 type="checkbox"
-                                disabled={alreadyAdded}
-                                checked={alreadyAdded || checked}
-                                onChange={(e) => {
-                                  const isChecked = e.target.checked;
-                                  setSelectedFetchIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (isChecked) next.add(item.id);
-                                    else next.delete(item.id);
-                                    return next;
-                                  });
-                                }}
+                                checked={checked}
+                                onChange={() => handleToggleFetchedModel(item)}
                                 className="kiln-accent-check h-3.5 w-3.5 shrink-0"
                               />
                               <span className="min-w-0">
@@ -2095,12 +2315,12 @@ export function AiProviderForm({
                                 )}
                               </span>
                             </span>
-                            {alreadyAdded && (
+                            {checked && (
                               <span
                                 className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
-                                  backgroundColor: "var(--kiln-surface-muted)",
-                                  color: "var(--kiln-ink-muted)",
+                                  backgroundColor: "var(--kiln-accent-soft)",
+                                  color: "var(--kiln-accent)",
                                 }}
                               >
                                 {t("aiSettings.fetchModelsAlreadyAdded")}
@@ -2110,33 +2330,35 @@ export function AiProviderForm({
                         );
                       })}
                     </div>
-
-                    <div
-                      className="flex items-center justify-end gap-2 border-t pt-2"
-                      style={{ borderColor: "var(--kiln-border)" }}
-                    >
-                      <button
-                        type="button"
-                        disabled={selectedFetchIds.size === 0}
-                        onClick={handleImportFetchedModels}
-                        className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold transition disabled:opacity-50"
-                        style={{
-                          backgroundColor: "var(--kiln-accent)",
-                          color: "var(--kiln-accent-ink)",
-                        }}
-                      >
-                        {t("aiSettings.fetchModelsImport", {
-                          count: selectedFetchIds.size,
-                        })}
-                      </button>
-                    </div>
                   </>
                 )}
               </div>
             )}
 
-            {/* Model Rows List */}
-            <div className="space-y-2">
+            {/* Model Rows List or Dashed Empty Box */}
+            {selectedProvider.models.length === 0 ? (
+              <div
+                className="rounded-xl border border-dashed px-4 py-5 text-center text-xs"
+                style={{
+                  borderColor: "var(--kiln-border-strong)",
+                  color: "var(--kiln-ink-muted)",
+                }}
+              >
+                {fetchingModels && fetchPanelProviderId === selectedProvider.id ? (
+                  <p role="status" className="inline-flex items-center justify-center gap-2">
+                    <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                    <span>{t("aiSettings.autoFetchingModels")}</span>
+                  </p>
+                ) : (
+                  <p>
+                    {selectedIsLoopback
+                      ? t("aiSettings.emptyModelsLoopbackHint")
+                      : t("aiSettings.emptyModelsHint")}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
               {selectedProvider.models.map((model, index) => {
                 const isExpanded = Boolean(expandedModelUids[model._uid]);
                 const trimmedId = model.id.trim();
@@ -2311,11 +2533,10 @@ export function AiProviderForm({
                         </button>
                         <button
                           type="button"
-                          disabled={selectedProvider.models.length <= 1}
                           aria-label={t("aiSettings.deleteModel")}
                           title={t("aiSettings.deleteModel")}
                           onClick={() => handleDeleteModel(model)}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)] disabled:opacity-35"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)]"
                           style={{ color: "var(--kiln-danger)" }}
                         >
                           <TrashIcon className="h-3.5 w-3.5" />
@@ -2590,7 +2811,22 @@ export function AiProviderForm({
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleAddModel}
+              className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+              style={{
+                borderColor: "var(--kiln-accent)",
+                backgroundColor: "var(--kiln-surface)",
+                color: "var(--kiln-accent)",
+              }}
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              <span>{t("aiSettings.addModel")}</span>
+            </button>
           </div>
         </div>
       )}
