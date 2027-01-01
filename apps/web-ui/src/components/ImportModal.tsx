@@ -5,19 +5,24 @@ import {
   AlertIcon,
   ArchiveIcon,
   CloseIcon,
+  CpuIcon,
   FolderIcon,
   GlobeIcon,
   LayersIcon,
   RefreshIcon,
+  ShieldKeyIcon,
   SparkIcon,
 } from "./Icons";
 import { StageOverlay } from "./StageOverlay";
 import {
   extractErrorMessage,
   filterRecipesByCategory,
+  formatToolchainBytes,
   importSource,
+  inspectPortableExe,
   listRecipes,
   listTemplates,
+  pickExeFile,
   validateImportSource,
 } from "../lib/fictilApi";
 import type {
@@ -25,6 +30,7 @@ import type {
   CuratedRecipeInfo,
   ImportSourceType,
   ImportValidationError,
+  PeMetadata,
   RecipeCategory,
 } from "../lib/fictilApi";
 
@@ -33,8 +39,11 @@ const TAB_ORDER: readonly ImportSourceType[] = [
   "git",
   "local_dir",
   "zip",
+  "portable_exe",
   "template",
 ] as const;
+
+const SWITCH_ATTRS = { switch: "" } as Record<string, string>;
 
 const RECIPE_CATEGORY_ORDER: readonly (RecipeCategory | "all")[] = [
   "all",
@@ -79,8 +88,14 @@ export function ImportModal({
   const [gitUrl, setGitUrl] = useState("");
   const [localDir, setLocalDir] = useState("");
   const [zipPath, setZipPath] = useState("");
+  const [exePath, setExePath] = useState("");
+  const [wrapCliWithWebShell, setWrapCliWithWebShell] = useState(true);
+  const [peMeta, setPeMeta] = useState<PeMetadata | null>(null);
+  const [peInspecting, setPeInspecting] = useState(false);
+  const [peError, setPeError] = useState<string | null>(null);
   const [templateId, setTemplateId] = useState("blank-web-vite");
   const [customName, setCustomName] = useState("");
+  const peReqSeqRef = useRef(0);
 
   const [recipes, setRecipes] = useState<CuratedRecipeInfo[]>([]);
   const [recipesLoading, setRecipesLoading] = useState(false);
@@ -131,7 +146,53 @@ export function ImportModal({
   const zipInputId = useId();
   const zipHintId = useId();
   const zipErrId = useId();
+  const exeInputId = useId();
+  const exeHintId = useId();
+  const exeErrId = useId();
   const nameInputId = useId();
+
+  const runPeInspect = useCallback(async (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed || !trimmed.toLowerCase().endsWith(".exe")) {
+      setPeMeta(null);
+      setPeError(null);
+      return;
+    }
+    const seq = ++peReqSeqRef.current;
+    setPeInspecting(true);
+    setPeError(null);
+    try {
+      const meta = await inspectPortableExe(trimmed);
+      if (mountedRef.current && seq === peReqSeqRef.current) {
+        setPeMeta(meta);
+      }
+    } catch (err) {
+      if (mountedRef.current && seq === peReqSeqRef.current) {
+        setPeMeta(null);
+        setPeError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current && seq === peReqSeqRef.current) {
+        setPeInspecting(false);
+      }
+    }
+  }, []);
+
+  const handleBrowseExe = useCallback(async () => {
+    try {
+      const picked = await pickExeFile();
+      if (picked && mountedRef.current) {
+        setExePath(picked);
+        setFieldError(null);
+        setSubmitError(null);
+        void runPeInspect(picked);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setPeError(extractErrorMessage(err));
+      }
+    }
+  }, [runPeInspect]);
 
   useEffect(() => {
     if (!open) return;
@@ -271,6 +332,8 @@ export function ImportModal({
         return localDir;
       case "zip":
         return zipPath;
+      case "portable_exe":
+        return exePath;
       case "template":
         return templateId;
     }
@@ -286,6 +349,10 @@ export function ImportModal({
       setFieldError(validationErr);
       return;
     }
+    if (tab === "portable_exe" && peMeta?.requiresAdmin) {
+      setSubmitError(t("import.portableExe.adminBlocked"));
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -299,12 +366,23 @@ export function ImportModal({
               ? { sourceType: "local_dir", path: localDir.trim(), name: trimmedName }
               : tab === "zip"
                 ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
-                : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
+                : tab === "portable_exe"
+                  ? {
+                      sourceType: "portable_exe",
+                      path: exePath.trim(),
+                      wrapCliWithWebShell:
+                        peMeta?.subsystem === "console" ? wrapCliWithWebShell : false,
+                      name: trimmedName,
+                    }
+                  : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
       );
       if (!mountedRef.current) return;
       setGitUrl("");
       setLocalDir("");
       setZipPath("");
+      setExePath("");
+      setPeMeta(null);
+      setPeError(null);
       setCustomName("");
       setFieldError(null);
       if (!openRef.current) return;
@@ -326,6 +404,7 @@ export function ImportModal({
     git: { icon: GlobeIcon, label: t("import.tabs.git") },
     local_dir: { icon: FolderIcon, label: t("import.tabs.local_dir") },
     zip: { icon: ArchiveIcon, label: t("import.tabs.zip") },
+    portable_exe: { icon: CpuIcon, label: t("import.tabs.portable_exe") },
     template: { icon: LayersIcon, label: t("import.tabs.template") },
   };
 
@@ -783,6 +862,243 @@ export function ImportModal({
             </div>
           </div>
 
+          {/* Tab Panel: Portable .exe */}
+          <div
+            role="tabpanel"
+            aria-labelledby="import-tab-portable_exe"
+            hidden={tab !== "portable_exe"}
+            className="space-y-3"
+          >
+            <div>
+              <label htmlFor={exeInputId} className="mb-1.5 block text-sm font-medium">
+                {t("import.portableExe.pathLabel")}
+              </label>
+              <p
+                id={exeHintId}
+                className="mb-2 text-xs leading-relaxed"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("import.portableExe.pathHint")}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  id={exeInputId}
+                  type="text"
+                  value={exePath}
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  placeholder={t("import.portableExe.pathPlaceholder")}
+                  aria-invalid={tab === "portable_exe" && fieldError ? "true" : "false"}
+                  aria-describedby={
+                    tab === "portable_exe" && fieldError
+                      ? `${exeHintId} ${exeErrId}`
+                      : exeHintId
+                  }
+                  onChange={(e) => {
+                    setExePath(e.target.value);
+                    if (fieldError) setFieldError(null);
+                  }}
+                  onBlur={() => {
+                    if (exePath.trim().length > 0) {
+                      const err = validateImportSource("portable_exe", exePath);
+                      setFieldError(err);
+                      if (!err) void runPeInspect(exePath);
+                    }
+                  }}
+                  className="fictil-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleBrowseExe()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
+                  }}
+                >
+                  <FolderIcon className="h-4 w-4" />
+                  <span>{t("import.portableExe.browseBtn")}</span>
+                </button>
+              </div>
+              <div className="mt-1.5 min-h-5">
+                {tab === "portable_exe" && fieldError && (
+                  <p
+                    id={exeErrId}
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--fictil-danger)" }}
+                  >
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t(`import.errors.${fieldError}`)}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {peInspecting && (
+              <div
+                className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
+                }}
+              >
+                <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                <span>{t("import.portableExe.inspecting")}</span>
+              </div>
+            )}
+
+            {peError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  backgroundColor: "var(--fictil-danger-soft)",
+                  borderColor: "var(--fictil-danger)",
+                  color: "var(--fictil-danger)",
+                }}
+              >
+                <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{peError}</span>
+              </div>
+            )}
+
+            {peMeta && (
+              <div
+                className="space-y-3 rounded-2xl border p-4"
+                style={{
+                  borderColor: peMeta.requiresAdmin
+                    ? "var(--fictil-danger)"
+                    : "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldKeyIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{
+                        color: peMeta.requiresAdmin
+                          ? "var(--fictil-danger)"
+                          : "var(--fictil-sage)",
+                      }}
+                    />
+                    <span className="text-xs font-semibold">
+                      {t("import.portableExe.inspectionTitle")}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={{
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink)",
+                      }}
+                    >
+                      {peMeta.subsystem === "gui"
+                        ? t("import.portableExe.subsystemGui")
+                        : peMeta.subsystem === "console"
+                          ? t("import.portableExe.subsystemConsole")
+                          : t("import.portableExe.subsystemUnknown")}
+                    </span>
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={{
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink-muted)",
+                      }}
+                    >
+                      {peMeta.is64bit ? "x64" : "x86"} ·{" "}
+                      {formatToolchainBytes(peMeta.fileSizeBytes)}
+                    </span>
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={
+                        peMeta.signatureStatus === "signed"
+                          ? {
+                              backgroundColor: "var(--fictil-sage-soft)",
+                              color: "var(--fictil-sage)",
+                            }
+                          : {
+                              backgroundColor: "var(--fictil-amber-soft)",
+                              color: "var(--fictil-amber)",
+                            }
+                      }
+                    >
+                      {peMeta.signatureStatus === "signed"
+                        ? t("import.portableExe.signed")
+                        : t("import.portableExe.unsigned")}
+                    </span>
+                  </div>
+                </div>
+
+                <p
+                  className="font-mono-tech truncate text-[11px]"
+                  style={{ color: "var(--fictil-ink-muted)" }}
+                  title={peMeta.sha256}
+                >
+                  SHA-256: {peMeta.sha256}
+                </p>
+
+                {peMeta.requiresAdmin ? (
+                  <p
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border px-3 py-2 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--fictil-danger-soft)",
+                      borderColor: "var(--fictil-danger)",
+                      color: "var(--fictil-danger)",
+                    }}
+                  >
+                    <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{t("import.portableExe.adminBlocked")}</span>
+                  </p>
+                ) : (
+                  <>
+                    <p
+                      className="text-xs leading-relaxed"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("import.portableExe.defaultIsolationNote")}
+                    </p>
+                    {peMeta.subsystem === "console" && (
+                      <label
+                        className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3"
+                        style={{
+                          borderColor: "var(--fictil-border)",
+                          backgroundColor: "var(--fictil-surface)",
+                        }}
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold">
+                            {t("import.portableExe.wrapCliLabel")}
+                          </span>
+                          <span
+                            className="mt-0.5 block text-[11px] leading-relaxed"
+                            style={{ color: "var(--fictil-ink-muted)" }}
+                          >
+                            {t("import.portableExe.wrapCliHint")}
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={wrapCliWithWebShell}
+                          onChange={(e) => setWrapCliWithWebShell(e.target.checked)}
+                          className="fictil-switch mt-0.5"
+                          {...SWITCH_ATTRS}
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Tab Panel: Blank Templates */}
           <div role="tabpanel" aria-labelledby="import-tab-template" hidden={tab !== "template"}>
             <fieldset className="space-y-2.5 border-0 p-0">
@@ -940,7 +1256,7 @@ export function ImportModal({
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || (tab === "portable_exe" && Boolean(peMeta?.requiresAdmin))}
             className="inline-flex min-h-10 items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
             style={{
               backgroundColor: "var(--fictil-accent)",

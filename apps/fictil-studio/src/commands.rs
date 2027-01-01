@@ -31,9 +31,10 @@ use windows::Win32::System::Threading::{
     CreateProcessW, OpenProcess, TerminateProcess, CREATE_NO_WINDOW, DETACHED_PROCESS,
     PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -791,6 +792,7 @@ fn build_import_params(
     template_id: Option<&str>,
     recipe_id: Option<&str>,
     name: Option<&str>,
+    wrap_cli_with_web_shell: Option<bool>,
 ) -> Result<Value, String> {
     let mut map = serde_json::Map::new();
     let kind = source_type.trim();
@@ -835,9 +837,20 @@ fn build_import_params(
             map.insert("source_type".into(), json!("recipe"));
             map.insert("recipe_id".into(), json!(trimmed));
         }
+        "portable_exe" => {
+            let trimmed = path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "path is required for portable_exe import".to_string())?;
+            map.insert("source_type".into(), json!("portable_exe"));
+            map.insert("path".into(), json!(trimmed));
+            if let Some(wrap) = wrap_cli_with_web_shell {
+                map.insert("wrap_cli_with_web_shell".into(), json!(wrap));
+            }
+        }
         other => {
             return Err(format!(
-                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', or 'recipe'"
+                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', or 'portable_exe'"
             ));
         }
     }
@@ -970,6 +983,7 @@ pub async fn import_source(
     template_id: Option<String>,
     recipe_id: Option<String>,
     name: Option<String>,
+    wrap_cli_with_web_shell: Option<bool>,
 ) -> Result<Value, String> {
     let params = build_import_params(
         &source_type,
@@ -978,6 +992,7 @@ pub async fn import_source(
         template_id.as_deref(),
         recipe_id.as_deref(),
         name.as_deref(),
+        wrap_cli_with_web_shell,
     )?;
     rpc_call(&state, "import_source", params).await
 }
@@ -1547,6 +1562,98 @@ fn pick_folder_win32(owner_hwnd: isize, initial_dir: Option<&str>) -> Result<Opt
         let path_str = raw_path
             .to_string()
             .map_err(|e| format!("selected folder path is not valid UTF-16: {e}"))?;
+        CoTaskMemFree(Some(raw_path.0.cast()));
+        Ok(Some(path_str))
+    }
+}
+
+#[tauri::command]
+pub async fn pick_exe_file(
+    app_handle: AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let owner_hwnd: isize = app_handle
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+
+    tokio::task::spawn_blocking(move || pick_exe_file_win32(owner_hwnd, initial_dir.as_deref()))
+        .await
+        .map_err(|e| format!("exe picker task failed: {e}"))?
+}
+
+fn pick_exe_file_win32(
+    owner_hwnd: isize,
+    initial_dir: Option<&str>,
+) -> Result<Option<String>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = com_hr.is_ok();
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(should_uninit);
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create Windows file picker: {e}"))?;
+
+    unsafe {
+        let mut opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("failed to query file picker options: {e}"))?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+        dialog
+            .SetOptions(opts)
+            .map_err(|e| format!("failed to configure file picker options: {e}"))?;
+
+        let filter = [COMDLG_FILTERSPEC {
+            pszName: w!("Windows Executables (*.exe)"),
+            pszSpec: w!("*.exe"),
+        }];
+        let _ = dialog.SetFileTypes(&filter);
+
+        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(dir);
+            if path.is_dir() {
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Ok(folder_item) =
+                    SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            }
+        }
+
+        let owner = HWND(owner_hwnd as *mut core::ffi::c_void);
+        if let Err(err) = dialog.Show(owner) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(format!("file picker dialog failed: {err}"));
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("failed to read selected file: {e}"))?;
+        let raw_path = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("failed to read selected file path: {e}"))?;
+        let path_str = raw_path
+            .to_string()
+            .map_err(|e| format!("selected file path is not valid UTF-16: {e}"))?;
         CoTaskMemFree(Some(raw_path.0.cast()));
         Ok(Some(path_str))
     }
@@ -2470,6 +2577,56 @@ pub async fn uninstall_fictil_guard(state: State<'_, StudioState>) -> Result<Val
 }
 
 #[tauri::command]
+pub async fn list_toolchains(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "list_toolchains", json!({})).await
+}
+
+#[tauri::command]
+pub async fn ensure_toolchain(
+    state: State<'_, StudioState>,
+    id: String,
+    license_accepted: Option<bool>,
+) -> Result<Value, String> {
+    let trimmed = require_non_empty(&id, "id")?;
+    rpc_call(
+        &state,
+        "ensure_toolchain",
+        json!({
+            "id": trimmed,
+            "license_accepted": license_accepted.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn uninstall_toolchain(
+    state: State<'_, StudioState>,
+    id: String,
+    clear_cache: Option<bool>,
+) -> Result<Value, String> {
+    let trimmed = require_non_empty(&id, "id")?;
+    rpc_call(
+        &state,
+        "uninstall_toolchain",
+        json!({
+            "id": trimmed,
+            "clear_cache": clear_cache.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_portable_exe(
+    state: State<'_, StudioState>,
+    path: String,
+) -> Result<Value, String> {
+    let trimmed = require_non_empty(&path, "path")?;
+    rpc_call(&state, "inspect_portable_exe", json!({ "path": trimmed })).await
+}
+
+#[tauri::command]
 pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
     state.set_explicit_quit(true);
     app_handle.exit(0);
@@ -2496,7 +2653,7 @@ mod tests {
     }
 
     #[test]
-    fn build_import_params_validates_all_five_source_types() {
+    fn build_import_params_validates_all_six_source_types() {
         let git = build_import_params(
             "git",
             Some(" https://github.com/a/b.git "),
@@ -2504,26 +2661,50 @@ mod tests {
             None,
             None,
             Some("My App"),
+            None,
         )
         .unwrap();
         assert_eq!(git["source_type"], "git");
         assert_eq!(git["url"], "https://github.com/a/b.git");
         assert_eq!(git["name"], "My App");
 
-        let dir =
-            build_import_params("local_dir", None, Some("D:\\demo"), None, None, None).unwrap();
+        let dir = build_import_params(
+            "local_dir",
+            None,
+            Some("D:\\demo"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(dir["source_type"], "local_dir");
         assert_eq!(dir["path"], "D:\\demo");
         assert!(dir.get("name").is_none());
 
-        let zip =
-            build_import_params("zip", None, Some("D:\\demo.zip"), None, None, Some("   ")).unwrap();
+        let zip = build_import_params(
+            "zip",
+            None,
+            Some("D:\\demo.zip"),
+            None,
+            None,
+            Some("   "),
+            None,
+        )
+        .unwrap();
         assert_eq!(zip["source_type"], "zip");
         assert!(zip.get("name").is_none());
 
-        let tpl =
-            build_import_params("template", None, None, Some("blank-web-vite"), None, None)
-                .unwrap();
+        let tpl = build_import_params(
+            "template",
+            None,
+            None,
+            Some("blank-web-vite"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(tpl["source_type"], "template");
         assert_eq!(tpl["template_id"], "blank-web-vite");
 
@@ -2534,20 +2715,37 @@ mod tests {
             None,
             Some(" omni-tools "),
             Some("My Tools"),
+            None,
         )
         .unwrap();
         assert_eq!(recipe["source_type"], "recipe");
         assert_eq!(recipe["recipe_id"], "omni-tools");
         assert_eq!(recipe["name"], "My Tools");
 
-        assert!(build_import_params("git", Some("  "), None, None, None, None).is_err());
-        assert!(build_import_params("local_dir", None, None, None, None, None).is_err());
-        assert!(build_import_params("zip", None, Some(""), None, None, None).is_err());
-        assert!(build_import_params("template", None, None, None, None, None).is_err());
-        assert!(build_import_params("recipe", None, None, None, None, None).is_err());
-        assert!(build_import_params("recipe", None, None, None, Some("   "), None).is_err());
+        let exe = build_import_params(
+            "portable_exe",
+            None,
+            Some("D:\\tools\\rg.exe"),
+            None,
+            None,
+            Some("Ripgrep"),
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(exe["source_type"], "portable_exe");
+        assert_eq!(exe["path"], "D:\\tools\\rg.exe");
+        assert_eq!(exe["wrap_cli_with_web_shell"], true);
+        assert_eq!(exe["name"], "Ripgrep");
+
+        assert!(build_import_params("git", Some("  "), None, None, None, None, None).is_err());
+        assert!(build_import_params("local_dir", None, None, None, None, None, None).is_err());
+        assert!(build_import_params("zip", None, Some(""), None, None, None, None).is_err());
+        assert!(build_import_params("template", None, None, None, None, None, None).is_err());
+        assert!(build_import_params("recipe", None, None, None, None, None, None).is_err());
+        assert!(build_import_params("recipe", None, None, None, Some("   "), None, None).is_err());
+        assert!(build_import_params("portable_exe", None, Some("   "), None, None, None, None).is_err());
         assert!(
-            build_import_params("svn", Some("https://example.com"), None, None, None, None)
+            build_import_params("svn", Some("https://example.com"), None, None, None, None, None)
                 .is_err()
         );
     }

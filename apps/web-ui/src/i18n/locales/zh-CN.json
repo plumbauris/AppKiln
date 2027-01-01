@@ -150,6 +150,33 @@
         "min_git": "MinGit"
       }
     },
+    "toolchains": {
+      "title": "全内置多语言工具链池",
+      "subtitle": "所有编译器、运行时与包缓存 100% 隔离在 FictilRoot\\runtimes 与 store，绝不污染宿主机 PATH 或用户目录，支持按需一键装卸。",
+      "zeroPollutionBadge": "零宿主机污染",
+      "clearCacheOnUninstall": "卸载时连同清理语言缓存",
+      "diskSize": "磁盘占用",
+      "cacheSuffix": "缓存",
+      "uninstall": "卸载释放空间",
+      "uninstalling": "正在卸载…",
+      "installDone": "工具链 {{name}} 已就绪。",
+      "uninstallDone": "已卸载 {{name}}，释放 {{size}}。",
+      "licenseRequiredBadge": "需确认官方许可协议",
+      "categories": {
+        "core": "核心运行时（Node / Python / Git）",
+        "go": "Go 编译工具链",
+        "native_build": "C / C++ 原生构建（CMake / Ninja / LLVM-MinGW / 便携 MSVC）",
+        "rust": "Rust 工具链与编译加速",
+        "dotnet": ".NET SDK"
+      },
+      "licenseModal": {
+        "title": "确认 {{name}} 官方许可协议",
+        "defaultSummary": "该专有构建工具链不会随 Fictil 分发；确认同意官方许可条款后，将直接从厂商官方源在用户态解包至 FictilRoot\\runtimes（零注册表写入）。",
+        "officialTermsLabel": "官方许可协议地址",
+        "agreeCheckbox": "我已阅读并同意上述官方软件许可协议条款，授权 Fictil 在隔离目录内下载并解包该工具链。",
+        "confirmInstall": "同意协议并安装"
+      }
+    },
     "prefs": {
       "title": "网络与环境偏好",
       "mirrorLabel": "镜像预设",
@@ -285,6 +312,7 @@
       "git": "GitHub / Git",
       "local_dir": "本地文件夹",
       "zip": "ZIP 压缩包",
+      "portable_exe": "便携 .exe",
       "template": "空白模板"
     },
     "categories": {
@@ -338,6 +366,7 @@
       "path_nul_or_control": "路径不能包含控制字符。",
       "invalid_path_chars": "路径不能包含 '<'、'>'、':'、'\"'、'|'、'?'、'*' 等非法字符。",
       "not_zip": "请选择以 .zip 结尾的压缩包文件。",
+      "not_exe": "请选择以 .exe 结尾的 Windows 可执行文件。",
       "empty_template": "请先选择一个内置模板。",
       "empty_recipe": "请先选择一个精选配方。"
     },
@@ -345,7 +374,24 @@
     "submitting": "正在创建沙盒…",
     "submittingGit": "正在克隆仓库…",
     "submittingGitStatus": "正在克隆远程仓库并初始化沙盒（已用 {{seconds}} 秒）… 大型仓库可能需要数十秒，网络会自动遵循系统代理设置。",
-    "submittingLocalStatus": "正在复制源码并初始化沙盒（已用 {{seconds}} 秒）…"
+    "submittingLocalStatus": "正在复制源码并初始化沙盒（已用 {{seconds}} 秒）…",
+    "portableExe": {
+      "pathLabel": "便携 .exe 文件路径",
+      "pathPlaceholder": "D:\\Tools\\my-utility.exe",
+      "pathHint": "仅支持免提权绿色单文件 .exe。导入后默认运行在 Windows AppContainer L2 隔离 + 断网模式下，并自动提取原生图标。",
+      "browseBtn": "选择 .exe",
+      "inspecting": "正在进行 PE 结构与安全体检…",
+      "inspectionTitle": "PE 安全体检摘要",
+      "subsystemGui": "图形桌面程序",
+      "subsystemConsole": "命令行工具 (CLI)",
+      "subsystemUnknown": "其他可执行文件",
+      "signed": "含数字签名",
+      "unsigned": "未签名",
+      "adminBlocked": "该程序声明需要管理员权限（requireAdministrator），Fictil 零提权沙盒不支持运行传统安装程序或需 UAC 提权的软件。",
+      "defaultIsolationNote": "将自动配置为 AppContainer L2 隔离 + 默认断网；停止时优先发送 WM_CLOSE 优雅保存退出。",
+      "wrapCliLabel": "为命令行工具生成可塑 Web 界面壳",
+      "wrapCliHint": "自动生成零 Shell 拼接（shell=false）的本地 Web 操作界面，导入即可点选运行，并可随时用 AI 定制专属表单与结果面板。"
+    }
   },
   "onboarding": {
     "title": "自动装配进度",

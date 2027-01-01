@@ -459,6 +459,7 @@ export type ImportSourceType =
   | "git"
   | "local_dir"
   | "zip"
+  | "portable_exe"
   | "template";
 
 export type ImportValidationError =
@@ -475,6 +476,7 @@ export type ImportValidationError =
   | "path_nul_or_control"
   | "invalid_path_chars"
   | "not_zip"
+  | "not_exe"
   | "empty_template"
   | "empty_recipe"
   | null;
@@ -555,6 +557,16 @@ export function validateImportSource(
     const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
     if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
     if (!trimmed.toLowerCase().endsWith(".zip")) return "not_zip";
+    return null;
+  }
+
+  if (sourceType === "portable_exe") {
+    if (trimmed.length === 0) return "empty_path";
+    if (hasControlChars(trimmed)) return "path_nul_or_control";
+    const driveMatch = WINDOWS_DRIVE_ROOT_RE.exec(trimmed);
+    const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
+    if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
+    if (!trimmed.toLowerCase().endsWith(".exe")) return "not_exe";
     return null;
   }
 
@@ -714,12 +726,19 @@ export type ImportSourcePayload =
   | { sourceType: "git"; url: string; name?: string }
   | { sourceType: "local_dir"; path: string; name?: string }
   | { sourceType: "zip"; path: string; name?: string }
+  | {
+      sourceType: "portable_exe";
+      path: string;
+      wrapCliWithWebShell?: boolean;
+      name?: string;
+    }
   | { sourceType: "template"; templateId: string; name?: string }
   | { sourceType: "recipe"; recipeId: string; name?: string };
 
 export interface ImportSourceResult {
   job_id: string;
   app_id: string;
+  immediate?: boolean;
 }
 
 export interface LaunchAppResult {
@@ -802,12 +821,18 @@ export async function importSource(
     sourceType: payload.sourceType,
     url: payload.sourceType === "git" ? payload.url : null,
     path:
-      payload.sourceType === "local_dir" || payload.sourceType === "zip"
+      payload.sourceType === "local_dir" ||
+      payload.sourceType === "zip" ||
+      payload.sourceType === "portable_exe"
         ? payload.path
         : null,
     templateId: payload.sourceType === "template" ? payload.templateId : null,
     recipeId: payload.sourceType === "recipe" ? payload.recipeId : null,
     name: payload.name ?? null,
+    wrapCliWithWebShell:
+      payload.sourceType === "portable_exe"
+        ? (payload.wrapCliWithWebShell ?? false)
+        : null,
   });
 }
 
@@ -2308,4 +2333,144 @@ export async function uninstallFictilGuard(): Promise<GuardStatus> {
     throw new Error("Uninstalling FictilGuard requires the desktop runtime.");
   }
   return invoke<GuardStatus>("uninstall_fictil_guard");
+}
+
+// --- M8-C Internal Multi-Language Toolchain Pool & Portable .exe Bridges ---
+
+export type ToolchainCategory =
+  | "core"
+  | "go"
+  | "native_build"
+  | "rust"
+  | "dotnet";
+
+export interface ToolchainStatus {
+  id: string;
+  displayName: string;
+  category: ToolchainCategory;
+  version: string;
+  installed: boolean;
+  installedVersion?: string | null;
+  binaryPath: string;
+  diskBytes: number;
+  cacheBytes: number;
+  requiresLicenseAcceptance: boolean;
+  licenseUrl?: string | null;
+  licenseSummaryZh?: string | null;
+  licenseSummaryEn?: string | null;
+}
+
+export interface EnsureToolchainResult {
+  ok: boolean;
+  id: string;
+  binaryPath: string;
+  status: ToolchainStatus;
+}
+
+export interface UninstallToolchainResult {
+  ok: boolean;
+  id: string;
+  reclaimedBytes: number;
+  status: ToolchainStatus;
+}
+
+export type PeSubsystem = "gui" | "console" | "unknown";
+export type PeSignatureStatus = "signed" | "unsigned" | "unknown";
+
+export interface PeMetadata {
+  fileName: string;
+  fileSizeBytes: number;
+  sha256: string;
+  is64bit: boolean;
+  subsystem: PeSubsystem;
+  requiresAdmin: boolean;
+  signatureStatus: PeSignatureStatus;
+  hasAuthenticodeTable: boolean;
+}
+
+export const TOOLCHAIN_CATEGORY_ORDER: readonly ToolchainCategory[] = [
+  "core",
+  "go",
+  "native_build",
+  "rust",
+  "dotnet",
+] as const;
+
+export function groupToolchainsByCategory(
+  items: readonly ToolchainStatus[],
+): { category: ToolchainCategory; items: ToolchainStatus[] }[] {
+  const buckets = new Map<ToolchainCategory, ToolchainStatus[]>();
+  for (const cat of TOOLCHAIN_CATEGORY_ORDER) {
+    buckets.set(cat, []);
+  }
+  for (const item of items) {
+    const list = buckets.get(item.category);
+    if (list) {
+      list.push(item);
+    } else {
+      buckets.set(item.category, [item]);
+    }
+  }
+  const result: { category: ToolchainCategory; items: ToolchainStatus[] }[] = [];
+  for (const cat of TOOLCHAIN_CATEGORY_ORDER) {
+    const list = buckets.get(cat) ?? [];
+    if (list.length > 0) {
+      result.push({ category: cat, items: list });
+    }
+  }
+  return result;
+}
+
+export function formatToolchainBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"] as const;
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${Math.round(value)} B` : `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
+}
+
+export async function listToolchains(): Promise<ToolchainStatus[]> {
+  if (!isDesktopRuntime()) return [];
+  const res = await invoke<{ toolchains: ToolchainStatus[] }>("list_toolchains");
+  return Array.isArray(res?.toolchains) ? res.toolchains : [];
+}
+
+export async function ensureToolchain(
+  id: string,
+  licenseAccepted = false,
+): Promise<EnsureToolchainResult> {
+  return invoke<EnsureToolchainResult>("ensure_toolchain", {
+    id,
+    licenseAccepted,
+  });
+}
+
+export async function uninstallToolchain(
+  id: string,
+  clearCache = false,
+): Promise<UninstallToolchainResult> {
+  return invoke<UninstallToolchainResult>("uninstall_toolchain", {
+    id,
+    clearCache,
+  });
+}
+
+export async function inspectPortableExe(path: string): Promise<PeMetadata> {
+  const res = await invoke<{ metadata: PeMetadata }>("inspect_portable_exe", {
+    path,
+  });
+  return res.metadata;
+}
+
+export async function pickExeFile(
+  initialDir?: string,
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string | null>("pick_exe_file", {
+    initialDir: initialDir ?? null,
+  });
 }

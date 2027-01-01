@@ -150,6 +150,33 @@
         "min_git": "MinGit"
       }
     },
+    "toolchains": {
+      "title": "Internal Multi-Language Toolchain Pool",
+      "subtitle": "All compilers, runtimes, and package caches stay 100% isolated inside FictilRoot\\runtimes and store with zero host PATH or profile pollution.",
+      "zeroPollutionBadge": "Zero Host Pollution",
+      "clearCacheOnUninstall": "Also clear language cache on uninstall",
+      "diskSize": "Disk usage",
+      "cacheSuffix": "cache",
+      "uninstall": "Uninstall & Reclaim",
+      "uninstalling": "Uninstalling…",
+      "installDone": "Toolchain {{name}} is ready.",
+      "uninstallDone": "Uninstalled {{name}} and reclaimed {{size}}.",
+      "licenseRequiredBadge": "Official license acceptance required",
+      "categories": {
+        "core": "Core Runtimes (Node / Python / Git)",
+        "go": "Go Toolchain",
+        "native_build": "C / C++ Native Build (CMake / Ninja / LLVM-MinGW / Portable MSVC)",
+        "rust": "Rust Toolchain & Build Cache",
+        "dotnet": ".NET SDK"
+      },
+      "licenseModal": {
+        "title": "Accept {{name}} Official License Terms",
+        "defaultSummary": "Fictil does not bundle or redistribute proprietary vendor binaries. After you accept the official license terms, Fictil downloads payloads directly from the vendor and unpacks them user-mode inside FictilRoot\\runtimes (zero registry edits).",
+        "officialTermsLabel": "Official license URL",
+        "agreeCheckbox": "I have read and agree to the official license terms above and authorize Fictil to download and unpack this toolchain into its isolated folder.",
+        "confirmInstall": "Accept & Install"
+      }
+    },
     "prefs": {
       "title": "Network & lifecycle preferences",
       "mirrorLabel": "Mirror preset",
@@ -285,6 +312,7 @@
       "git": "GitHub / Git",
       "local_dir": "Local Folder",
       "zip": "ZIP Archive",
+      "portable_exe": "Portable .exe",
       "template": "Blank Templates"
     },
     "categories": {
@@ -338,6 +366,7 @@
       "path_nul_or_control": "Path must not contain control characters.",
       "invalid_path_chars": "Path must not contain '<', '>', ':', '\"', '|', '?', or '*'.",
       "not_zip": "Select a file ending in .zip.",
+      "not_exe": "Select a Windows executable ending in .exe.",
       "empty_template": "Select a built-in template first.",
       "empty_recipe": "Select a curated recipe first."
     },
@@ -345,7 +374,24 @@
     "submitting": "Creating sandbox…",
     "submittingGit": "Cloning repository…",
     "submittingGitStatus": "Cloning repository and initializing sandbox ({{seconds}}s)… Larger repos can take a moment; system proxy settings are applied automatically.",
-    "submittingLocalStatus": "Preparing files and initializing sandbox ({{seconds}}s)…"
+    "submittingLocalStatus": "Preparing files and initializing sandbox ({{seconds}}s)…",
+    "portableExe": {
+      "pathLabel": "Portable .exe file path",
+      "pathPlaceholder": "D:\\Tools\\my-utility.exe",
+      "pathHint": "Supports non-elevated portable Windows .exe files. Imported apps default to AppContainer L2 + Offline isolation with automatic native PE icon extraction.",
+      "browseBtn": "Choose .exe",
+      "inspecting": "Inspecting PE headers and security markers…",
+      "inspectionTitle": "PE Security Inspection",
+      "subsystemGui": "Desktop GUI App",
+      "subsystemConsole": "Command-Line Tool (CLI)",
+      "subsystemUnknown": "Other Executable",
+      "signed": "Authenticode Signed",
+      "unsigned": "Unsigned",
+      "adminBlocked": "This executable requires administrator elevation (requireAdministrator). Fictil zero-privilege sandboxes do not run elevated installers or admin binaries.",
+      "defaultIsolationNote": "Defaults to AppContainer L2 + Offline isolation and uses WM_CLOSE for graceful shutdown.",
+      "wrapCliLabel": "Generate malleable Web GUI shell for CLI tool",
+      "wrapCliHint": "Generates a zero-shell-interpolation (shell=false) local Web UI ready to launch immediately and customizable with AI."
+    }
   },
   "onboarding": {
     "title": "Live Onboarding",

@@ -813,20 +813,22 @@ export function StudioDashboard({
 
   const handleImported = useCallback(
     (jobId: string, appId: string) => {
-      setJobTracking((prev) => {
-        let nextLast = prev.lastJobsByApp;
-        if (appId in prev.lastJobsByApp) {
-          nextLast = { ...prev.lastJobsByApp };
-          delete nextLast[appId];
-        }
-        return {
-          activeJobsByApp: { ...prev.activeJobsByApp, [appId]: jobId },
-          lastJobsByApp: nextLast,
-        };
-      });
-      setDrawerJobId(jobId);
-      setDrawerAppId(appId);
-      setDrawerOpen(true);
+      if (jobId) {
+        setJobTracking((prev) => {
+          let nextLast = prev.lastJobsByApp;
+          if (appId in prev.lastJobsByApp) {
+            nextLast = { ...prev.lastJobsByApp };
+            delete nextLast[appId];
+          }
+          return {
+            activeJobsByApp: { ...prev.activeJobsByApp, [appId]: jobId },
+            lastJobsByApp: nextLast,
+          };
+        });
+        setDrawerJobId(jobId);
+        setDrawerAppId(appId);
+        setDrawerOpen(true);
+      }
       void refreshApps();
       void refreshSummary();
     },

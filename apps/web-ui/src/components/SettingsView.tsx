@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AboutSettingsSection } from "./AboutSettingsSection";
 import { AiProviderForm } from "./AiProviderForm";
 import { DiskSaverPanel } from "./DiskSaverPanel";
+import { StageOverlay } from "./StageOverlay";
 import {
   ActivityIcon,
   AlertIcon,
@@ -29,16 +30,21 @@ import { hasConfiguredAiKey } from "../lib/homeView";
 import type { SettingsSection } from "../lib/homeView";
 import {
   ensureRuntime,
+  ensureToolchain,
   extractErrorMessage,
+  formatToolchainBytes,
   getGuardStatus,
   getThemeTokens,
+  groupToolchainsByCategory,
   installFictilGuard,
   launchM0DemoWindow,
+  listToolchains,
   pickFolder,
   refreshWallpaperTheme,
   saveSettings,
   setAutostart,
   uninstallFictilGuard,
+  uninstallToolchain,
 } from "../lib/fictilApi";
 import type {
   AppMeta,
@@ -53,6 +59,7 @@ import type {
   StorageBreakdown,
   ThemeMode,
   ThemeTokensResponse,
+  ToolchainStatus,
   UpdateStateSnapshot,
 } from "../lib/fictilApi";
 import {
@@ -156,6 +163,95 @@ export function SettingsView({
   const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
   const [guardStatus, setGuardStatus] = useState<GuardStatus | null>(null);
   const [guardBusy, setGuardBusy] = useState(false);
+
+  const [toolchains, setToolchains] = useState<ToolchainStatus[]>([]);
+  const [toolchainsLoading, setToolchainsLoading] = useState(false);
+  const [busyToolchainId, setBusyToolchainId] = useState<string | null>(null);
+  const [toolchainNotice, setToolchainNotice] = useState<string | null>(null);
+  const [clearCacheOnUninstall, setClearCacheOnUninstall] = useState(false);
+  const [licenseTarget, setLicenseTarget] = useState<ToolchainStatus | null>(null);
+  const [licenseAgreed, setLicenseAgreed] = useState(false);
+  const licenseCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const licenseDialogTitleId = useId();
+
+  const refreshToolchains = useCallback(async () => {
+    setToolchainsLoading(true);
+    try {
+      const list = await listToolchains();
+      if (mountedRef.current) setToolchains(list);
+    } catch {
+      // Fall back gracefully to legacy runtimes list in browser preview.
+    } finally {
+      if (mountedRef.current) setToolchainsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === "runtimes") {
+      void refreshToolchains();
+    }
+  }, [activeSection, refreshToolchains]);
+
+  const handleInstallToolchain = useCallback(
+    async (tc: ToolchainStatus, licenseAccepted = false) => {
+      if (tc.requiresLicenseAcceptance && !licenseAccepted) {
+        setLicenseAgreed(false);
+        setLicenseTarget(tc);
+        return;
+      }
+      setActionError(null);
+      setToolchainNotice(null);
+      setBusyToolchainId(tc.id);
+      setLicenseTarget(null);
+      try {
+        await ensureToolchain(tc.id, licenseAccepted);
+        await refreshToolchains();
+        onRefreshAll();
+        onRefreshStorage();
+        if (mountedRef.current) {
+          setToolchainNotice(
+            t("dashboard.toolchains.installDone", { name: tc.displayName }),
+          );
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) setBusyToolchainId(null);
+      }
+    },
+    [onRefreshAll, onRefreshStorage, refreshToolchains, t],
+  );
+
+  const handleUninstallToolchain = useCallback(
+    async (tc: ToolchainStatus) => {
+      setActionError(null);
+      setToolchainNotice(null);
+      setBusyToolchainId(tc.id);
+      try {
+        const res = await uninstallToolchain(tc.id, clearCacheOnUninstall);
+        await refreshToolchains();
+        onRefreshAll();
+        onRefreshStorage();
+        if (mountedRef.current) {
+          setToolchainNotice(
+            t("dashboard.toolchains.uninstallDone", {
+              name: tc.displayName,
+              size: formatToolchainBytes(res.reclaimedBytes),
+            }),
+          );
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) setBusyToolchainId(null);
+      }
+    },
+    [clearCacheOnUninstall, onRefreshAll, onRefreshStorage, refreshToolchains, t],
+  );
 
   const refreshGuardStatus = useCallback(async () => {
     try {
@@ -1410,110 +1506,325 @@ export function SettingsView({
           {/* Section 4: Runtimes & Storage */}
           {activeSection === "runtimes" && (
             <div className="space-y-5">
-              <section className="space-y-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-sm font-semibold">{t("dashboard.runtimes.title")}</h2>
-                  <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
-                    {t("dashboard.runtimes.subtitle")}
-                  </p>
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold">
+                        {t("dashboard.toolchains.title")}
+                      </h2>
+                      <span
+                        className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: "var(--fictil-sage-soft)",
+                          color: "var(--fictil-sage)",
+                        }}
+                      >
+                        {t("dashboard.toolchains.zeroPollutionBadge")}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-1 text-xs leading-relaxed"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("dashboard.toolchains.subtitle")}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className="inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
+                      style={{
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-surface)",
+                      }}
+                    >
+                      <span style={{ color: "var(--fictil-ink-muted)" }}>
+                        {t("dashboard.toolchains.clearCacheOnUninstall")}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={clearCacheOnUninstall}
+                        disabled={busyToolchainId !== null}
+                        onChange={(e) => setClearCacheOnUninstall(e.target.checked)}
+                        className="fictil-switch"
+                        {...SWITCH_ATTRS}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={toolchainsLoading || busyToolchainId !== null}
+                      onClick={() => void refreshToolchains()}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                      style={{
+                        borderColor: "var(--fictil-border-strong)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink)",
+                      }}
+                    >
+                      <RefreshIcon
+                        className={`h-3.5 w-3.5 ${toolchainsLoading ? "motion-safe:animate-spin" : ""}`}
+                      />
+                      <span>{t("common.refresh")}</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {runtimes.map((rt) => {
-                    const isInstalling = installingRuntime === rt.kind;
-                    return (
-                      <article
-                        key={rt.kind}
-                        className="fictil-surface-elevated flex flex-col justify-between gap-3 rounded-2xl p-4"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <h3 className="text-sm font-semibold">
-                              {t(`dashboard.runtimes.labels.${rt.kind}`)}
-                            </h3>
-                            <span
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                              style={
-                                rt.installed
-                                  ? {
-                                      backgroundColor: "var(--fictil-sage-soft)",
-                                      color: "var(--fictil-sage)",
-                                    }
-                                  : {
-                                      backgroundColor: "var(--fictil-amber-soft)",
-                                      color: "var(--fictil-amber)",
-                                    }
-                              }
-                            >
-                              {rt.installed ? (
-                                <CheckIcon className="h-3 w-3" />
-                              ) : (
-                                <ClockIcon className="h-3 w-3" />
-                              )}
-                              {rt.installed
-                                ? t("dashboard.runtimes.installed")
-                                : t("dashboard.runtimes.notInstalled")}
-                            </span>
-                          </div>
-                          <dl className="mt-2.5 space-y-1 text-xs">
-                            <div className="flex justify-between gap-2">
-                              <dt style={{ color: "var(--fictil-ink-muted)" }}>
-                                {t("dashboard.runtimes.targetVersion")}
-                              </dt>
-                              <dd className="font-mono-tech font-medium">{rt.version}</dd>
+                {toolchainNotice && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      borderColor: "var(--fictil-sage)",
+                      color: "var(--fictil-sage)",
+                    }}
+                  >
+                    <CheckIcon className="h-4 w-4 shrink-0" />
+                    <span>{toolchainNotice}</span>
+                  </div>
+                )}
+
+                {toolchains.length > 0 ? (
+                  <div className="space-y-5">
+                    {groupToolchainsByCategory(toolchains).map((group) => (
+                      <div key={group.category} className="space-y-2.5">
+                        <h3
+                          className="text-xs font-semibold tracking-wide"
+                          style={{ color: "var(--fictil-ink-muted)" }}
+                        >
+                          {t(`dashboard.toolchains.categories.${group.category}`)}
+                        </h3>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {group.items.map((tc) => {
+                            const isBusy = busyToolchainId === tc.id;
+                            return (
+                              <article
+                                key={tc.id}
+                                className="fictil-surface-elevated flex flex-col justify-between gap-3 rounded-2xl p-4"
+                              >
+                                <div>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <h4 className="truncate text-sm font-semibold">
+                                        {tc.displayName}
+                                      </h4>
+                                      {tc.requiresLicenseAcceptance && (
+                                        <span
+                                          className="mt-1 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                                          style={{
+                                            backgroundColor: "var(--fictil-amber-soft)",
+                                            color: "var(--fictil-amber)",
+                                          }}
+                                        >
+                                          {t("dashboard.toolchains.licenseRequiredBadge")}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                      style={
+                                        tc.installed
+                                          ? {
+                                              backgroundColor: "var(--fictil-sage-soft)",
+                                              color: "var(--fictil-sage)",
+                                            }
+                                          : {
+                                              backgroundColor: "var(--fictil-surface-muted)",
+                                              color: "var(--fictil-ink-muted)",
+                                            }
+                                      }
+                                    >
+                                      {tc.installed ? (
+                                        <CheckIcon className="h-3 w-3" />
+                                      ) : (
+                                        <ClockIcon className="h-3 w-3" />
+                                      )}
+                                      {tc.installed
+                                        ? t("dashboard.runtimes.installed")
+                                        : t("dashboard.runtimes.notInstalled")}
+                                    </span>
+                                  </div>
+
+                                  <dl className="mt-2.5 space-y-1 text-xs">
+                                    <div className="flex justify-between gap-2">
+                                      <dt style={{ color: "var(--fictil-ink-muted)" }}>
+                                        {t("dashboard.runtimes.targetVersion")}
+                                      </dt>
+                                      <dd className="font-mono-tech font-medium">{tc.version}</dd>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                      <dt style={{ color: "var(--fictil-ink-muted)" }}>
+                                        {t("dashboard.toolchains.diskSize")}
+                                      </dt>
+                                      <dd className="font-mono-tech font-medium">
+                                        {formatToolchainBytes(tc.diskBytes)}
+                                        {tc.cacheBytes > 0 && (
+                                          <span
+                                            className="ml-1.5 text-[11px]"
+                                            style={{ color: "var(--fictil-ink-muted)" }}
+                                          >
+                                            (+{formatToolchainBytes(tc.cacheBytes)}{" "}
+                                            {t("dashboard.toolchains.cacheSuffix")})
+                                          </span>
+                                        )}
+                                      </dd>
+                                    </div>
+                                  </dl>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <p
+                                    className="font-mono-tech truncate rounded-lg px-2 py-1 text-[10px]"
+                                    style={{
+                                      backgroundColor: "var(--fictil-surface-muted)",
+                                      color: "var(--fictil-ink-muted)",
+                                    }}
+                                    title={tc.binaryPath}
+                                  >
+                                    {tc.binaryPath}
+                                  </p>
+                                  {tc.installed ? (
+                                    <button
+                                      type="button"
+                                      disabled={busyToolchainId !== null}
+                                      onClick={() => void handleUninstallToolchain(tc)}
+                                      className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                                      style={{
+                                        borderColor: "var(--fictil-border-strong)",
+                                        backgroundColor: "var(--fictil-surface)",
+                                        color: "var(--fictil-danger)",
+                                      }}
+                                    >
+                                      {isBusy && (
+                                        <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                                      )}
+                                      <span>
+                                        {isBusy
+                                          ? t("dashboard.toolchains.uninstalling")
+                                          : t("dashboard.toolchains.uninstall")}
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busyToolchainId !== null}
+                                      onClick={() => void handleInstallToolchain(tc, false)}
+                                      className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                                      style={{
+                                        backgroundColor: "var(--fictil-accent)",
+                                        color: "var(--fictil-accent-ink)",
+                                      }}
+                                    >
+                                      {isBusy ? (
+                                        <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                                      ) : (
+                                        <DownloadIcon className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>
+                                        {isBusy
+                                          ? t("dashboard.runtimes.installing")
+                                          : t("dashboard.runtimes.install")}
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {runtimes.map((rt) => {
+                      const isInstalling = installingRuntime === rt.kind;
+                      return (
+                        <article
+                          key={rt.kind}
+                          className="fictil-surface-elevated flex flex-col justify-between gap-3 rounded-2xl p-4"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="text-sm font-semibold">
+                                {t(`dashboard.runtimes.labels.${rt.kind}`)}
+                              </h3>
+                              <span
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                style={
+                                  rt.installed
+                                    ? {
+                                        backgroundColor: "var(--fictil-sage-soft)",
+                                        color: "var(--fictil-sage)",
+                                      }
+                                    : {
+                                        backgroundColor: "var(--fictil-amber-soft)",
+                                        color: "var(--fictil-amber)",
+                                      }
+                                }
+                              >
+                                {rt.installed ? (
+                                  <CheckIcon className="h-3 w-3" />
+                                ) : (
+                                  <ClockIcon className="h-3 w-3" />
+                                )}
+                                {rt.installed
+                                  ? t("dashboard.runtimes.installed")
+                                  : t("dashboard.runtimes.notInstalled")}
+                              </span>
                             </div>
-                            {rt.installed_version && (
+                            <dl className="mt-2.5 space-y-1 text-xs">
                               <div className="flex justify-between gap-2">
                                 <dt style={{ color: "var(--fictil-ink-muted)" }}>
-                                  {t("dashboard.runtimes.installedVersion")}
+                                  {t("dashboard.runtimes.targetVersion")}
                                 </dt>
-                                <dd className="font-mono-tech font-medium">
-                                  {rt.installed_version}
-                                </dd>
+                                <dd className="font-mono-tech font-medium">{rt.version}</dd>
                               </div>
-                            )}
-                          </dl>
-                        </div>
+                            </dl>
+                          </div>
 
-                        <div className="space-y-2">
-                          <p
-                            className="font-mono-tech truncate rounded-lg px-2 py-1 text-[10px]"
-                            style={{
-                              backgroundColor: "var(--fictil-surface-muted)",
-                              color: "var(--fictil-ink-muted)",
-                            }}
-                            title={rt.binary_path}
-                          >
-                            {rt.binary_path}
-                          </p>
-                          {!rt.installed && (
-                            <button
-                              type="button"
-                              disabled={installingRuntime !== null}
-                              onClick={() => void handleInstallRuntime(rt.kind)}
-                              className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          <div className="space-y-2">
+                            <p
+                              className="font-mono-tech truncate rounded-lg px-2 py-1 text-[10px]"
                               style={{
-                                backgroundColor: "var(--fictil-accent)",
-                                color: "var(--fictil-accent-ink)",
+                                backgroundColor: "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
                               }}
+                              title={rt.binary_path}
                             >
-                              {isInstalling ? (
-                                <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                              ) : (
-                                <DownloadIcon className="h-3.5 w-3.5" />
-                              )}
-                              <span>
-                                {isInstalling
-                                  ? t("dashboard.runtimes.installing")
-                                  : t("dashboard.runtimes.install")}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                              {rt.binary_path}
+                            </p>
+                            {!rt.installed && (
+                              <button
+                                type="button"
+                                disabled={installingRuntime !== null}
+                                onClick={() => void handleInstallRuntime(rt.kind)}
+                                className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                                style={{
+                                  backgroundColor: "var(--fictil-accent)",
+                                  color: "var(--fictil-accent-ink)",
+                                }}
+                              >
+                                {isInstalling ? (
+                                  <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                                ) : (
+                                  <DownloadIcon className="h-3.5 w-3.5" />
+                                )}
+                                <span>
+                                  {isInstalling
+                                    ? t("dashboard.runtimes.installing")
+                                    : t("dashboard.runtimes.install")}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
 
               <DiskSaverPanel
@@ -1523,6 +1834,128 @@ export function SettingsView({
                 onRefresh={onRefreshStorage}
                 onCleaned={() => onRefreshStorage()}
               />
+
+              {/* Proprietary Toolchain License Acceptance Modal (e.g. Microsoft MSVC + WinSDK) */}
+              <StageOverlay
+                open={licenseTarget !== null}
+                variant="dialog"
+                lightDismiss
+                labelledBy={licenseDialogTitleId}
+                initialFocusRef={licenseCancelBtnRef}
+                onClose={() => {
+                  setLicenseTarget(null);
+                  setLicenseAgreed(false);
+                }}
+                panelStyle={{ maxWidth: "min(540px, 100%)" }}
+              >
+                {licenseTarget && (
+                  <div className="space-y-4 p-5 sm:p-6">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h1 id={licenseDialogTitleId} className="text-base font-bold">
+                          {t("dashboard.toolchains.licenseModal.title", {
+                            name: licenseTarget.displayName,
+                          })}
+                        </h1>
+                        <p
+                          className="mt-1 text-xs leading-relaxed"
+                          style={{ color: "var(--fictil-ink-muted)" }}
+                        >
+                          {currentLocale === "en"
+                            ? (licenseTarget.licenseSummaryEn ??
+                              t("dashboard.toolchains.licenseModal.defaultSummary"))
+                            : (licenseTarget.licenseSummaryZh ??
+                              t("dashboard.toolchains.licenseModal.defaultSummary"))}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={t("common.close")}
+                        onClick={() => {
+                          setLicenseTarget(null);
+                          setLicenseAgreed(false);
+                        }}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+                        style={{
+                          borderColor: "var(--fictil-border)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                        }}
+                      >
+                        <CloseIcon className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {licenseTarget.licenseUrl && (
+                      <div
+                        className="rounded-xl border px-3.5 py-2.5 text-xs"
+                        style={{
+                          borderColor: "var(--fictil-border)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                        }}
+                      >
+                        <span
+                          className="block font-semibold"
+                          style={{ color: "var(--fictil-ink-muted)" }}
+                        >
+                          {t("dashboard.toolchains.licenseModal.officialTermsLabel")}
+                        </span>
+                        <span className="font-mono-tech mt-1 block break-all text-[11px]">
+                          {licenseTarget.licenseUrl}
+                        </span>
+                      </div>
+                    )}
+
+                    <label
+                      className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs"
+                      style={{
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-bg)",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={licenseAgreed}
+                        onChange={(e) => setLicenseAgreed(e.target.checked)}
+                        className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
+                      />
+                      <span className="leading-relaxed">
+                        {t("dashboard.toolchains.licenseModal.agreeCheckbox")}
+                      </span>
+                    </label>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        ref={licenseCancelBtnRef}
+                        type="button"
+                        onClick={() => {
+                          setLicenseTarget(null);
+                          setLicenseAgreed(false);
+                        }}
+                        className="min-h-9 rounded-xl border px-4 py-1.5 text-xs font-semibold"
+                        style={{
+                          borderColor: "var(--fictil-border-strong)",
+                          backgroundColor: "var(--fictil-surface)",
+                        }}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!licenseAgreed || busyToolchainId !== null}
+                        onClick={() => void handleInstallToolchain(licenseTarget, true)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold transition disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--fictil-accent)",
+                          color: "var(--fictil-accent-ink)",
+                        }}
+                      >
+                        <DownloadIcon className="h-3.5 w-3.5" />
+                        <span>{t("dashboard.toolchains.licenseModal.confirmInstall")}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </StageOverlay>
             </div>
           )}
 
