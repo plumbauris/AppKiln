@@ -182,6 +182,38 @@ impl OnboardingJobManager {
     }
 
     #[cfg(test)]
+    pub(crate) fn insert_failed_job_for_test(&self, job_id: &str, app_id: &str, error: &str) {
+        let (done_tx, done_rx) = watch::channel(true);
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.insert(
+            job_id.to_string(),
+            JobEntry {
+                job_id: job_id.to_string(),
+                app_id: app_id.to_string(),
+                phase: OnboardingPhase::Failed,
+                logs: VecDeque::new(),
+                compatibility: None,
+                pending_approval: None,
+                approval_tx: None,
+                pending_secrets: None,
+                secrets_tx: None,
+                dep_progress: None,
+                last_runtime_dl_mb: HashMap::new(),
+                error: Some(error.to_string()),
+                origin: None,
+                cancel: CancellationToken::new(),
+                finished: true,
+                created_seq: self.next_seq.fetch_add(1, Ordering::Relaxed) + 1,
+                done_tx,
+                done_rx,
+            },
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn remove_job_for_test(&self, job_id: &str) {
         self.jobs
             .lock()

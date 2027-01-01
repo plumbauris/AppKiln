@@ -1580,9 +1580,6 @@ impl DaemonHandler {
         self: &Arc<Self>,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let _ds_read = self.disk_saver_gate.try_read().map_err(|_| {
-            RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
-        })?;
         let prompt = required_non_empty_str(&params, "prompt")?.to_string();
         let focused_app_id = optional_trimmed_str(&params, "focused_app_id")?
             .map(|raw| validate_and_normalize_app_id(&raw))
@@ -1596,7 +1593,10 @@ impl DaemonHandler {
             ));
         }
 
-        let (root, settings, runtime_manager, registry) = self.snapshot_context().await?;
+        // Hold `in_flight_host_ops` and the Disk Saver read gate across diagnostics
+        // gathering and `start_turn` so shutdown / `set_kiln_root` / idle-exit cannot race in.
+        let (root, settings, runtime_manager, registry, _host_guard) =
+            self.begin_host_op().await?;
         let driver = self
             .supervisor
             .driver()
@@ -1660,6 +1660,7 @@ impl DaemonHandler {
                 ui_language,
             })
             .map_err(RpcError::invalid_request)?;
+        drop(_host_guard);
 
         self.touch_activity().await;
         serde_json::to_value(snapshot).map_err(|e| {
@@ -2423,7 +2424,7 @@ impl DaemonHandler {
 
     async fn handle_uninstall_app(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        let result = self.teardown_and_uninstall_app(app_id).await?;
+        let result = self.teardown_and_uninstall_app(app_id, true).await?;
         serde_json::to_value(result)
             .map_err(|e| RpcError::internal(format!("failed to serialize uninstall result: {e}")))
     }
@@ -2519,6 +2520,7 @@ impl DaemonHandler {
     async fn teardown_and_uninstall_app(
         &self,
         app_id: String,
+        cancel_studio_assistant: bool,
     ) -> Result<UninstallAppResult, RpcError> {
         let (root, _, _, registry, _host_guard) = self.begin_host_op().await?;
         let sandbox_dir = root
@@ -2526,7 +2528,7 @@ impl DaemonHandler {
             .map_err(|e| RpcError::invalid_params(e.to_string()))?;
 
         // Mark deleting and cancel any in-flight launch FIRST so racing opens/sends/launches
-        // are rejected while active onboarding jobs and Companion turns cancel.
+        // are rejected while active onboarding jobs, Companion turns, and external Studio assistant ops cancel.
         let _delete_guard = self.supervisor.begin_delete(&app_id);
 
         // Cancel active onboarding jobs and Companion turns first so nothing writes to <sandbox> during deletion.
@@ -2546,6 +2548,18 @@ impl DaemonHandler {
         {
             return Err(RpcError::internal(
                 "Companion turn is still cancelling; retry uninstall_app shortly",
+            ));
+        }
+        // Only cancel/wait on Studio assistant for external uninstall/delete requests;
+        // skipping when invoked from `DaemonHostActions::uninstall_app` avoids self-deadlock.
+        if cancel_studio_assistant
+            && !self
+                .studio_assistant
+                .cancel_and_wait(DELETE_COMPANION_WAIT_TIMEOUT)
+                .await
+        {
+            return Err(RpcError::internal(
+                "Studio assistant turn is still cancelling; retry uninstall_app shortly",
             ));
         }
 
@@ -2658,7 +2672,7 @@ impl DaemonHandler {
 
     async fn handle_delete_app(&self, params: Value) -> Result<Value, RpcError> {
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
-        self.teardown_and_uninstall_app(app_id).await?;
+        self.teardown_and_uninstall_app(app_id, true).await?;
         Ok(json!({ "ok": true }))
     }
 
@@ -2956,16 +2970,18 @@ impl StudioHostActions for DaemonHostActions {
                 .list_apps()
                 .map_err(|e| AgentError::ToolExecution(format!("failed to list apps: {e}")))?
         };
-        let global_redactor = build_global_redactor(&root);
-        let redact = |s: &str| redact_byok_token_patterns(&global_redactor.redact(s));
         let mut entries = Vec::with_capacity(apps.len());
         for app in apps {
             let running = running_set.contains(&app.id);
             let latest_job = self.handler.jobs.latest_job_for_app(&app.id).map(|job| {
+                let redacted_error = job.error.as_deref().map(|err| {
+                    let app_redactor = self.handler.supervisor.build_redactor_for_app(&root, &app.id);
+                    redact_byok_token_patterns(&app_redactor.redact(err))
+                });
                 json!({
                     "job_id": job.job_id,
                     "phase": job.phase,
-                    "error": job.error.as_deref().map(redact),
+                    "error": redacted_error,
                 })
             });
             entries.push(json!({
@@ -3174,10 +3190,15 @@ impl StudioHostActions for DaemonHostActions {
     }
 
     async fn uninstall_app(&self, app_id: &str) -> Result<Value, AgentError> {
-        self.handler
-            .handle_uninstall_app(json!({ "app_id": app_id }))
+        let app_id = validate_and_normalize_app_id(app_id).map_err(rpc_err_to_agent_err)?;
+        let result = self
+            .handler
+            .teardown_and_uninstall_app(app_id, false)
             .await
-            .map_err(rpc_err_to_agent_err)
+            .map_err(rpc_err_to_agent_err)?;
+        serde_json::to_value(result).map_err(|e| {
+            AgentError::ToolExecution(format!("failed to serialize uninstall result: {e}"))
+        })
     }
 
     async fn resolve_app_sandbox(
@@ -4493,6 +4514,125 @@ mod tests {
         assert_eq!(err.code, -32600);
         assert!(err.message.contains("shutting down"), "unexpected error: {err}");
         assert_eq!(handler.in_flight_host_ops.load(Ordering::SeqCst), 0);
+
+        if let Some(server) = gateway.take() {
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn studio_assistant_list_apps_redacts_app_secret_and_send_checks_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Kiln");
+        let kiln_root = KilnRoot::new(root_path).unwrap();
+        let ctx = KilnContext::open(kiln_root.clone()).unwrap();
+        let sandbox_dir = kiln_root.try_sandbox_dir("secret-app").unwrap();
+        fs::create_dir_all(&sandbox_dir).unwrap();
+        let app_secret = "sk-per-app-only-secret-777";
+        SecretStore::set_secret(
+            &kiln_root.try_app_secrets_path("secret-app").unwrap(),
+            "APP_ONLY_TOKEN",
+            app_secret,
+        )
+        .unwrap();
+        {
+            let guard = ctx.registry.lock().unwrap();
+            let now = current_utc_rfc3339();
+            guard
+                .upsert_app(&AppRecord {
+                    id: "secret-app".into(),
+                    name: "Secret App".into(),
+                    state: AppState::Importing,
+                    kind: AppKind::Web,
+                    sandbox_path: sandbox_dir,
+                    shortcut_paths: vec![],
+                    installed_tag: None,
+                    created_at: now.clone(),
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+        let initial_settings = ctx.settings.clone();
+        let initial_driver = Arc::new(WinUserlandSandbox::new(
+            ctx.root.clone(),
+            ctx.settings.clone(),
+        ));
+        let gw = GatewayServer::start().await.unwrap();
+        let gateway = Arc::new(GatewayHolder::new(gw));
+        let shutdown = CancellationToken::new();
+        let supervisor = Arc::new(ManagedAppSupervisor::new(
+            Some(initial_driver),
+            Arc::clone(&gateway),
+            r"\\.\pipe\appkilnd-studio-redact-unit".into(),
+            shutdown.clone(),
+        ));
+        let handler = Arc::new(DaemonHandler {
+            gateway: Arc::clone(&gateway),
+            supervisor: Arc::clone(&supervisor),
+            jobs: OnboardingJobManager::new(),
+            window_hub: WindowHub::new(),
+            companion: CompanionSessionManager::new(),
+            studio_assistant: StudioAssistantManager::new(),
+            in_flight_imports: Arc::new(AtomicUsize::new(0)),
+            in_flight_host_ops: Arc::new(AtomicUsize::new(0)),
+            shortcut_roots_override: None,
+            autostart_subkey_override: None,
+            shortcut_lock: Mutex::new(()),
+            autostart_lock: Mutex::new(()),
+            disk_saver_lock: Mutex::new(()),
+            disk_saver_gate: tokio::sync::RwLock::new(()),
+            theme_tokens_cache: Mutex::new(None),
+            settings_cache: Arc::new(StdMutex::new(initial_settings)),
+            icon_upgrade_checked: Arc::new(StdMutex::new(HashSet::new())),
+            shutdown,
+            state: Mutex::new(DaemonState {
+                context: Some(ctx),
+                explicit_root: true,
+                bootstrap_path: None,
+                idle_secs_override: None,
+                active_clients: HashMap::new(),
+                running_apps: HashMap::new(),
+                last_activity: Instant::now(),
+            }),
+        });
+
+        handler.jobs.insert_failed_job_for_test(
+            "job-secret-1",
+            "secret-app",
+            &format!("boom token={app_secret} kiln-tok-ephemeral123"),
+        );
+
+        let host = DaemonHostActions {
+            handler: Arc::clone(&handler),
+        };
+        let listed = host.list_apps().await.unwrap();
+        let entry = listed["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "secret-app")
+            .unwrap();
+        let err_text = entry["latest_onboarding_job"]["error"].as_str().unwrap();
+        assert!(
+            !err_text.contains(app_secret),
+            "per-app secret leaked in list_apps job error: {err_text}"
+        );
+        assert!(
+            !err_text.contains("kiln-tok-ephemeral123"),
+            "BYOK token leaked in list_apps job error: {err_text}"
+        );
+        assert!(err_text.contains("boom token="));
+
+        // Once shutdown begins, send_studio_assistant_message must reject cleanly via begin_host_op().
+        supervisor.begin_shutdown();
+        let err = handler
+            .handle_send_studio_assistant_message(json!({ "prompt": "hi" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("shutting down"), "unexpected error: {err}");
+        assert_eq!(handler.in_flight_host_ops.load(Ordering::SeqCst), 0);
+        assert!(!handler.studio_assistant.has_active_turn());
 
         if let Some(server) = gateway.take() {
             server.shutdown().await;

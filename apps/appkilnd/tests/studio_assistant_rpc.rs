@@ -819,3 +819,80 @@ async fn studio_assistant_rejects_running_write_uninstall_trust_session_and_canc
     mock_task.abort();
     shutdown_daemon(client, daemon, daemon_pid).await;
 }
+
+#[tokio::test]
+async fn studio_assistant_external_uninstall_cancels_and_waits_without_deadlock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local_app_data = tmp.path().join("LocalAppData");
+    let root = tmp.path().join("Kiln");
+    let target_sb = seed_app(&root, "race-app", "Race App", AppState::Draft);
+
+    let (mock_url, _captured_reqs, mock_task) =
+        start_scripted_openai_server(|_step, _body| MockReply::ToolCall {
+            id: "call_race_write".into(),
+            name: "app_write_file".into(),
+            arguments: json!({
+                "app_id": "race-app",
+                "path": "pending.txt",
+                "content": "should be cancelled"
+            }),
+        })
+        .await;
+
+    let pipe = unique_pipe("ext-uninstall");
+    let daemon = spawn_daemon(&pipe, &local_app_data, 30);
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    client
+        .call("set_kiln_root", json!({ "root": root.to_string_lossy() }))
+        .await
+        .unwrap();
+    client
+        .call(
+            "update_settings",
+            json!({
+                "ai": {
+                    "provider": "openai_compatible",
+                    "model": "mock-model",
+                    "baseUrl": mock_url
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+    client
+        .call(
+            "send_studio_assistant_message",
+            json!({ "prompt": "Write pending.txt in race-app" }),
+        )
+        .await
+        .unwrap();
+    let awaiting = poll_session_until(&mut client, Duration::from_secs(15), |s| {
+        s["status"] == "awaiting_approval"
+            && s["pending_approval"]["app_id"] == "race-app"
+    })
+    .await;
+    assert_eq!(awaiting["pending_approval"]["action_kind"], "sandbox_write_file");
+
+    let uninst = client
+        .call("uninstall_app", json!({ "app_id": "race-app" }))
+        .await
+        .unwrap();
+    assert_eq!(uninst["ok"], true);
+    assert!(!target_sb.exists(), "sandbox must be removed after external uninstall");
+
+    let after = poll_session_until(&mut client, Duration::from_secs(5), |s| {
+        s["status"] == "idle"
+    })
+    .await;
+    assert!(after["pending_approval"].is_null());
+
+    mock_task.abort();
+    shutdown_daemon(client, daemon, daemon_pid).await;
+}
