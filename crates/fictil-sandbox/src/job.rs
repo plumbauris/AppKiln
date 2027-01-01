@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, HANDLE,
     INVALID_HANDLE_VALUE, STILL_ACTIVE, TRUE,
 };
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Security::{SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -24,16 +24,17 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, ResumeThread, TerminateProcess,
-    UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 const INITIAL_PID_CAPACITY: usize = 64;
 const MAX_PID_CAPACITY: usize = 4096;
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 // SAFETY: Windows kernel job and process handles are safe to transfer across
 // threads and invoke thread-safe query/assign/terminate APIs on; CloseHandle
@@ -69,6 +70,16 @@ impl SpawnedChild {
             Ok(None)
         } else {
             Ok(Some(exit_code))
+        }
+    }
+
+    pub(crate) fn wait_for_exit(&self, timeout_ms: u32) -> Result<Option<u32>, SandboxError> {
+        // SAFETY: `self.process.0` is a valid owned process handle.
+        let wait = unsafe { WaitForSingleObject(self.process.0, timeout_ms) };
+        if wait.0 == 0 {
+            self.try_wait()
+        } else {
+            Ok(None)
         }
     }
 }
@@ -254,6 +265,13 @@ impl JobObjectGuard {
             }
         }
 
+        self.attach_and_resume(pi)
+    }
+
+    pub(crate) fn attach_and_resume(
+        &self,
+        pi: PROCESS_INFORMATION,
+    ) -> Result<SpawnedChild, SandboxError> {
         let process = OwnedHandle(pi.hProcess);
         let thread = OwnedHandle(pi.hThread);
 
@@ -369,13 +387,13 @@ impl JobObjectGuard {
     }
 }
 
-struct ProcThreadAttributeListGuard {
+pub(crate) struct ProcThreadAttributeListGuard {
     _buffer: Vec<u64>,
-    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+    pub(crate) list: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 
 impl ProcThreadAttributeListGuard {
-    fn new(attribute_count: u32) -> Result<Self, SandboxError> {
+    pub(crate) fn new(attribute_count: u32) -> Result<Self, SandboxError> {
         let mut size: usize = 0;
         // SAFETY: First call queries required buffer size; ERROR_INSUFFICIENT_BUFFER is expected.
         let first = unsafe {
@@ -413,7 +431,7 @@ impl ProcThreadAttributeListGuard {
         })
     }
 
-    fn set_handle_list(&mut self, handles: &[HANDLE]) -> Result<(), SandboxError> {
+    pub(crate) fn set_handle_list(&mut self, handles: &[HANDLE]) -> Result<(), SandboxError> {
         // SAFETY: `handles` is a slice of valid unique inheritable kernel handles.
         // Caller keeps `handles` alive until CreateProcessW returns.
         unsafe {
@@ -429,6 +447,30 @@ impl ProcThreadAttributeListGuard {
             .map_err(|e| SandboxError::Win32(format!("UpdateProcThreadAttribute failed: {e}")))
         }
     }
+
+    pub(crate) fn set_security_capabilities(
+        &mut self,
+        caps: &SECURITY_CAPABILITIES,
+    ) -> Result<(), SandboxError> {
+        // SAFETY: Caller keeps `caps` (and its AppContainerSid + Capabilities buffer)
+        // alive until CreateProcessW returns.
+        unsafe {
+            UpdateProcThreadAttribute(
+                self.list,
+                0,
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                Some((caps as *const SECURITY_CAPABILITIES).cast::<c_void>()),
+                size_of::<SECURITY_CAPABILITIES>(),
+                None,
+                None,
+            )
+            .map_err(|e| {
+                SandboxError::Win32(format!(
+                    "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed: {e}"
+                ))
+            })
+        }
+    }
 }
 
 impl Drop for ProcThreadAttributeListGuard {
@@ -440,7 +482,7 @@ impl Drop for ProcThreadAttributeListGuard {
     }
 }
 
-fn inheritable_security_attributes() -> SECURITY_ATTRIBUTES {
+pub(crate) fn inheritable_security_attributes() -> SECURITY_ATTRIBUTES {
     SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: null_mut(),
@@ -448,7 +490,7 @@ fn inheritable_security_attributes() -> SECURITY_ATTRIBUTES {
     }
 }
 
-fn open_inheritable_log_file(path: &Path) -> Result<OwnedHandle, SandboxError> {
+pub(crate) fn open_inheritable_log_file(path: &Path) -> Result<OwnedHandle, SandboxError> {
     let wide = to_wide_null(&path.to_string_lossy(), "log_file")?;
     let sa = inheritable_security_attributes();
     // SAFETY: `wide` is null-terminated UTF-16 and `sa` lives across the call.
@@ -478,7 +520,7 @@ fn open_inheritable_log_file(path: &Path) -> Result<OwnedHandle, SandboxError> {
     Ok(OwnedHandle(handle))
 }
 
-fn open_inheritable_nul_input() -> Result<OwnedHandle, SandboxError> {
+pub(crate) fn open_inheritable_nul_input() -> Result<OwnedHandle, SandboxError> {
     let wide = to_wide_null("NUL", "stdin NUL")?;
     let sa = inheritable_security_attributes();
     // SAFETY: `wide` is null-terminated UTF-16 and `sa` lives across the call.
@@ -518,7 +560,7 @@ pub fn is_pid_alive(pid: u32) -> bool {
     ok && exit_code == STILL_ACTIVE.0 as u32
 }
 
-fn to_wide_null(value: &str, field: &str) -> Result<Vec<u16>, SandboxError> {
+pub(crate) fn to_wide_null(value: &str, field: &str) -> Result<Vec<u16>, SandboxError> {
     if value.contains('\0') {
         return Err(SandboxError::InvalidConfig(format!(
             "{field} must not contain NUL bytes"
@@ -527,7 +569,10 @@ fn to_wide_null(value: &str, field: &str) -> Result<Vec<u16>, SandboxError> {
     Ok(value.encode_utf16().chain(std::iter::once(0)).collect())
 }
 
-fn build_command_line_utf16(program: &Path, args: &[String]) -> Result<Vec<u16>, SandboxError> {
+pub(crate) fn build_command_line_utf16(
+    program: &Path,
+    args: &[String],
+) -> Result<Vec<u16>, SandboxError> {
     let prog = program.to_string_lossy();
     let mut line = quote_windows_arg(&prog);
     for arg in args {
@@ -567,7 +612,7 @@ fn quote_windows_arg(arg: &str) -> String {
 }
 
 /// Builds a case-insensitively sorted, double-null-terminated UTF-16 block for `CreateProcessW`.
-fn build_env_block(env: &HashMap<String, String>) -> Result<Vec<u16>, SandboxError> {
+pub(crate) fn build_env_block(env: &HashMap<String, String>) -> Result<Vec<u16>, SandboxError> {
     let mut entries: Vec<(&str, &str)> = Vec::with_capacity(env.len());
     for (k, v) in env {
         if k.is_empty() || k.contains('\0') || k.contains('=') {

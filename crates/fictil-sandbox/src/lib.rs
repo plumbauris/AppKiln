@@ -5,6 +5,7 @@ pub mod port;
 pub mod registry;
 pub mod runtime;
 pub mod toolchain;
+pub mod win_appcontainer;
 pub mod win_userland;
 
 pub use driver::{
@@ -27,5 +28,10 @@ pub use runtime::{
 };
 pub use toolchain::{
     TargetTriple, ToolchainCatalog, ToolchainDescriptor, ToolchainId, ToolchainInstallerKind,
+};
+pub use win_appcontainer::{
+    appcontainer_profile_name, delete_appcontainer_profile, derive_appcontainer_sid_string,
+    validate_grantable_host_folder, AppContainerProfileInfo, WinAppContainerSandbox,
+    APPCONTAINER_PROFILE_PREFIX,
 };
 pub use win_userland::{strip_ansi_escapes, WinUserlandSandbox};
