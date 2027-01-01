@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use fictil_ipc::{IpcClient, IpcServer, RpcError, RpcHandler};
 use fictil_window::{
     BorderStyle, BrowserErrorEntry, CaptureSource, PickedElementInfo, RunnerEventPayload,
-    WindowBoundsSnapshot, WindowMode,
+    RunnerNetworkPolicy, WindowBoundsSnapshot, WindowMode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,6 +43,10 @@ pub enum RunnerCommand {
     },
     SetDownloadDir {
         download_dir: Option<PathBuf>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    UpdateNetworkPolicy {
+        policy: RunnerNetworkPolicy,
         reply: oneshot::Sender<Result<(), String>>,
     },
     GetWindowBounds {
@@ -92,6 +96,11 @@ struct SetBorderStyleParams {
 #[derive(Debug, Deserialize)]
 struct SetDownloadDirParams {
     download_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateNetworkPolicyParams {
+    policy: RunnerNetworkPolicy,
 }
 
 pub fn control_pipe_name(app_id: &str, pid: u32) -> String {
@@ -484,6 +493,18 @@ impl RpcHandler for RunnerControlHandler {
                 self.dispatch(COMMAND_TIMEOUT, |reply| RunnerCommand::SetDownloadDir {
                     download_dir,
                     reply,
+                })
+                .await?;
+                Ok(json!({ "ok": true }))
+            }
+            "update_network_policy" => {
+                let parsed: UpdateNetworkPolicyParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                self.dispatch(COMMAND_TIMEOUT, |reply| {
+                    RunnerCommand::UpdateNetworkPolicy {
+                        policy: parsed.policy,
+                        reply,
+                    }
                 })
                 .await?;
                 Ok(json!({ "ok": true }))

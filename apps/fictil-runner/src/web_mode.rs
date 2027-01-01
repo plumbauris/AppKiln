@@ -2,6 +2,7 @@ use crate::control_ipc::{
     classify_bridge_message, event_channel, BridgeMessageDecision, CapturePreviewReply,
     ControlHandle, RunnerCommand,
 };
+use crate::network_filter::install_webview_network_filter;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use fictil_window::{
@@ -18,7 +19,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
@@ -860,12 +861,30 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
 
     let active_download_dir = Arc::new(Mutex::new(config.download_dir.clone()));
     let download_store = Arc::new(Mutex::new(DownloadStore::default()));
+    let active_network_policy = Arc::new(RwLock::new(
+        config.network_policy.clone().unwrap_or_default(),
+    ));
     if !is_smoke {
         install_download_handler(
             &webview,
             Arc::clone(&active_download_dir),
             Arc::clone(&download_store),
             proxy.clone(),
+        );
+    }
+    {
+        let blocked_tx = event_tx.clone();
+        install_webview_network_filter(
+            &webview,
+            config.app_id.clone(),
+            Arc::clone(&active_network_policy),
+            Arc::new(move |host, port, reason| {
+                let _ = blocked_tx.try_send(RunnerEventPayload::NetworkBlocked {
+                    host,
+                    port,
+                    reason,
+                });
+            }),
         );
     }
 
@@ -982,6 +1001,14 @@ pub fn run(config: WebRunnerConfig) -> Result<(), String> {
                         let _ = reply.send(Ok(()));
                     } else {
                         let _ = reply.send(Err("download_dir lock poisoned".into()));
+                    }
+                }
+                RunnerCommand::UpdateNetworkPolicy { policy, reply } => {
+                    if let Ok(mut guard) = active_network_policy.write() {
+                        *guard = policy;
+                        let _ = reply.send(Ok(()));
+                    } else {
+                        let _ = reply.send(Err("network_policy lock poisoned".into()));
                     }
                 }
                 RunnerCommand::GetWindowBounds { reply } => {

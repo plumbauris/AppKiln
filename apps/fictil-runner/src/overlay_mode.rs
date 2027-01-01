@@ -324,6 +324,9 @@ impl OverlayState {
             RunnerCommand::SetDownloadDir { reply, .. } => {
                 let _ = reply.send(Ok(()));
             }
+            RunnerCommand::UpdateNetworkPolicy { reply, .. } => {
+                let _ = reply.send(Ok(()));
+            }
             RunnerCommand::GetWindowBounds { reply } => {
                 let res = query_target_bounds(self.target_hwnd);
                 let _ = reply.send(res);

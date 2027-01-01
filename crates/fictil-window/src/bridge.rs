@@ -1,6 +1,7 @@
 use crate::aumid::validate_app_id;
 use crate::geometry::RectPx;
 use async_trait::async_trait;
+use fictil_core::NetworkPolicy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -174,6 +175,30 @@ pub struct ScreenshotCapture {
     pub source: CaptureSource,
 }
 
+/// Live per-app WebView2 network filter policy pushed from `fictild` to `fictil-runner`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerNetworkPolicy {
+    pub policy: NetworkPolicy,
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub session_allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub blocked_domains: Vec<String>,
+}
+
+impl Default for RunnerNetworkPolicy {
+    fn default() -> Self {
+        Self {
+            policy: NetworkPolicy::Full,
+            allowed_domains: Vec::new(),
+            session_allowed_domains: Vec::new(),
+            blocked_domains: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum RunnerEventPayload {
@@ -191,6 +216,12 @@ pub enum RunnerEventPayload {
     WidgetLayerToggled,
     WidgetLockToggled,
     WidgetHideRequested,
+    NetworkBlocked {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        reason: String,
+    },
     WindowClosed,
 }
 
@@ -284,6 +315,8 @@ pub struct WebRunnerConfig {
     pub border_width_px: u32,
     pub border_visible: bool,
     pub download_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<RunnerNetworkPolicy>,
 }
 
 impl WebRunnerConfig {
@@ -309,6 +342,7 @@ impl WebRunnerConfig {
             border_width_px: DEFAULT_BORDER_WIDTH_PX,
             border_visible: true,
             download_dir: None,
+            network_policy: None,
         }
     }
 
@@ -399,6 +433,12 @@ impl WebRunnerConfig {
             if !dir.as_os_str().is_empty() {
                 args.push("--download-dir".into());
                 args.push(dir.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(policy) = &self.network_policy {
+            if let Ok(encoded) = serde_json::to_string(policy) {
+                args.push("--network-policy-json".into());
+                args.push(encoded);
             }
         }
         args

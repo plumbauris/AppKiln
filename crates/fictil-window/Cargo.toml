@@ -10,6 +10,7 @@ fictil-core = { path = "../fictil-core" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 png = "0.18"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 windows = { workspace = true, features = [
     "Foundation",

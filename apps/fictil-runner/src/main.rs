@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control_ipc;
+mod network_filter;
 mod overlay_mode;
 mod web_mode;
 mod widget_host_mode;
 
 use fictil_window::{
-    OverlayRunnerConfig, WebRunnerConfig, WidgetHostRunnerConfig, DEFAULT_BORDER_WIDTH_PX,
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
+    OverlayRunnerConfig, RunnerNetworkPolicy, WebRunnerConfig, WidgetHostRunnerConfig,
+    DEFAULT_BORDER_WIDTH_PX, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
 use std::path::PathBuf;
 
@@ -49,6 +50,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
     let mut border_width_px = DEFAULT_BORDER_WIDTH_PX;
     let mut border_visible = true;
     let mut download_dir: Option<PathBuf> = None;
+    let mut network_policy: Option<RunnerNetworkPolicy> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -100,6 +102,12 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                     download_dir = Some(PathBuf::from(raw));
                 }
             }
+            "--network-policy-json" => {
+                let raw = next_value(&mut args, "--network-policy-json")?;
+                let parsed: RunnerNetworkPolicy = serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid --network-policy-json: {e}"))?;
+                network_policy = Some(parsed);
+            }
             "--smoke-script" => smoke_script = Some(next_value(&mut args, "--smoke-script")?),
             "--smoke-output" => {
                 smoke_output = Some(PathBuf::from(next_value(&mut args, "--smoke-output")?));
@@ -137,6 +145,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                 border_width_px,
                 border_visible,
                 download_dir,
+                network_policy,
             };
             config.validate().map_err(|e| e.to_string())?;
             Ok(Some(RunnerConfig::Web(config)))

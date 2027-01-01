@@ -1,4 +1,5 @@
 use crate::control_ipc::{sanitize_url_for_report, CapturePreviewReply, MAX_BRIDGE_MESSAGE_BYTES};
+use crate::network_filter::install_webview_network_filter;
 use crate::web_mode::capture_webview_preview;
 use async_trait::async_trait;
 use fictil_core::WidgetLayer;
@@ -6,8 +7,8 @@ use fictil_ipc::{IpcClient, IpcServer, RpcError, RpcHandler};
 use fictil_window::{
     apply_window_backdrop, enable_per_monitor_v2_dpi, get_extended_frame_bounds,
     get_monitor_work_area, get_window_dpi, set_process_aumid, BackdropKind, BrowserErrorEntry,
-    PickedElementInfo, RunnerEventPayload, WidgetHostRunnerConfig, WindowBoundsSnapshot,
-    WindowCornerStyle, WindowMode,
+    PickedElementInfo, RunnerEventPayload, RunnerNetworkPolicy, WidgetHostRunnerConfig,
+    WindowBoundsSnapshot, WindowCornerStyle, WindowMode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc};
+use std::sync::{mpsc as std_mpsc, Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -94,6 +95,8 @@ struct AddWidgetParams {
     opacity: f64,
     #[serde(default)]
     theme_tokens: Option<Value>,
+    #[serde(default)]
+    network_policy: Option<RunnerNetworkPolicy>,
 }
 
 fn default_w() -> u32 {
@@ -170,6 +173,12 @@ struct PurgeOriginParams {
     origin: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct UpdateWidgetNetworkPolicyParams {
+    app_id: String,
+    policy: RunnerNetworkPolicy,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct ActiveWidgetSummary {
     app_id: String,
@@ -235,6 +244,11 @@ enum HostCommand {
         origin: String,
         reply: oneshot::Sender<Result<bool, String>>,
     },
+    UpdateNetworkPolicy {
+        app_id: String,
+        policy: RunnerNetworkPolicy,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -279,6 +293,7 @@ struct WidgetEntry {
     opacity: f64,
     subclass_state: Arc<SubclassSharedState>,
     layout_gen: Arc<AtomicU64>,
+    network_policy: Arc<RwLock<RunnerNetworkPolicy>>,
     // Drop WebView before Window so WebView2 detaches cleanly.
     webview: WebView,
     window: Window,
@@ -644,6 +659,17 @@ impl RpcHandler for WidgetHostRpcHandler {
                     })
                     .await?;
                 Ok(json!({ "ok": true, "purged": purged }))
+            }
+            "update_network_policy" => {
+                let parsed: UpdateWidgetNetworkPolicyParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                self.dispatch(|reply| HostCommand::UpdateNetworkPolicy {
+                    app_id: parsed.app_id,
+                    policy: parsed.policy,
+                    reply,
+                })
+                .await?;
+                Ok(json!({ "ok": true }))
             }
             "shutdown" => {
                 self.dispatch(|reply| HostCommand::Shutdown { reply })
@@ -1451,6 +1477,27 @@ pub fn run(config: WidgetHostRunnerConfig) -> Result<(), String> {
                         }
                     };
 
+                    let network_policy = Arc::new(RwLock::new(
+                        params.network_policy.clone().unwrap_or_default(),
+                    ));
+                    {
+                        let blocked_proxy = proxy.clone();
+                        let blocked_app_id = app_id.clone();
+                        install_webview_network_filter(
+                            &webview,
+                            app_id.clone(),
+                            Arc::clone(&network_policy),
+                            Arc::new(move |host, port, reason| {
+                                let _ = blocked_proxy.send_event(HostEvent::BridgeAction {
+                                    app_id: blocked_app_id.clone(),
+                                    action: WidgetBridgeAction::Event(
+                                        RunnerEventPayload::NetworkBlocked { host, port, reason },
+                                    ),
+                                });
+                            }),
+                        );
+                    }
+
                     let subclass_state = Arc::new(SubclassSharedState {
                         layer_top: AtomicBool::new(params.layer == WidgetLayer::Top),
                         locked: AtomicBool::new(params.locked),
@@ -1478,6 +1525,7 @@ pub fn run(config: WidgetHostRunnerConfig) -> Result<(), String> {
                         opacity: params.opacity.clamp(0.3, 1.0),
                         subclass_state,
                         layout_gen: Arc::new(AtomicU64::new(0)),
+                        network_policy,
                         webview,
                         window,
                     };
@@ -1637,6 +1685,23 @@ pub fn run(config: WidgetHostRunnerConfig) -> Result<(), String> {
                         purge_origin_via_cdp(&any_widget.webview, &origin, reply);
                     } else {
                         let _ = reply.send(Ok(false));
+                    }
+                }
+                HostCommand::UpdateNetworkPolicy {
+                    app_id,
+                    policy,
+                    reply,
+                } => {
+                    let key = app_id.trim().to_ascii_lowercase();
+                    if let Some(entry) = widgets.get(&key) {
+                        if let Ok(mut guard) = entry.network_policy.write() {
+                            *guard = policy;
+                            let _ = reply.send(Ok(()));
+                        } else {
+                            let _ = reply.send(Err("widget network_policy lock poisoned".into()));
+                        }
+                    } else {
+                        let _ = reply.send(Err(format!("widget '{key}' is not active")));
                     }
                 }
                 HostCommand::Shutdown { reply } => {

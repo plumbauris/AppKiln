@@ -189,6 +189,23 @@ impl DaemonHandler {
                     });
                 }
             }
+            RunnerEventPayload::NetworkBlocked { host, port, reason } => {
+                if let Some((_, registry)) = ctx_opt {
+                    let event = fictil_core::NetworkAuditEvent {
+                        id: 0,
+                        app_id: app_id.clone(),
+                        timestamp: current_utc_rfc3339(),
+                        host,
+                        port,
+                        decision: fictil_core::NetworkAuditDecision::Blocked,
+                        reason: Some(reason),
+                    };
+                    let guard = registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let _ = guard.record_network_audit_event(&event);
+                }
+            }
         }
         Ok(json!({ "ok": true }))
     }
