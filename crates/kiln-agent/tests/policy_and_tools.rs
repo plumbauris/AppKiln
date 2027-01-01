@@ -437,11 +437,11 @@ async fn approval_flow_handles_deny_allow_once_trust_session_and_red_override() 
     assert_eq!(driver.executed_commands().len(), 2);
     assert_eq!(prompter.taken_requests().len(), 3);
 
-    // 3. TrustSession prompts once, then caches session trust for subsequent Yellow commands.
+    // 3. TrustSession prompts once, then caches session trust for subsequent trustable Yellow commands.
     toolbox
         .execute(
             "run_command",
-            json!({ "cmd": "node", "args": ["-e", "console.log(1)"] }),
+            json!({ "cmd": "mytool", "args": ["--check", "one"] }),
         )
         .await
         .unwrap();
@@ -451,7 +451,7 @@ async fn approval_flow_handles_deny_allow_once_trust_session_and_red_override() 
     toolbox
         .execute(
             "run_command",
-            json!({ "cmd": "node", "args": ["-e", "console.log(2)"] }),
+            json!({ "cmd": "mytool", "args": ["--check", "two"] }),
         )
         .await
         .unwrap();
@@ -1308,4 +1308,105 @@ fn command_classifier_catches_extended_non_loopback_bind_forms() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn high_risk_yellow_approvals_disallow_trust_session_and_reject_bypass() {
+    let (_sb, _outside, sandbox_dir, _ws) = make_sandbox("demo-app");
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::TrustSession,
+    ));
+    let gate = ToolPolicyGate::new(sandbox_dir, "demo-app".into(), prompter.clone());
+
+    let high_risk_cases = [
+        ("script_or_shell", "powershell", args(&["-Command", "echo 1"])),
+        ("downloader", "curl", args(&["https://example.com"])),
+        ("inline_code", "node", args(&["-e", "1"])),
+        ("network_bind", "vite", args(&["--host", "0.0.0.0"])),
+        ("path_escape", "type", args(&["../outside.txt"])),
+        ("bulk_delete", "rm", args(&["-rf", "src"])),
+        ("shell_metachar", "pnpm", args(&["install", "&&", "whoami"])),
+        (
+            "git_unsafe",
+            "git",
+            args(&["-c", "core.fsmonitor=evil", "status"]),
+        ),
+    ];
+
+    for (expected_kind, cmd, a) in high_risk_cases {
+        match gate.classify_command(cmd, &a) {
+            PolicyDecision::RequireApproval(req) => {
+                assert_eq!(
+                    req.action_kind, expected_kind,
+                    "unexpected action_kind for {cmd} {a:?}"
+                );
+                assert!(
+                    !req.allow_trust_session,
+                    "expected allow_trust_session=false for {expected_kind} ({cmd} {a:?})"
+                );
+            }
+            other => panic!("expected Yellow for {cmd} {a:?}, got {other:?}"),
+        }
+    }
+
+    match gate.classify_command("mytool", &args(&["--version"])) {
+        PolicyDecision::RequireApproval(req) => {
+            assert_eq!(req.action_kind, "command_exec");
+            assert!(
+                req.allow_trust_session,
+                "expected allow_trust_session=true for ordinary command_exec"
+            );
+        }
+        other => panic!("expected Yellow command_exec, got {other:?}"),
+    }
+
+    // Returning TrustSession on a high-risk Yellow request must NOT bypass a second prompt
+    // and must NOT record session trust for subsequent trustable commands.
+    gate.authorize_command("node", &args(&["-e", "1"]))
+        .await
+        .expect("TrustSession still approves the single invocation");
+    assert_eq!(prompter.taken_requests().len(), 1);
+
+    gate.authorize_command("node", &args(&["-e", "2"]))
+        .await
+        .expect("second invocation allowed after re-prompt");
+    assert_eq!(
+        prompter.taken_requests().len(),
+        2,
+        "high-risk Yellow must re-prompt instead of bypassing"
+    );
+
+    gate.authorize_command("mytool", &args(&["--check"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        prompter.taken_requests().len(),
+        3,
+        "earlier non-trustable TrustSession must not grant session trust"
+    );
+
+    gate.authorize_command("mytool", &args(&["--check"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        prompter.taken_requests().len(),
+        3,
+        "trustable command_exec TrustSession should skip repeated prompt"
+    );
+
+    gate.authorize_command("node", &args(&["-e", "3"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        prompter.taken_requests().len(),
+        4,
+        "session trust from command_exec must not bypass high-risk Yellow"
+    );
+
+    // Red commands remain hard-denied regardless of session trust.
+    assert!(matches!(
+        gate.classify_command("reg", &args(&["add", r"HKCU\Software\Evil"])),
+        PolicyDecision::Deny { .. }
+    ));
 }

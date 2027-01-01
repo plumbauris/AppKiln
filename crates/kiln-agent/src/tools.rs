@@ -708,11 +708,18 @@ impl WorkspaceToolbox {
             )));
         }
 
+        let mut cmd_env = HashMap::new();
+        crate::onboarding::inject_pnpm_compat_env(
+            &cwd,
+            self.policy.workspace_dir(),
+            cmd,
+            &mut cmd_env,
+        );
         let spec = CommandSpec {
             program: PathBuf::from(cmd),
             args: cmd_args,
             cwd,
-            env: HashMap::new(),
+            env: cmd_env,
             timeout: Duration::from_secs(timeout_sec),
             hide_window: true,
         };

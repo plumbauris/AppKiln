@@ -32,7 +32,8 @@ pub use onboarding::{
     APPROVED_START_FILENAME,
 };
 pub use policy::{
-    ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate,
+    is_trust_session_allowed, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision,
+    ToolPolicyGate, NON_TRUSTABLE_ACTION_KINDS,
 };
 pub use provider::{
     build_provider, build_provider_for_target, build_provider_with_proxy, fetch_provider_models,

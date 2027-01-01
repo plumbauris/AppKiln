@@ -525,6 +525,7 @@ impl ApprovalPrompter for CustomizerApprovalPrompter {
             impact_zh: self.redactor.redact(&req.impact_zh),
             impact_en: self.redactor.redact(&req.impact_en),
             raw_command: self.redactor.redact(&req.raw_command),
+            allow_trust_session: req.allow_trust_session,
         };
         if let Some(ref sink) = self.event_sink {
             sink(CustomizerEvent::ApprovalRequested {

@@ -362,12 +362,25 @@ impl OnboardingOrchestrator {
                 reason_en,
                 detected_blockers,
             } => {
-                self.emit_phase(OnboardingPhase::Unsupported);
-                return Err(AgentError::Unsupported {
-                    reason_zh: reason_zh.clone(),
-                    reason_en: reason_en.clone(),
-                    blockers: detected_blockers.clone(),
-                });
+                if let Some(manifest) = resolve_pre_scan_manifest_override(
+                    &imported.sandbox_dir,
+                    &imported.workspace_dir,
+                    &imported.app_id,
+                ) {
+                    self.emit_log(
+                        "manifest",
+                        redactor,
+                        "Proceeding with user-approved sandbox kiln.manifest.json override despite unsupported workspace scan blockers.",
+                    );
+                    manifest.kind
+                } else {
+                    self.emit_phase(OnboardingPhase::Unsupported);
+                    return Err(AgentError::Unsupported {
+                        reason_zh: reason_zh.clone(),
+                        reason_en: reason_en.clone(),
+                        blockers: detected_blockers.clone(),
+                    });
+                }
             }
             CompatibilityVerdict::Supported { suggested_kind, .. } => *suggested_kind,
         };
@@ -746,6 +759,7 @@ impl OnboardingOrchestrator {
                     .map_err(AttemptFailure::Fatal)?;
                 let mut step_env = merge_command_env(&step.env, &combined_secrets);
                 inject_streaming_progress_env(&step.cmd, &mut step_env);
+                inject_pnpm_compat_env(&cwd, &imported.workspace_dir, &step.cmd, &mut step_env);
 
                 let tracker = Arc::new(std::sync::Mutex::new(DepProgressTracker::for_step(
                     &cwd,
@@ -1266,6 +1280,7 @@ impl ApprovalPrompter for EventApprovalPrompter {
             impact_zh: redactor.redact(&req.impact_zh),
             impact_en: redactor.redact(&req.impact_en),
             raw_command: redactor.redact(&req.raw_command),
+            allow_trust_session: req.allow_trust_session,
         };
         if let Some(ref sink) = self.event_sink {
             sink(OnboardingEvent::ApprovalRequested {
@@ -1507,6 +1522,17 @@ fn load_and_normalize_manifest(
         }
     }
     (Some(manifest), None)
+}
+
+fn resolve_pre_scan_manifest_override(
+    sandbox_dir: &Path,
+    workspace_dir: &Path,
+    app_id: &str,
+) -> Option<KilnManifest> {
+    if !is_safe_regular_file(&sandbox_dir.join("kiln.manifest.json")) {
+        return None;
+    }
+    load_and_normalize_manifest(sandbox_dir, workspace_dir, app_id).0
 }
 
 fn is_safe_regular_file(path: &Path) -> bool {
@@ -1978,6 +2004,87 @@ fn inject_streaming_progress_env(cmd: &str, env: &mut HashMap<String, String>) {
     }
 }
 
+/// Injects `shamefully-hoist=true` for `pnpm` commands running inside npm/yarn repositories
+/// (even if a stale `pnpm-lock.yaml` exists from an earlier failed attempt), unless `.npmrc`
+/// or `env` explicitly configures `shamefully-hoist` or `node-linker`.
+pub(crate) fn inject_pnpm_compat_env(
+    cwd: &Path,
+    workspace_dir: &Path,
+    cmd: &str,
+    env: &mut HashMap<String, String>,
+) {
+    let stem = Path::new(cmd.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    if stem != "pnpm" {
+        return;
+    }
+    let has_ci = |key: &str| env.keys().any(|k| k.eq_ignore_ascii_case(key));
+    if has_ci("pnpm_config_shamefully_hoist")
+        || has_ci("npm_config_shamefully_hoist")
+        || has_ci("pnpm_config_node_linker")
+        || has_ci("npm_config_node_linker")
+    {
+        return;
+    }
+
+    let canon_ws = fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
+    let canon_cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    if !canon_cwd.starts_with(&canon_ws) {
+        return;
+    }
+
+    let mut cur: &Path = &canon_cwd;
+    let mut found_npm_or_yarn_lock = false;
+    loop {
+        if npmrc_configures_hoisting_or_linker(&cur.join(".npmrc")) {
+            return;
+        }
+        if cur.join("package-lock.json").is_file() || cur.join("yarn.lock").is_file() {
+            found_npm_or_yarn_lock = true;
+        }
+        if cur == canon_ws {
+            break;
+        }
+        match cur.parent() {
+            Some(parent) if parent.starts_with(&canon_ws) => cur = parent,
+            _ => break,
+        }
+    }
+
+    if found_npm_or_yarn_lock {
+        env.insert("pnpm_config_shamefully_hoist".into(), "true".into());
+        env.insert("npm_config_shamefully_hoist".into(), "true".into());
+    }
+}
+
+fn npmrc_configures_hoisting_or_linker(path: &Path) -> bool {
+    if !is_safe_regular_file(path) {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    for line in raw.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        let key = trimmed
+            .split_once('=')
+            .map(|(k, _)| k)
+            .unwrap_or(trimmed)
+            .trim()
+            .to_ascii_lowercase();
+        if key == "shamefully-hoist" || key == "node-linker" {
+            return true;
+        }
+    }
+    false
+}
+
 fn merge_secret_requirements(target: &mut Vec<SecretRequirement>, extras: &[SecretRequirement]) {
     let mut seen: HashSet<String> = target.iter().map(|s| s.env.clone()).collect();
     for req in extras {
@@ -2123,5 +2230,150 @@ mod tests {
         assert_eq!(tail, OVERSIZED_LOG_LINE_PLACEHOLDER);
         assert!(!tail.contains(secret));
         assert!(!tail.contains("999999"));
+    }
+
+    #[test]
+    fn inject_pnpm_compat_env_hoists_npm_and_yarn_repos_even_with_stale_pnpm_lock() {
+        // (a) package-lock.json + stale pnpm-lock.yaml -> injects both hoist flags.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            fs::create_dir_all(&ws).unwrap();
+            fs::write(ws.join("package-lock.json"), "{}").unwrap();
+            fs::write(ws.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+
+            let mut env = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env);
+            assert_eq!(
+                env.get("pnpm_config_shamefully_hoist").map(String::as_str),
+                Some("true")
+            );
+            assert_eq!(
+                env.get("npm_config_shamefully_hoist").map(String::as_str),
+                Some("true")
+            );
+
+            // Non-pnpm command stays untouched.
+            let mut npm_env = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "npm", &mut npm_env);
+            assert!(npm_env.is_empty());
+        }
+
+        // (b) yarn.lock in workspace root when cwd is a subdir -> injects both.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            let sub = ws.join("client");
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(ws.join("yarn.lock"), "").unwrap();
+
+            let mut env = HashMap::new();
+            inject_pnpm_compat_env(&sub, &ws, "pnpm.cmd", &mut env);
+            assert_eq!(
+                env.get("pnpm_config_shamefully_hoist").map(String::as_str),
+                Some("true")
+            );
+            assert_eq!(
+                env.get("npm_config_shamefully_hoist").map(String::as_str),
+                Some("true")
+            );
+        }
+
+        // (c) pure pnpm-lock.yaml only -> leaves unset.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            fs::create_dir_all(&ws).unwrap();
+            fs::write(ws.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+
+            let mut env = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env);
+            assert!(env.is_empty());
+        }
+
+        // (d) explicit .npmrc configuration (case-insensitive, non-comment) or env override -> leaves unset.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            fs::create_dir_all(&ws).unwrap();
+            fs::write(ws.join("package-lock.json"), "{}").unwrap();
+
+            // Comments only must NOT suppress injection.
+            fs::write(
+                ws.join(".npmrc"),
+                "\u{feff}# shamefully-hoist=false\n; node-linker=isolated\n",
+            )
+            .unwrap();
+            let mut env_comments = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env_comments);
+            assert_eq!(
+                env_comments
+                    .get("pnpm_config_shamefully_hoist")
+                    .map(String::as_str),
+                Some("true")
+            );
+
+            // Active shamefully-hoist=false suppresses injection.
+            fs::write(ws.join(".npmrc"), "SHAMEFULLY-HOIST=false\n").unwrap();
+            let mut env_sh = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env_sh);
+            assert!(env_sh.is_empty());
+
+            // Active node-linker=isolated suppresses injection.
+            fs::write(ws.join(".npmrc"), "Node-Linker = isolated\n").unwrap();
+            let mut env_nl = HashMap::new();
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env_nl);
+            assert!(env_nl.is_empty());
+
+            // Explicit env override suppresses injection even without .npmrc.
+            fs::remove_file(ws.join(".npmrc")).unwrap();
+            let mut env_override = HashMap::new();
+            env_override.insert("PNPM_CONFIG_NODE_LINKER".into(), "isolated".into());
+            inject_pnpm_compat_env(&ws, &ws, "pnpm", &mut env_override);
+            assert!(!env_override.contains_key("pnpm_config_shamefully_hoist"));
+            assert!(!env_override.contains_key("npm_config_shamefully_hoist"));
+        }
+    }
+
+    #[test]
+    fn valid_sandbox_manifest_overrides_unsupported_workspace_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox_dir = tmp.path().join("sandbox");
+        let workspace_dir = sandbox_dir.join("workspace");
+        fs::create_dir_all(&workspace_dir).unwrap();
+        fs::write(
+            workspace_dir.join("Cargo.toml"),
+            "[package]\nname = \"blocker\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let report = scan_workspace(&workspace_dir).unwrap();
+        assert!(
+            matches!(report.verdict, CompatibilityVerdict::Unsupported { .. }),
+            "expected Cargo.toml workspace to scan as Unsupported, got {:?}",
+            report.verdict
+        );
+
+        // Absent sandbox manifest returns None even if workspace/kiln.manifest.json exists.
+        let valid_manifest = KilnManifest::sample_web("override-app", "Override App");
+        let manifest_json = serde_json::to_string_pretty(&valid_manifest).unwrap();
+        fs::write(workspace_dir.join("kiln.manifest.json"), &manifest_json).unwrap();
+        assert!(resolve_pre_scan_manifest_override(&sandbox_dir, &workspace_dir, "override-app").is_none());
+
+        // Invalid sandbox manifest returns None.
+        fs::write(sandbox_dir.join("kiln.manifest.json"), "{not-valid-json").unwrap();
+        assert!(resolve_pre_scan_manifest_override(&sandbox_dir, &workspace_dir, "override-app").is_none());
+
+        // Valid (BOM-prefixed) sandbox manifest returns Some(manifest).
+        fs::write(
+            sandbox_dir.join("kiln.manifest.json"),
+            format!("\u{feff}{manifest_json}"),
+        )
+        .unwrap();
+        let resolved =
+            resolve_pre_scan_manifest_override(&sandbox_dir, &workspace_dir, "override-app")
+                .expect("valid sandbox manifest should override unsupported scan");
+        assert_eq!(resolved.id, "override-app");
+        assert_eq!(resolved.kind, AppKind::Web);
     }
 }

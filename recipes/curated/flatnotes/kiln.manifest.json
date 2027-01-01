@@ -17,12 +17,12 @@
     {
       "cmd": "pnpm",
       "args": ["install"],
-      "cwd": "client"
+      "cwd": "."
     },
     {
       "cmd": "pnpm",
       "args": ["build"],
-      "cwd": "client"
+      "cwd": "."
     }
   ],
   "start": {

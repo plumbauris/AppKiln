@@ -8,6 +8,30 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+pub const NON_TRUSTABLE_ACTION_KINDS: &[&str] = &[
+    "shell_metachar",
+    "network_bind",
+    "git_unsafe",
+    "inline_code",
+    "downloader",
+    "script_or_shell",
+    "path_escape",
+    "bulk_delete",
+    "uninstall_app",
+    "manifest_start_change",
+];
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn is_trust_session_allowed(action_kind: &str) -> bool {
+    let trimmed = action_kind.trim();
+    !NON_TRUSTABLE_ACTION_KINDS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(trimmed))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub id: String,
@@ -20,6 +44,8 @@ pub struct ApprovalRequest {
     pub impact_zh: String,
     pub impact_en: String,
     pub raw_command: String,
+    #[serde(default = "default_true")]
+    pub allow_trust_session: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,16 +125,18 @@ impl ToolPolicyGate {
     }
 
     pub(crate) async fn request_approval(&self, req: ApprovalRequest) -> Result<(), AgentError> {
-        if self.is_session_trusted() {
+        if req.allow_trust_session && self.is_session_trusted() {
             return Ok(());
         }
         match self.prompter.request_approval(req.clone()).await? {
             ApprovalDecision::AllowOnce => Ok(()),
             ApprovalDecision::TrustSession => {
-                self.trusted_sessions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(self.app_id.clone());
+                if req.allow_trust_session {
+                    self.trusted_sessions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(self.app_id.clone());
+                }
                 Ok(())
             }
             ApprovalDecision::Deny => Err(AgentError::ApprovalDenied(format!(
@@ -140,6 +168,7 @@ impl ToolPolicyGate {
             impact_zh: impact_zh.into(),
             impact_en: impact_en.into(),
             raw_command: raw_command.into(),
+            allow_trust_session: is_trust_session_allowed(action_kind),
         }
     }
 

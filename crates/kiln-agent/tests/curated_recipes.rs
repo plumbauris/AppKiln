@@ -263,6 +263,23 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
 
     let (_, flatnotes_manifest) = find_curated_recipe("flatnotes").unwrap();
     assert!(flatnotes_manifest.userdata_paths.iter().any(|p| p == "data"));
+    let flatnotes_pnpm_steps: Vec<_> = flatnotes_manifest
+        .setup
+        .iter()
+        .filter(|s| s.cmd.eq_ignore_ascii_case("pnpm"))
+        .collect();
+    assert!(
+        !flatnotes_pnpm_steps.is_empty(),
+        "flatnotes must define pnpm setup steps"
+    );
+    for step in flatnotes_pnpm_steps {
+        assert!(
+            matches!(step.cwd.as_deref(), None | Some(".")),
+            "flatnotes pnpm step {:?} must run from workspace root ('.'), got cwd {:?}",
+            step.args,
+            step.cwd
+        );
+    }
 
     for byok_id in ["nextchat", "streamlit-llm-examples"] {
         let (info, manifest) = find_curated_recipe(byok_id).unwrap();
