@@ -195,12 +195,55 @@ fn manifest_v1_validation_and_roundtrip() {
         Err(KilnCoreError::InvalidManifest(_))
     ));
 
-    let mut bad_id = manifest;
+    let mut bad_id = manifest.clone();
     bad_id.id = "bad-id!".into();
     assert!(matches!(
         bad_id.validate(),
         Err(KilnCoreError::InvalidManifest(_))
     ));
+
+    // Validate optional `byokBaseUrlEnv` roundtrip & protected-key rejection.
+    let mut with_alias = manifest.clone();
+    with_alias.required_secrets.push(kiln_core::SecretRequirement {
+        env: "OPENAI_API_KEY".into(),
+        label: "OpenAI API Key".into(),
+        optional: false,
+        supports_byok_proxy: true,
+        byok_base_url_env: Some("BASE_URL".into()),
+    });
+    with_alias.validate().unwrap();
+    let alias_json = serde_json::to_value(&with_alias).unwrap();
+    assert_eq!(
+        alias_json["requiredSecrets"][0]["byokBaseUrlEnv"].as_str(),
+        Some("BASE_URL")
+    );
+    let alias_roundtrip: KilnManifest = serde_json::from_value(alias_json).unwrap();
+    assert_eq!(
+        alias_roundtrip.required_secrets[0].byok_base_url_env.as_deref(),
+        Some("BASE_URL")
+    );
+
+    for bad_alias in [
+        "",
+        "PATH",
+        "NODE_OPTIONS",
+        "123_BAD",
+        "BAD-KEY",
+        "HAS SPACE",
+    ] {
+        let mut bad = manifest.clone();
+        bad.required_secrets.push(kiln_core::SecretRequirement {
+            env: "OPENAI_API_KEY".into(),
+            label: "OpenAI API Key".into(),
+            optional: false,
+            supports_byok_proxy: true,
+            byok_base_url_env: Some(bad_alias.into()),
+        });
+        assert!(
+            matches!(bad.validate(), Err(KilnCoreError::InvalidManifest(_))),
+            "expected byokBaseUrlEnv={bad_alias:?} to be rejected"
+        );
+    }
 }
 
 #[test]

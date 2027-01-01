@@ -851,3 +851,460 @@ fn agent_backend_trait_is_object_safe() {
     assert_eq!(backend.id(), "dummy");
     assert!(backend.supports_policy_gate());
 }
+
+#[tokio::test]
+async fn gemini_preserves_thought_signature_on_multi_turn_tool_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let captured = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let app = Router::new().route(
+        "/v1beta/models/{model_action}",
+        post(
+            move |Path(model_action): Path<String>,
+                  headers: HeaderMap,
+                  Query(q): Query<HashMap<String, String>>,
+                  Json(body): Json<Value>| {
+                let captured_srv = Arc::clone(&captured_srv);
+                let step_srv = Arc::clone(&step_srv);
+                async move {
+                    let mut hdrs = HashMap::new();
+                    for (k, v) in &headers {
+                        if let Ok(s) = v.to_str() {
+                            hdrs.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+                        }
+                    }
+                    captured_srv.lock().unwrap().push(CapturedRequest {
+                        headers: hdrs,
+                        query: q,
+                        path: format!("/v1beta/models/{model_action}"),
+                        body,
+                    });
+                    let turn = step_srv.fetch_add(1, Ordering::SeqCst);
+                    let chunks = if turn == 0 {
+                        vec![
+                            Bytes::from_static(
+                                b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"Plan step 1\",\"thoughtSignature\":\"sig_thought_1\"}]}}]}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"fc-99\",\"name\":\"read_file\",\"args\":{\"path\":\"README.md\"}},\"thoughtSignature\":\"sig_fc_99\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+                            ),
+                        ]
+                    } else {
+                        vec![Bytes::from_static(
+                            b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"All done.\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+                        )]
+                    };
+                    build_sse_response(MockState::sse(chunks))
+                }
+            },
+        ),
+    );
+
+    let base = spawn_server(app).await;
+    let provider = build_provider(
+        &AiConfig::from_legacy(AiProviderKind::Gemini, "gemini-2.5-pro", Some(base)),
+        "AIzaSySigTest123456".into(),
+    )
+    .unwrap();
+
+    let (sink1, _) = collect_sink();
+    let mut messages = vec![ChatMessage {
+        role: Role::User,
+        parts: vec![ContentPart::Text("Check README".into())],
+    }];
+    let resp1 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages: messages.clone(),
+                tools: sample_request().tools,
+                max_tokens: None,
+                temperature: None,
+            },
+            sink1,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp1.text, "");
+    assert_eq!(resp1.tool_calls.len(), 1);
+    let redactor = kiln_core::SecretRedactor::default();
+    messages.push(ChatMessage {
+        role: Role::Assistant,
+        parts: resp1.to_assistant_parts(&redactor),
+    });
+    messages.push(ChatMessage {
+        role: Role::Tool,
+        parts: vec![ContentPart::ToolResult(ToolResult {
+            call_id: "fc-99".into(),
+            name: "read_file".into(),
+            content: "# Hello".into(),
+            is_error: false,
+        })],
+    });
+
+    let (sink2, _) = collect_sink();
+    let resp2 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages,
+                tools: sample_request().tools,
+                max_tokens: None,
+                temperature: None,
+            },
+            sink2,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.text, "All done.");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let model_parts = reqs[1].body["contents"][1]["parts"].as_array().unwrap();
+    assert_eq!(model_parts.len(), 2);
+    assert_eq!(model_parts[0]["thought"], json!(true));
+    assert_eq!(model_parts[0]["thoughtSignature"], json!("sig_thought_1"));
+    assert_eq!(model_parts[1]["functionCall"]["name"], json!("read_file"));
+    assert_eq!(model_parts[1]["thoughtSignature"], json!("sig_fc_99"));
+}
+
+#[tokio::test]
+async fn anthropic_preserves_thinking_and_redacted_thinking_across_tool_turns() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let captured = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let app = Router::new().route(
+        "/v1/messages",
+        post(
+            move |headers: HeaderMap,
+                  Query(q): Query<HashMap<String, String>>,
+                  Json(body): Json<Value>| {
+                let captured_srv = Arc::clone(&captured_srv);
+                let step_srv = Arc::clone(&step_srv);
+                async move {
+                    let mut hdrs = HashMap::new();
+                    for (k, v) in &headers {
+                        if let Ok(s) = v.to_str() {
+                            hdrs.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+                        }
+                    }
+                    captured_srv.lock().unwrap().push(CapturedRequest {
+                        headers: hdrs,
+                        query: q,
+                        path: "/v1/messages".into(),
+                        body,
+                    });
+                    let turn = step_srv.fetch_add(1, Ordering::SeqCst);
+                    let chunks = if turn == 0 {
+                        vec![
+                            Bytes::from_static(
+                                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Inspecting file...\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"ant_sig_xyz\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque_redacted_blob\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"Reading file\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{}}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":3}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                            ),
+                        ]
+                    } else {
+                        vec![
+                            Bytes::from_static(
+                                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Complete\"}}\n\n",
+                            ),
+                            Bytes::from_static(
+                                b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                            ),
+                        ]
+                    };
+                    build_sse_response(MockState::sse(chunks))
+                }
+            },
+        ),
+    );
+
+    let base = spawn_server(app).await;
+    let provider = build_provider(
+        &AiConfig::from_legacy(AiProviderKind::Anthropic, "claude-sonnet-4-5", Some(base)),
+        "sk-ant-think-test-123".into(),
+    )
+    .unwrap();
+
+    let mut messages = vec![ChatMessage {
+        role: Role::User,
+        parts: vec![ContentPart::Text("Read a.txt".into())],
+    }];
+    let (sink1, _) = collect_sink();
+    let resp1 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages: messages.clone(),
+                tools: sample_request().tools,
+                max_tokens: Some(4096),
+                temperature: None,
+            },
+            sink1,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp1.text, "Reading file");
+    assert!(!resp1.text.contains("Inspecting file"));
+    assert_eq!(resp1.tool_calls.len(), 1);
+
+    let redactor = kiln_core::SecretRedactor::default();
+    messages.push(ChatMessage {
+        role: Role::Assistant,
+        parts: resp1.to_assistant_parts(&redactor),
+    });
+    messages.push(ChatMessage {
+        role: Role::Tool,
+        parts: vec![ContentPart::ToolResult(ToolResult {
+            call_id: "toolu_1".into(),
+            name: "read_file".into(),
+            content: "hello".into(),
+            is_error: false,
+        })],
+    });
+
+    let (sink2, _) = collect_sink();
+    let resp2 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages,
+                tools: sample_request().tools,
+                max_tokens: Some(4096),
+                temperature: None,
+            },
+            sink2,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.text, "Complete");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let assistant_blocks = reqs[1].body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(assistant_blocks.len(), 4);
+    assert_eq!(assistant_blocks[0]["type"], "thinking");
+    assert_eq!(assistant_blocks[0]["thinking"], "Inspecting file...");
+    assert_eq!(assistant_blocks[0]["signature"], "ant_sig_xyz");
+    assert_eq!(assistant_blocks[1]["type"], "redacted_thinking");
+    assert_eq!(assistant_blocks[1]["data"], "opaque_redacted_blob");
+    assert_eq!(assistant_blocks[2]["type"], "text");
+    assert_eq!(assistant_blocks[3]["type"], "tool_use");
+}
+
+#[tokio::test]
+async fn openai_replays_reasoning_content_handles_unindexed_tools_stream_options_fallback_and_json_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Multi-turn reasoning_content + unindexed parallel tool calls + stream_options 400 fallback.
+    let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let captured_srv = Arc::clone(&captured_srv);
+            let step_srv = Arc::clone(&step_srv);
+            async move {
+                captured_srv.lock().unwrap().push(body.clone());
+                if body.get("stream_options").is_some() {
+                    return Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"error":{"message":"Unsupported parameter: stream_options"}}"#))
+                        .unwrap();
+                }
+                let turn = step_srv.fetch_add(1, Ordering::SeqCst);
+                let chunks = if turn == 0 {
+                    vec![
+                        Bytes::from_static(
+                            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Thinking about tools\"},\"finish_reason\":null}]}\n\n",
+                        ),
+                        Bytes::from_static(
+                            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"tool_one\",\"arguments\":\"{\\\"k\\\":1}\"}}]},\"finish_reason\":null}]}\n\n",
+                        ),
+                        Bytes::from_static(
+                            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"tool_two\",\"arguments\":\"{\\\"k\\\":2}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                        ),
+                        Bytes::from_static(b"data: [DONE]\n\n"),
+                    ]
+                } else {
+                    vec![
+                        Bytes::from_static(
+                            b"data: {\"choices\":[{\"delta\":{\"content\":\"Final answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        ),
+                        Bytes::from_static(b"data: [DONE]\n\n"),
+                    ]
+                };
+                build_sse_response(MockState::sse(chunks))
+            }
+        }),
+    );
+
+    let base = spawn_server(app).await;
+    let provider = build_provider(
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "deepseek-reasoner",
+            Some(format!("{base}/v1")),
+        ),
+        "sk-ds-test-123".into(),
+    )
+    .unwrap();
+
+    let mut messages = vec![ChatMessage {
+        role: Role::User,
+        parts: vec![ContentPart::Text("Run both tools".into())],
+    }];
+    let (sink1, _) = collect_sink();
+    let resp1 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages: messages.clone(),
+                tools: sample_request().tools,
+                max_tokens: None,
+                temperature: None,
+            },
+            sink1,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp1.text, "");
+    assert_eq!(resp1.tool_calls.len(), 2);
+    assert_eq!(resp1.tool_calls[0].id, "call_a");
+    assert_eq!(resp1.tool_calls[0].name, "tool_one");
+    assert_eq!(resp1.tool_calls[1].id, "call_b");
+    assert_eq!(resp1.tool_calls[1].name, "tool_two");
+
+    let redactor = kiln_core::SecretRedactor::default();
+    messages.push(ChatMessage {
+        role: Role::Assistant,
+        parts: resp1.to_assistant_parts(&redactor),
+    });
+    messages.push(ChatMessage {
+        role: Role::Tool,
+        parts: vec![
+            ContentPart::ToolResult(ToolResult {
+                call_id: "call_a".into(),
+                name: "tool_one".into(),
+                content: "ok1".into(),
+                is_error: false,
+            }),
+            ContentPart::ToolResult(ToolResult {
+                call_id: "call_b".into(),
+                name: "tool_two".into(),
+                content: "ok2".into(),
+                is_error: false,
+            }),
+        ],
+    });
+
+    let (sink2, _) = collect_sink();
+    let resp2 = provider
+        .stream_chat(
+            LlmRequest {
+                system_prompt: None,
+                messages,
+                tools: sample_request().tools,
+                max_tokens: None,
+                temperature: None,
+            },
+            sink2,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.text, "Final answer");
+
+    let reqs = captured.lock().unwrap();
+    // Turn 1: rejected with stream_options, retried without; Turn 2: same.
+    assert_eq!(reqs.len(), 4);
+    assert!(reqs[1].get("stream_options").is_none());
+    assert_eq!(
+        reqs[3]["messages"][1]["reasoning_content"],
+        json!("Thinking about tools")
+    );
+
+    // 2. HTTP 200 application/json embedded error must fail loudly instead of returning empty text.
+    let err_app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"error":{"message":"insufficient_quota for relay"}}"#,
+                ))
+                .unwrap()
+        }),
+    );
+    let err_base = spawn_server(err_app).await;
+    let err_provider = build_provider(
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some(format!("{err_base}/v1")),
+        ),
+        "sk-relay-err".into(),
+    )
+    .unwrap();
+    let (sink3, _) = collect_sink();
+    let err = err_provider
+        .stream_chat(sample_request(), sink3, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Http { status: 200, ref message, .. } if message.contains("insufficient_quota")),
+        "expected HTTP 200 embedded error, got {err:?}"
+    );
+}

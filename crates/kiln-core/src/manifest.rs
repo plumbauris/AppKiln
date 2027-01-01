@@ -168,6 +168,36 @@ pub struct SecretRequirement {
     pub optional: bool,
     #[serde(default)]
     pub supports_byok_proxy: bool,
+    /// Optional additional environment variable name (e.g. `BASE_URL` for NextChat)
+    /// that should also receive AppKiln's local BYOK proxy URL when BYOK is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byok_base_url_env: Option<String>,
+}
+
+/// Returns `true` when `key` is a safe environment variable name for receiving
+/// AppKiln's local BYOK proxy base URL (ASCII identifier, not a protected
+/// sandbox/OS/runtime variable other than `OPENAI_BASE_URL` / `OPENAI_API_BASE`).
+pub fn is_valid_byok_base_url_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("OPENAI_BASE_URL")
+        || trimmed.eq_ignore_ascii_case("OPENAI_API_BASE")
+    {
+        return true;
+    }
+    !is_protected_manifest_env_key(trimmed)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -265,6 +295,15 @@ impl KilnManifest {
                 return Err(KilnCoreError::InvalidManifest(
                     "build.cmd and build.staticDist must not be empty".into(),
                 ));
+            }
+        }
+        for req in &self.required_secrets {
+            if let Some(ref alias) = req.byok_base_url_env {
+                if !is_valid_byok_base_url_env_key(alias) {
+                    return Err(KilnCoreError::InvalidManifest(format!(
+                        "invalid or protected byokBaseUrlEnv key {alias:?}"
+                    )));
+                }
             }
         }
         Ok(())

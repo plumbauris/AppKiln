@@ -739,3 +739,103 @@ async fn byok_update_all_upstreams_refreshes_endpoint_and_key_without_rotating_t
     t2.abort();
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn byok_proxy_config_routes_external_host_via_proxy_and_bypasses_loopback() {
+    use axum::Json;
+    use kiln_gateway::ByokProxyConfig;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = upstream_listener.local_addr().unwrap().port();
+    let upstream_app = Router::new().route(
+        "/v1/models",
+        get(|| async { Json(json!({ "ok": true, "via": "direct-loopback" })) }),
+    );
+    let upstream_task = tokio::spawn(async move {
+        let _ = axum::serve(upstream_listener, upstream_app).await;
+    });
+
+    // Minimal HTTP proxy stub that responds directly to proxied requests for non-loopback hosts.
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let proxy_hits_srv = Arc::clone(&proxy_hits);
+    let proxy_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = proxy_listener.accept().await else {
+                break;
+            };
+            let hits = Arc::clone(&proxy_hits_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                if let Some(first_line) = req_text.lines().next() {
+                    hits.lock().unwrap().push(first_line.to_string());
+                }
+                let body = r#"{"ok":true,"via":"explicit-proxy"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let gateway = GatewayServer::start().await.unwrap();
+    gateway
+        .set_byok_proxy_config(&ByokProxyConfig::Explicit {
+            http_proxy: Some(format!("http://127.0.0.1:{proxy_port}")),
+            https_proxy: Some(format!("http://127.0.0.1:{proxy_port}")),
+            no_proxy: "127.0.0.1,localhost,.kiln.local".into(),
+        })
+        .unwrap();
+
+    // 1. Loopback upstream must bypass the explicit proxy and reach upstream directly.
+    let loop_lease = gateway
+        .issue_byok_token(
+            "loop-app",
+            openai_upstream_config(format!("http://127.0.0.1:{upstream_port}/v1"), "sk-loop"),
+        )
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let loop_resp: serde_json::Value = client
+        .get(format!("{}/models", loop_lease.base_url))
+        .bearer_auth(&loop_lease.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(loop_resp["via"], "direct-loopback");
+    assert!(proxy_hits.lock().unwrap().is_empty());
+
+    // 2. Non-loopback upstream must route through the configured HTTP proxy.
+    let ext_lease = gateway
+        .issue_byok_token(
+            "ext-app",
+            openai_upstream_config("http://api.example.invalid/v1".into(), "sk-ext"),
+        )
+        .unwrap();
+    let ext_resp: serde_json::Value = client
+        .get(format!("{}/models", ext_lease.base_url))
+        .bearer_auth(&ext_lease.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ext_resp["via"], "explicit-proxy");
+    assert_eq!(proxy_hits.lock().unwrap().len(), 1);
+    assert!(proxy_hits.lock().unwrap()[0].contains("http://api.example.invalid/v1/models"));
+
+    upstream_task.abort();
+    proxy_task.abort();
+    gateway.shutdown().await;
+}

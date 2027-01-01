@@ -30,6 +30,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MODELS_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MODELS_PAGES: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +71,34 @@ pub enum ContentPart {
     ImagePngBase64 { data: String },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
+    /// Anthropic extended thinking block preserved verbatim for multi-turn tool replay.
+    AnthropicThinking {
+        thinking: String,
+        signature: String,
+    },
+    /// Anthropic redacted thinking block preserved verbatim for multi-turn tool replay.
+    AnthropicRedactedThinking { data: String },
+    /// OpenAI-compatible reasoning_content (e.g. DeepSeek Reasoner / Qwen / Moonshot)
+    /// preserved for multi-turn tool replay.
+    OpenAiReasoningContent(String),
+    /// Gemini thought block (with optional text and opaque thoughtSignature) preserved
+    /// for stateless multi-turn replay.
+    GeminiThought {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
+    },
+    /// Gemini visible text part carrying an opaque thoughtSignature.
+    GeminiSignedText {
+        text: String,
+        thought_signature: String,
+    },
+    /// Gemini functionCall part carrying an opaque thoughtSignature on the same Part object.
+    GeminiSignedToolCall {
+        call: ToolCall,
+        thought_signature: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,12 +141,46 @@ pub struct LlmRequest {
     pub temperature: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LlmResponse {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: TokenUsage,
     pub stop_reason: Option<String>,
+    /// Provider-native ordered assistant parts (including thinking/reasoning blocks
+    /// and thought signatures) for stateless multi-turn tool-loop replay.
+    pub replay_parts: Vec<ContentPart>,
+}
+
+impl LlmResponse {
+    /// Builds the `Role::Assistant` `ContentPart` list to append to in-turn multi-step
+    /// conversation history, preserving provider-native thinking/signature parts while
+    /// redacting secrets from visible text.
+    pub fn to_assistant_parts(&self, redactor: &SecretRedactor) -> Vec<ContentPart> {
+        if !self.replay_parts.is_empty() {
+            return self
+                .replay_parts
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text(text) => ContentPart::Text(redactor.redact(text)),
+                    ContentPart::OpenAiReasoningContent(reasoning) => {
+                        ContentPart::OpenAiReasoningContent(redactor.redact(reasoning))
+                    }
+                    // Preserve cryptographically signed thinking/signature blocks verbatim
+                    // so Anthropic/Gemini multi-turn signature checks succeed.
+                    other => other.clone(),
+                })
+                .collect();
+        }
+        let mut parts = Vec::new();
+        if !self.text.is_empty() {
+            parts.push(ContentPart::Text(redactor.redact(&self.text)));
+        }
+        for call in &self.tool_calls {
+            parts.push(ContentPart::ToolCall(call.clone()));
+        }
+        parts
+    }
 }
 
 #[async_trait]
@@ -243,34 +307,68 @@ pub async fn fetch_provider_models(
         }
     }
 
-    let endpoint = build_models_endpoint(protocol, &parsed_base)?;
+    let base_endpoint = build_models_endpoint(protocol, &parsed_base)?;
     let client = build_http_client(inherit_system_proxy)?;
-    let mut builder = client.get(endpoint).timeout(MODELS_REQUEST_TIMEOUT);
     let provider_name = match protocol {
-        AiProviderKind::OpenAiCompatible => {
-            if !api_key.is_empty() {
-                builder = builder.bearer_auth(&api_key);
-            }
-            "openai_compatible"
-        }
-        AiProviderKind::Anthropic => {
-            builder = builder
-                .header("x-api-key", &api_key)
-                .header("anthropic-version", ANTHROPIC_VERSION);
-            "anthropic"
-        }
-        AiProviderKind::Gemini => {
-            builder = builder.header("x-goog-api-key", &api_key);
-            "gemini"
-        }
+        AiProviderKind::OpenAiCompatible => "openai_compatible",
+        AiProviderKind::Anthropic => "anthropic",
+        AiProviderKind::Gemini => "gemini",
     };
 
-    let resp = send_and_check(provider_name, builder, &redactor, &CancellationToken::new()).await?;
-    let body = read_bounded_body(resp, MAX_MODELS_BODY_BYTES, &redactor).await?;
-    let raw_text = String::from_utf8_lossy(&body);
-    let val = parse_json_payload(&redactor, &raw_text, "models list response")?;
-    check_embedded_error(provider_name, &val, &redactor)?;
-    parse_models_response(protocol, &val)
+    let mut deduped: BTreeMap<String, String> = BTreeMap::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for _page in 0..MAX_MODELS_PAGES {
+        let mut page_url = base_endpoint.clone();
+        if let Some(ref token) = cursor {
+            match protocol {
+                AiProviderKind::Anthropic => {
+                    page_url.query_pairs_mut().append_pair("after_id", token);
+                }
+                AiProviderKind::Gemini => {
+                    page_url.query_pairs_mut().append_pair("pageToken", token);
+                }
+                AiProviderKind::OpenAiCompatible => {}
+            }
+        }
+
+        let mut builder = client.get(page_url).timeout(MODELS_REQUEST_TIMEOUT);
+        match protocol {
+            AiProviderKind::OpenAiCompatible => {
+                if !api_key.is_empty() {
+                    builder = builder.bearer_auth(&api_key);
+                }
+            }
+            AiProviderKind::Anthropic => {
+                builder = builder
+                    .header("x-api-key", &api_key)
+                    .header("anthropic-version", ANTHROPIC_VERSION);
+            }
+            AiProviderKind::Gemini => {
+                builder = builder.header("x-goog-api-key", &api_key);
+            }
+        }
+
+        let resp =
+            send_and_check(provider_name, builder, &redactor, &CancellationToken::new()).await?;
+        let body = read_bounded_body(resp, MAX_MODELS_BODY_BYTES, &redactor).await?;
+        let raw_text = String::from_utf8_lossy(&body);
+        let val = parse_json_payload(&redactor, &raw_text, "models list response")?;
+        check_embedded_error(provider_name, &val, &redactor)?;
+        collect_models_page(protocol, &val, &mut deduped)?;
+
+        let next_cursor = extract_next_models_cursor(protocol, &val);
+        match next_cursor {
+            Some(tok) if seen_cursors.insert(tok.clone()) => cursor = Some(tok),
+            _ => break,
+        }
+    }
+
+    Ok(deduped
+        .into_iter()
+        .map(|(id, display_name)| FetchedModelInfo { id, display_name })
+        .collect())
 }
 
 fn build_models_endpoint(protocol: AiProviderKind, base: &Url) -> Result<Url, AgentError> {
@@ -328,11 +426,33 @@ async fn read_bounded_body(
     Ok(body)
 }
 
-fn parse_models_response(
+fn extract_next_models_cursor(protocol: AiProviderKind, val: &Value) -> Option<String> {
+    match protocol {
+        AiProviderKind::OpenAiCompatible => None,
+        AiProviderKind::Anthropic => {
+            if val.get("has_more").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
+            val.get("last_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        }
+        AiProviderKind::Gemini => val
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn collect_models_page(
     protocol: AiProviderKind,
     val: &Value,
-) -> Result<Vec<FetchedModelInfo>, AgentError> {
-    let mut deduped: BTreeMap<String, String> = BTreeMap::new();
+    deduped: &mut BTreeMap<String, String>,
+) -> Result<(), AgentError> {
     let mut insert = |raw_id: &str, raw_display: Option<&str>| {
         let id = raw_id.trim();
         if id.is_empty() {
@@ -421,10 +541,67 @@ fn parse_models_response(
         }
     }
 
-    Ok(deduped
-        .into_iter()
-        .map(|(id, display_name)| FetchedModelInfo { id, display_name })
-        .collect())
+    Ok(())
+}
+
+pub(crate) fn is_json_content_type(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| {
+            let media = ct.split(';').next().unwrap_or("").trim();
+            media.eq_ignore_ascii_case("application/json")
+                || media.to_ascii_lowercase().ends_with("+json")
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) async fn read_bounded_json_body(
+    resp: reqwest::Response,
+    redactor: &SecretRedactor,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AgentError> {
+    if cancel.is_cancelled() {
+        return Err(AgentError::Cancelled);
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_JSON_RESPONSE_BYTES as u64)
+    {
+        return Err(AgentError::Decode(format!(
+            "JSON response exceeds maximum size ({MAX_JSON_RESPONSE_BYTES} bytes)"
+        )));
+    }
+    let mut stream = resp.bytes_stream();
+    let mut body = Vec::new();
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            item = stream.next() => item,
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                if body.len().saturating_add(chunk.len()) > MAX_JSON_RESPONSE_BYTES {
+                    return Err(AgentError::Decode(format!(
+                        "JSON response exceeds maximum size ({MAX_JSON_RESPONSE_BYTES} bytes)"
+                    )));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Some(Err(err)) => {
+                return Err(AgentError::Transport(redact_error_message(
+                    redactor,
+                    &err.to_string(),
+                )));
+            }
+            None => break,
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(AgentError::Cancelled);
+    }
+    Ok(body)
 }
 
 pub(crate) fn build_http_client(inherit_system_proxy: bool) -> Result<reqwest::Client, AgentError> {
@@ -1051,5 +1228,64 @@ mod tests {
         .to_string();
         assert!(!redacted_err.contains(secret));
         assert!(redacted_err.contains(kiln_core::REDACTED_PLACEHOLDER));
+    }
+
+    #[tokio::test]
+    async fn fetch_provider_models_paginates_anthropic_and_gemini() {
+        let (ant_base, ant_count, ant_reqs) = spawn_http_sequence(vec![
+            (
+                200,
+                vec![("Content-Type", "application/json")],
+                r#"{"data":[{"id":"claude-1","display_name":"Claude 1"}],"has_more":true,"last_id":"claude-1"}"#.into(),
+            ),
+            (
+                200,
+                vec![("Content-Type", "application/json")],
+                r#"{"data":[{"id":"claude-2","display_name":"Claude 2"}],"has_more":false,"last_id":"claude-2"}"#.into(),
+            ),
+        ])
+        .await;
+        let ant_models = fetch_provider_models(
+            AiProviderKind::Anthropic,
+            Some(&ant_base),
+            "sk-ant-page-secret".into(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ant_count.load(Ordering::SeqCst), 2);
+        let ant_captured = ant_reqs.lock().unwrap();
+        assert!(ant_captured[1].to_ascii_lowercase().starts_with("get /v1/models?after_id=claude-1 "));
+        assert_eq!(ant_models.len(), 2);
+        assert_eq!(ant_models[0].id, "claude-1");
+        assert_eq!(ant_models[1].id, "claude-2");
+
+        let (gem_base, gem_count, gem_reqs) = spawn_http_sequence(vec![
+            (
+                200,
+                vec![("Content-Type", "application/json")],
+                r#"{"models":[{"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"page-2-tok"}"#.into(),
+            ),
+            (
+                200,
+                vec![("Content-Type", "application/json")],
+                r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]}]}"#.into(),
+            ),
+        ])
+        .await;
+        let gem_models = fetch_provider_models(
+            AiProviderKind::Gemini,
+            Some(&gem_base),
+            "AIzaSyPageSecret".into(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(gem_count.load(Ordering::SeqCst), 2);
+        let gem_captured = gem_reqs.lock().unwrap();
+        assert!(gem_captured[1].to_ascii_lowercase().starts_with("get /v1beta/models?pagetoken=page-2-tok "));
+        assert_eq!(gem_models.len(), 2);
+        assert_eq!(gem_models[0].id, "gemini-2.0-flash");
+        assert_eq!(gem_models[1].id, "gemini-2.5-pro");
     }
 }

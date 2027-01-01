@@ -1,4 +1,4 @@
-use crate::byok::{ByokLease, ByokRegistry, ByokUpstreamConfig};
+use crate::byok::{ByokLease, ByokProxyConfig, ByokRegistry, ByokUpstreamConfig};
 use crate::proxy;
 use crate::routes::{normalize_app_id, RouteTable, UpstreamTarget};
 use hyper::server::conn::http1;
@@ -150,6 +150,10 @@ impl GatewayServer {
         upstream: ByokUpstreamConfig,
     ) -> Result<(), GatewayError> {
         self.byok.update_all_upstreams(upstream)
+    }
+
+    pub fn set_byok_proxy_config(&self, proxy_cfg: &ByokProxyConfig) -> Result<(), GatewayError> {
+        self.byok.set_proxy_config(proxy_cfg)
     }
 
     pub async fn shutdown(self) {

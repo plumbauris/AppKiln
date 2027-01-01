@@ -26,6 +26,21 @@ const BYOK_TOKEN_PREFIX: &str = "kiln-tok-";
 static API_KEY_HEADER: HeaderName = HeaderName::from_static("api-key");
 static X_API_KEY_HEADER: HeaderName = HeaderName::from_static("x-api-key");
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ByokProxyConfig {
+    /// Inherit ambient process proxy environment variables (`HTTP_PROXY`/`HTTPS_PROXY`).
+    #[default]
+    KeepEnvDefault,
+    /// Disable all proxies and connect directly.
+    DirectNoProxy,
+    /// Use explicit HTTP/HTTPS proxy URLs with loopback-safe bypass rules.
+    Explicit {
+        http_proxy: Option<String>,
+        https_proxy: Option<String>,
+        no_proxy: String,
+    },
+}
+
 #[derive(Clone)]
 pub struct ByokUpstreamConfig {
     pub provider: AiProviderKind,
@@ -71,7 +86,7 @@ struct ByokEntry {
 
 struct ByokRegistryInner {
     leases: RwLock<HashMap<String, ByokEntry>>,
-    client: reqwest::Client,
+    client: RwLock<reqwest::Client>,
 }
 
 #[derive(Clone)]
@@ -87,17 +102,24 @@ enum AuthResult {
 
 impl ByokRegistry {
     pub(crate) fn new() -> Result<Self, GatewayError> {
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-            .build()
-            .map_err(|err| GatewayError::HttpClient(err.to_string()))?;
+        Self::new_with_proxy(&ByokProxyConfig::KeepEnvDefault)
+    }
+
+    pub(crate) fn new_with_proxy(proxy_cfg: &ByokProxyConfig) -> Result<Self, GatewayError> {
+        let client = build_byok_http_client(proxy_cfg)?;
         Ok(Self {
             inner: Arc::new(ByokRegistryInner {
                 leases: RwLock::new(HashMap::new()),
-                client,
+                client: RwLock::new(client),
             }),
         })
+    }
+
+    pub(crate) fn set_proxy_config(&self, proxy_cfg: &ByokProxyConfig) -> Result<(), GatewayError> {
+        let client = build_byok_http_client(proxy_cfg)?;
+        let mut guard = self.inner.client.write().unwrap_or_else(|e| e.into_inner());
+        *guard = client;
+        Ok(())
     }
 
     pub(crate) fn issue(
@@ -314,9 +336,13 @@ impl ByokRegistry {
             req_headers.insert(AUTHORIZATION, header_value);
         }
 
-        let mut builder = self
+        let client = self
             .inner
             .client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut builder = client
             .request(method.clone(), upstream_url)
             .headers(req_headers);
 
@@ -472,6 +498,38 @@ fn scrub_header_values(headers: &mut http::HeaderMap, redactor: &SecretRedactor)
             headers.append(&name, value);
         }
     }
+}
+
+fn build_byok_http_client(proxy_cfg: &ByokProxyConfig) -> Result<reqwest::Client, GatewayError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .connect_timeout(UPSTREAM_CONNECT_TIMEOUT);
+    builder = match proxy_cfg {
+        ByokProxyConfig::KeepEnvDefault => builder,
+        ByokProxyConfig::DirectNoProxy => builder.no_proxy(),
+        ByokProxyConfig::Explicit {
+            http_proxy,
+            https_proxy,
+            no_proxy,
+        } => {
+            let mut b = builder.no_proxy();
+            let parsed_no_proxy = reqwest::NoProxy::from_string(no_proxy);
+            if let Some(url) = http_proxy {
+                if let Ok(proxy) = reqwest::Proxy::http(url) {
+                    b = b.proxy(proxy.no_proxy(parsed_no_proxy.clone()));
+                }
+            }
+            if let Some(url) = https_proxy {
+                if let Ok(proxy) = reqwest::Proxy::https(url) {
+                    b = b.proxy(proxy.no_proxy(parsed_no_proxy));
+                }
+            }
+            b
+        }
+    };
+    builder
+        .build()
+        .map_err(|err| GatewayError::HttpClient(err.to_string()))
 }
 
 fn generate_token() -> String {

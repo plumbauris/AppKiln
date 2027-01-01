@@ -894,8 +894,16 @@ impl ByokProxyProvisioner for JobByokProvisioner {
             .get_or_enable_byok_proxy(&self.root, &settings, app_id)
             .map_err(AgentError::ToolExecution)?;
         let mut env = HashMap::new();
+        let base_url = lease.base_url.clone();
         env.insert("OPENAI_BASE_URL".into(), lease.base_url);
         env.insert("OPENAI_API_KEY".into(), lease.token);
+        if let Ok(sandbox_dir) = self.root.try_sandbox_dir(app_id) {
+            crate::app_runner::inject_manifest_byok_base_url_aliases(
+                &mut env,
+                &sandbox_dir,
+                &base_url,
+            );
+        }
         Ok(env)
     }
 }

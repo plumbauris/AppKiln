@@ -832,8 +832,8 @@ impl OnboardingOrchestrator {
                 let cmd_spec = CommandSpec {
                     program: PathBuf::from(&step.cmd),
                     args: step.args.clone(),
-                    cwd,
-                    env: step_env,
+                    cwd: cwd.clone(),
+                    env: step_env.clone(),
                     timeout: DEFAULT_SETUP_TIMEOUT,
                     hide_window: true,
                 };
@@ -1153,13 +1153,7 @@ impl OnboardingOrchestrator {
             let resp = provider.stream_chat(req, sink, cancel.clone()).await?;
             ensure_not_cancelled(cancel)?;
 
-            let mut assistant_parts = Vec::new();
-            if !resp.text.is_empty() {
-                assistant_parts.push(ContentPart::Text(redactor.redact(&resp.text)));
-            }
-            for call in &resp.tool_calls {
-                assistant_parts.push(ContentPart::ToolCall(call.clone()));
-            }
+            let assistant_parts = resp.to_assistant_parts(redactor);
             if !assistant_parts.is_empty() {
                 messages.push(ChatMessage {
                     role: Role::Assistant,

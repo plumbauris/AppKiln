@@ -1082,6 +1082,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 usage: TokenUsage::default(),
                 stop_reason: None,
+                replay_parts: Vec::new(),
             })
         }
     }

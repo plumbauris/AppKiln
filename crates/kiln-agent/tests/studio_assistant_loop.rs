@@ -168,6 +168,7 @@ fn text_response(text: &str) -> LlmResponse {
         tool_calls: vec![],
         usage: TokenUsage::default(),
         stop_reason: Some("stop".into()),
+        replay_parts: Vec::new(),
     }
 }
 
@@ -177,6 +178,7 @@ fn tool_response(calls: Vec<ToolCall>) -> LlmResponse {
         tool_calls: calls,
         usage: TokenUsage::default(),
         stop_reason: Some("tool_calls".into()),
+        replay_parts: Vec::new(),
     }
 }
 

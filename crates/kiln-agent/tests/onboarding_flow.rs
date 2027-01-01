@@ -111,6 +111,7 @@ impl LlmProvider for ScriptedLlmProvider {
                 tool_calls: vec![],
                 usage: TokenUsage::default(),
                 stop_reason: Some("end_turn".into()),
+                replay_parts: Vec::new(),
             });
         Ok(resp)
     }
@@ -276,11 +277,27 @@ fn flatten_messages_text(messages: &[ChatMessage]) -> String {
     for msg in messages {
         for part in &msg.parts {
             match part {
-                ContentPart::Text(t) => {
+                ContentPart::Text(t)
+                | ContentPart::OpenAiReasoningContent(t)
+                | ContentPart::GeminiSignedText { text: t, .. } => {
                     out.push_str(t);
                     out.push('\n');
                 }
-                ContentPart::ToolCall(tc) => {
+                ContentPart::AnthropicThinking { thinking, .. } => {
+                    out.push_str(thinking);
+                    out.push('\n');
+                }
+                ContentPart::AnthropicRedactedThinking { data } => {
+                    out.push_str(data);
+                    out.push('\n');
+                }
+                ContentPart::GeminiThought { text, .. } => {
+                    if let Some(t) = text {
+                        out.push_str(t);
+                        out.push('\n');
+                    }
+                }
+                ContentPart::ToolCall(tc) | ContentPart::GeminiSignedToolCall { call: tc, .. } => {
                     out.push_str(&tc.name);
                     out.push(' ');
                     out.push_str(&tc.arguments.to_string());
@@ -511,12 +528,14 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             }],
             usage: TokenUsage::default(),
             stop_reason: Some("tool_use".into()),
+            replay_parts: Vec::new(),
         },
         LlmResponse {
             text: "Patched server.py; ready to relaunch.".into(),
             tool_calls: vec![],
             usage: TokenUsage::default(),
             stop_reason: Some("end_turn".into()),
+            replay_parts: Vec::new(),
         },
     ]);
 
@@ -681,12 +700,14 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             }],
             usage: TokenUsage::default(),
             stop_reason: Some("tool_use".into()),
+            replay_parts: Vec::new(),
         },
         LlmResponse {
             text: "Done".into(),
             tool_calls: vec![],
             usage: TokenUsage::default(),
             stop_reason: Some("end_turn".into()),
+            replay_parts: Vec::new(),
         },
     ]);
 
@@ -1300,6 +1321,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     }],
                     usage: TokenUsage::default(),
                     stop_reason: Some("tool_use".into()),
+                    replay_parts: Vec::new(),
                 })
             } else {
                 // Verify write_manifest succeeded (not PolicyDenied!).
@@ -1312,6 +1334,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     tool_calls: vec![],
                     usage: TokenUsage::default(),
                     stop_reason: Some("end_turn".into()),
+                    replay_parts: Vec::new(),
                 })
             }
         }
@@ -1886,6 +1909,7 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
         label: "Optional key".into(),
         optional: true,
         supports_byok_proxy: false,
+        byok_base_url_env: None,
     });
     manifest.save(&src.path().join("kiln.manifest.json")).unwrap();
 
@@ -1900,12 +1924,14 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
             }],
             usage: TokenUsage::default(),
             stop_reason: Some("tool_use".into()),
+            replay_parts: Vec::new(),
         },
         LlmResponse {
             text: "Done".into(),
             tool_calls: vec![],
             usage: TokenUsage::default(),
             stop_reason: Some("end_turn".into()),
+            replay_parts: Vec::new(),
         },
     ]);
     let driver = Arc::new(WinUserlandSandbox::new(root.clone(), Settings::default()));

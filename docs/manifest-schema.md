@@ -52,6 +52,7 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 | `label` | `string` | 是 | — | 弹窗展示给用户的友好名称 |
 | `optional` | `boolean` | 否 | `false` | 是否允许跳过配置 |
 | `supportsByokProxy` | `boolean` | 否 | `false` | 是否支持通过 AppKiln 本地可撤销令牌 BYOK 代理复用用户模型配置 |
+| `byokBaseUrlEnv` | `string` | 否 | 省略 | 可选额外环境变量名（如 NextChat 使用的 `"BASE_URL"`）；启用 BYOK 代理时除 `OPENAI_BASE_URL` 外同时注入本地代理地址（禁止覆盖受保护系统/运行时键） |
 
 ### `ManifestCommand`（用于 `setup[*]` 与 `start`）
 

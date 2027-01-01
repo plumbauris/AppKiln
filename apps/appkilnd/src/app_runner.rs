@@ -8,7 +8,9 @@ use kiln_core::{
     is_protected_manifest_env_key, AiProviderKind, AppKind, AppState, KilnManifest, KilnRoot,
     ReadinessSpec, SecretRedactor, SecretStore, Settings, REDACTED_PLACEHOLDER,
 };
-use kiln_gateway::{ByokLease, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget};
+use kiln_gateway::{
+    ByokLease, ByokProxyConfig, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget,
+};
 use kiln_sandbox::{
     strip_ansi_escapes, CommandSpec, LaunchSpec, PortBroker, RunningSandboxHandle, SandboxContext,
     SandboxDriver, SandboxError, SandboxHandleId, WinUserlandSandbox,
@@ -157,11 +159,66 @@ impl GatewayHolder {
             .map_err(format_gateway_error)
     }
 
+    pub fn set_inherit_system_proxy(&self, inherit_system_proxy: bool) {
+        let proxy_cfg = resolve_byok_proxy_config(inherit_system_proxy);
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gateway) = guard.as_ref() {
+            let _ = gateway.set_byok_proxy_config(&proxy_cfg);
+        }
+    }
+
     pub fn take(&self) -> Option<GatewayServer> {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
+    }
+}
+
+fn resolve_byok_proxy_config(inherit_system_proxy: bool) -> ByokProxyConfig {
+    let has_explicit_env = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| {
+        std::env::var(k)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    });
+    if has_explicit_env {
+        return ByokProxyConfig::KeepEnvDefault;
+    }
+    if !inherit_system_proxy {
+        return ByokProxyConfig::DirectNoProxy;
+    }
+    let Some(cfg) = kiln_sandbox::detect_system_proxy() else {
+        return ByokProxyConfig::DirectNoProxy;
+    };
+    if cfg.http_proxy.is_none() && cfg.https_proxy.is_none() {
+        return ByokProxyConfig::DirectNoProxy;
+    }
+    let mut extras = Vec::new();
+    if let Ok(existing) = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")) {
+        if !existing.trim().is_empty() {
+            extras.push(existing);
+        }
+    }
+    if let Some(bypass) = cfg.bypass {
+        extras.push(bypass);
+    }
+    let no_proxy = kiln_sandbox::merge_no_proxy(extras.iter().map(String::as_str));
+    ByokProxyConfig::Explicit {
+        http_proxy: cfg.http_proxy,
+        https_proxy: cfg.https_proxy,
+        no_proxy,
     }
 }
 
@@ -274,6 +331,8 @@ impl ManagedAppSupervisor {
     }
 
     pub fn set_driver(&self, driver: Arc<WinUserlandSandbox>) {
+        let inherit_proxy = driver.current_settings().inherit_system_proxy;
+        self.gateway.set_inherit_system_proxy(inherit_proxy);
         *self
             .driver
             .write()
@@ -288,6 +347,8 @@ impl ManagedAppSupervisor {
     }
 
     pub fn update_settings(&self, next: Settings) {
+        self.gateway
+            .set_inherit_system_proxy(next.inherit_system_proxy);
         if let Some(driver) = self.driver() {
             driver.update_settings(next);
         }
@@ -1723,8 +1784,12 @@ impl ManagedAppSupervisor {
             .collect();
         if self.is_byok_enabled(root, app_id) {
             let lease = self.enable_byok_proxy(root, settings, app_id)?;
+            let base_url = lease.base_url.clone();
             insert_env_case_insensitive(&mut extra_env, "OPENAI_BASE_URL", lease.base_url);
             insert_env_case_insensitive(&mut extra_env, "OPENAI_API_KEY", lease.token);
+            if let Ok(sandbox_dir) = root.try_sandbox_dir(app_id) {
+                inject_manifest_byok_base_url_aliases(&mut extra_env, &sandbox_dir, &base_url);
+            }
         }
         Ok(extra_env)
     }
@@ -2472,6 +2537,27 @@ fn is_unsafe_pkg_flag_for_exec(arg: &str) -> bool {
         || (arg.starts_with("-c") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
         || arg == "-p"
         || (arg.starts_with("-p") && arg.len() > 2 && arg.as_bytes()[2] != b'-')
+}
+
+pub(crate) fn inject_manifest_byok_base_url_aliases(
+    extra_env: &mut HashMap<String, String>,
+    sandbox_dir: &Path,
+    base_url: &str,
+) {
+    let manifest_path = sandbox_dir.join("kiln.manifest.json");
+    let Ok(manifest) = KilnManifest::load(&manifest_path) else {
+        return;
+    };
+    for req in &manifest.required_secrets {
+        if !req.supports_byok_proxy {
+            continue;
+        }
+        if let Some(alias) = req.byok_base_url_env.as_deref().map(str::trim) {
+            if kiln_core::manifest::is_valid_byok_base_url_env_key(alias) {
+                insert_env_case_insensitive(extra_env, alias, base_url.to_string());
+            }
+        }
+    }
 }
 
 fn format_command_output(stdout: &str, stderr: &str) -> String {
@@ -3370,5 +3456,43 @@ mod tests {
         if let Some(server) = gateway.take() {
             server.shutdown().await;
         }
+    }
+
+    #[test]
+    fn inject_manifest_byok_base_url_aliases_sets_valid_byok_alias_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox_dir = tmp.path().join("nextchat-sb");
+        fs::create_dir_all(&sandbox_dir).unwrap();
+
+        let mut manifest = KilnManifest::sample_web("nextchat", "NextChat");
+        manifest.required_secrets = vec![
+            kiln_core::SecretRequirement {
+                env: "OPENAI_API_KEY".into(),
+                label: "OpenAI API Key".into(),
+                optional: false,
+                supports_byok_proxy: true,
+                byok_base_url_env: Some("BASE_URL".into()),
+            },
+            kiln_core::SecretRequirement {
+                env: "CUSTOM_KEY".into(),
+                label: "Custom Key".into(),
+                optional: true,
+                supports_byok_proxy: false,
+                byok_base_url_env: Some("IGNORED_URL".into()),
+            },
+        ];
+        manifest.save(&sandbox_dir.join("kiln.manifest.json")).unwrap();
+
+        let mut extra_env = HashMap::new();
+        inject_manifest_byok_base_url_aliases(
+            &mut extra_env,
+            &sandbox_dir,
+            "http://127.0.0.1:41234/byok/tok/v1",
+        );
+        assert_eq!(
+            extra_env.get("BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:41234/byok/tok/v1")
+        );
+        assert!(!extra_env.contains_key("IGNORED_URL"));
     }
 }

@@ -974,6 +974,7 @@ fn detect_secrets_from_env_templates(workspace_dir: &Path) -> Vec<SecretRequirem
                     label: humanize_secret_label(key),
                     optional,
                     supports_byok_proxy: supports_byok_proxy_key(key),
+                    byok_base_url_env: None,
                 });
             }
             last_comment.clear();

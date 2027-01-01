@@ -1,10 +1,11 @@
 use crate::error::AgentError;
 use crate::provider::{
     build_http_client, build_redactor, check_embedded_error, collect_system_texts,
-    default_target_for_legacy, merge_max_tokens, normalize_reasoning_param, parse_base_url,
-    parse_json_payload, send_and_check_with_retry, stream_sse_events, validate_model_non_empty,
-    ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink,
-    TokenUsage, ToolCall, ANTHROPIC_VERSION, DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_MAX_TOKENS,
+    default_target_for_legacy, is_json_content_type, merge_max_tokens, normalize_reasoning_param,
+    parse_base_url, parse_json_payload, read_bounded_json_body, send_and_check_with_retry,
+    stream_sse_events, validate_model_non_empty, ContentPart, LlmProvider, LlmRequest, LlmResponse,
+    LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall, ANTHROPIC_VERSION,
+    DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_MAX_TOKENS,
 };
 use async_trait::async_trait;
 use kiln_core::{AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
@@ -42,6 +43,12 @@ struct PendingToolUse {
     name: String,
     partial_json: String,
     initial_input: Value,
+}
+
+#[derive(Default)]
+struct PendingThinking {
+    thinking: String,
+    signature: String,
 }
 
 impl AnthropicProvider {
@@ -122,7 +129,13 @@ impl AnthropicProvider {
                                 }
                                 out.push(block);
                             }
-                            ContentPart::ToolCall(_) => {}
+                            ContentPart::ToolCall(_)
+                            | ContentPart::AnthropicThinking { .. }
+                            | ContentPart::AnthropicRedactedThinking { .. }
+                            | ContentPart::OpenAiReasoningContent(_)
+                            | ContentPart::GeminiThought { .. }
+                            | ContentPart::GeminiSignedText { .. }
+                            | ContentPart::GeminiSignedToolCall { .. } => {}
                         }
                     }
                     ("user", out)
@@ -131,13 +144,39 @@ impl AnthropicProvider {
                     let mut out = Vec::new();
                     for part in &msg.parts {
                         match part {
+                            ContentPart::AnthropicThinking {
+                                thinking,
+                                signature,
+                            } => {
+                                if !thinking.is_empty() || !signature.is_empty() {
+                                    out.push(json!({
+                                        "type": "thinking",
+                                        "thinking": thinking,
+                                        "signature": signature,
+                                    }));
+                                }
+                            }
+                            ContentPart::AnthropicRedactedThinking { data } => {
+                                if !data.is_empty() {
+                                    out.push(json!({
+                                        "type": "redacted_thinking",
+                                        "data": data,
+                                    }));
+                                }
+                            }
                             ContentPart::Text(s) => out.push(json!({ "type": "text", "text": s })),
-                            ContentPart::ToolCall(tc) => out.push(json!({
-                                "type": "tool_use",
-                                "id": tc.id,
-                                "name": tc.name,
-                                "input": tc.arguments,
-                            })),
+                            ContentPart::GeminiSignedText { text, .. } => {
+                                out.push(json!({ "type": "text", "text": text }));
+                            }
+                            ContentPart::ToolCall(tc)
+                            | ContentPart::GeminiSignedToolCall { call: tc, .. } => {
+                                out.push(json!({
+                                    "type": "tool_use",
+                                    "id": tc.id,
+                                    "name": tc.name,
+                                    "input": tc.arguments,
+                                }))
+                            }
                             _ => {}
                         }
                     }
@@ -268,6 +307,124 @@ impl AnthropicProvider {
             arguments,
         })
     }
+
+    fn parse_non_streaming_json(
+        &self,
+        val: &Value,
+        sink: &StreamSink,
+    ) -> Result<LlmResponse, AgentError> {
+        check_embedded_error(PROVIDER_NAME, val, &self.redactor)?;
+
+        let mut usage = TokenUsage::default();
+        let mut saw_usage = false;
+        if let Some(u) = val.get("usage") {
+            saw_usage = true;
+            usage.input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            usage.output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            usage.cache_read_tokens = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            usage.cache_write_tokens = u
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+        }
+
+        let stop_reason = val
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mut full_text = String::new();
+        let mut tool_calls = Vec::new();
+        let mut ordered_blocks: Vec<ContentPart> = Vec::new();
+        let mut has_thinking = false;
+
+        if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("thinking") => {
+                        let thinking = block
+                            .get("thinking")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let signature = block
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !thinking.is_empty() || !signature.is_empty() {
+                            has_thinking = true;
+                            ordered_blocks.push(ContentPart::AnthropicThinking {
+                                thinking,
+                                signature,
+                            });
+                        }
+                    }
+                    Some("redacted_thinking") => {
+                        let data = block
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !data.is_empty() {
+                            has_thinking = true;
+                            ordered_blocks.push(ContentPart::AnthropicRedactedThinking { data });
+                        }
+                    }
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                full_text.push_str(text);
+                                sink(LlmStreamEvent::TextDelta(text.to_string()));
+                                ordered_blocks.push(ContentPart::Text(text.to_string()));
+                            }
+                        }
+                    }
+                    Some("tool_use") => {
+                        let id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let arguments = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                        let call = ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        };
+                        sink(LlmStreamEvent::ToolCallReady(call.clone()));
+                        ordered_blocks.push(ContentPart::ToolCall(call.clone()));
+                        tool_calls.push(call);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if saw_usage {
+            sink(LlmStreamEvent::Usage(usage));
+        }
+        sink(LlmStreamEvent::Done);
+
+        Ok(LlmResponse {
+            text: full_text,
+            tool_calls,
+            usage,
+            stop_reason,
+            replay_parts: if has_thinking {
+                ordered_blocks
+            } else {
+                Vec::new()
+            },
+        })
+    }
 }
 
 #[async_trait]
@@ -298,8 +455,19 @@ impl LlmProvider for AnthropicProvider {
         )
         .await?;
 
+        if is_json_content_type(&resp) {
+            let body = read_bounded_json_body(resp, &self.redactor, &cancel).await?;
+            let raw = String::from_utf8_lossy(&body);
+            let val = parse_json_payload(&self.redactor, &raw, "Anthropic JSON response")?;
+            return self.parse_non_streaming_json(&val, &sink);
+        }
+
         let mut full_text = String::new();
+        let mut pending_texts: BTreeMap<usize, String> = BTreeMap::new();
+        let mut pending_thinking: BTreeMap<usize, PendingThinking> = BTreeMap::new();
         let mut pending_tools: BTreeMap<usize, PendingToolUse> = BTreeMap::new();
+        let mut ordered_blocks: BTreeMap<usize, ContentPart> = BTreeMap::new();
+        let mut has_thinking = false;
         let mut tool_calls = Vec::new();
         let mut usage = TokenUsage::default();
         let mut saw_usage = false;
@@ -345,11 +513,44 @@ impl LlmProvider for AnthropicProvider {
                     if let Some(block) = val.get("content_block") {
                         match block.get("type").and_then(Value::as_str) {
                             Some("text") => {
-                                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                    if !text.is_empty() {
-                                        full_text.push_str(text);
-                                        sink(LlmStreamEvent::TextDelta(text.to_string()));
-                                    }
+                                let initial = block
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                if !initial.is_empty() {
+                                    full_text.push_str(&initial);
+                                    sink(LlmStreamEvent::TextDelta(initial.clone()));
+                                }
+                                pending_texts.insert(idx, initial);
+                            }
+                            Some("thinking") => {
+                                let thinking = block
+                                    .get("thinking")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let signature = block
+                                    .get("signature")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                pending_thinking
+                                    .insert(idx, PendingThinking { thinking, signature });
+                            }
+                            Some("redacted_thinking") => {
+                                if let Some(data) = block
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    has_thinking = true;
+                                    ordered_blocks.insert(
+                                        idx,
+                                        ContentPart::AnthropicRedactedThinking {
+                                            data: data.to_string(),
+                                        },
+                                    );
                                 }
                             }
                             Some("tool_use") => {
@@ -387,8 +588,29 @@ impl LlmProvider for AnthropicProvider {
                                 if let Some(text) = delta.get("text").and_then(Value::as_str) {
                                     if !text.is_empty() {
                                         full_text.push_str(text);
+                                        pending_texts.entry(idx).or_default().push_str(text);
                                         sink(LlmStreamEvent::TextDelta(text.to_string()));
                                     }
+                                }
+                            }
+                            Some("thinking_delta") => {
+                                if let Some(thinking) =
+                                    delta.get("thinking").and_then(Value::as_str)
+                                {
+                                    pending_thinking
+                                        .entry(idx)
+                                        .or_default()
+                                        .thinking
+                                        .push_str(thinking);
+                                }
+                            }
+                            Some("signature_delta") => {
+                                if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
+                                    pending_thinking
+                                        .entry(idx)
+                                        .or_default()
+                                        .signature
+                                        .push_str(sig);
                                 }
                             }
                             Some("input_json_delta") => {
@@ -405,9 +627,27 @@ impl LlmProvider for AnthropicProvider {
                 }
                 "content_block_stop" => {
                     let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if let Some(text) = pending_texts.remove(&idx) {
+                        if !text.is_empty() {
+                            ordered_blocks.insert(idx, ContentPart::Text(text));
+                        }
+                    }
+                    if let Some(th) = pending_thinking.remove(&idx) {
+                        if !th.thinking.is_empty() || !th.signature.is_empty() {
+                            has_thinking = true;
+                            ordered_blocks.insert(
+                                idx,
+                                ContentPart::AnthropicThinking {
+                                    thinking: th.thinking,
+                                    signature: th.signature,
+                                },
+                            );
+                        }
+                    }
                     if let Some(acc) = pending_tools.remove(&idx) {
                         let call = self.finalize_tool_use(acc)?;
                         sink(LlmStreamEvent::ToolCallReady(call.clone()));
+                        ordered_blocks.insert(idx, ContentPart::ToolCall(call.clone()));
                         tool_calls.push(call);
                     }
                 }
@@ -448,9 +688,27 @@ impl LlmProvider for AnthropicProvider {
         })
         .await?;
 
-        for (_, acc) in pending_tools {
+        for (idx, text) in pending_texts {
+            if !text.is_empty() {
+                ordered_blocks.insert(idx, ContentPart::Text(text));
+            }
+        }
+        for (idx, th) in pending_thinking {
+            if !th.thinking.is_empty() || !th.signature.is_empty() {
+                has_thinking = true;
+                ordered_blocks.insert(
+                    idx,
+                    ContentPart::AnthropicThinking {
+                        thinking: th.thinking,
+                        signature: th.signature,
+                    },
+                );
+            }
+        }
+        for (idx, acc) in pending_tools {
             let call = self.finalize_tool_use(acc)?;
             sink(LlmStreamEvent::ToolCallReady(call.clone()));
+            ordered_blocks.insert(idx, ContentPart::ToolCall(call.clone()));
             tool_calls.push(call);
         }
 
@@ -459,11 +717,18 @@ impl LlmProvider for AnthropicProvider {
         }
         sink(LlmStreamEvent::Done);
 
+        let replay_parts = if has_thinking {
+            ordered_blocks.into_values().collect()
+        } else {
+            Vec::new()
+        };
+
         Ok(LlmResponse {
             text: full_text,
             tool_calls,
             usage,
             stop_reason,
+            replay_parts,
         })
     }
 }

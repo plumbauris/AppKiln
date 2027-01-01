@@ -369,13 +369,7 @@ impl CustomizerOrchestrator {
                 assistant_text = redacted_text.clone();
             }
 
-            let mut assistant_parts = Vec::new();
-            if !redacted_text.is_empty() {
-                assistant_parts.push(ContentPart::Text(redacted_text));
-            }
-            for call in &resp.tool_calls {
-                assistant_parts.push(ContentPart::ToolCall(call.clone()));
-            }
+            let assistant_parts = resp.to_assistant_parts(redactor);
             if !assistant_parts.is_empty() {
                 messages.push(ChatMessage {
                     role: Role::Assistant,
@@ -588,11 +582,32 @@ fn trim_and_redact_history(
                 .iter()
                 .map(|part| match part {
                     ContentPart::Text(t) => ContentPart::Text(redactor.redact(t)),
+                    ContentPart::OpenAiReasoningContent(r) => {
+                        ContentPart::OpenAiReasoningContent(redactor.redact(r))
+                    }
+                    ContentPart::GeminiSignedText {
+                        text,
+                        thought_signature,
+                    } => ContentPart::GeminiSignedText {
+                        text: redactor.redact(text),
+                        thought_signature: thought_signature.clone(),
+                    },
                     ContentPart::ToolCall(call) => ContentPart::ToolCall(ToolCall {
                         id: redactor.redact(&call.id),
                         name: redactor.redact(&call.name),
                         arguments: redact_json_value(&call.arguments, redactor),
                     }),
+                    ContentPart::GeminiSignedToolCall {
+                        call,
+                        thought_signature,
+                    } => ContentPart::GeminiSignedToolCall {
+                        call: ToolCall {
+                            id: redactor.redact(&call.id),
+                            name: redactor.redact(&call.name),
+                            arguments: redact_json_value(&call.arguments, redactor),
+                        },
+                        thought_signature: thought_signature.clone(),
+                    },
                     ContentPart::ToolResult(r) => ContentPart::ToolResult(ToolResult {
                         call_id: redactor.redact(&r.call_id),
                         name: redactor.redact(&r.name),

@@ -1,10 +1,10 @@
 use crate::error::AgentError;
 use crate::provider::{
     build_http_client, build_redactor, check_embedded_error, collect_system_texts,
-    default_target_for_legacy, merge_max_tokens, normalize_reasoning_param, parse_base_url,
-    parse_json_payload, send_and_check_with_retry, stream_sse_events, validate_model_non_empty,
-    ContentPart, LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, Role, StreamSink,
-    TokenUsage, ToolCall, DEFAULT_GEMINI_BASE_URL,
+    default_target_for_legacy, is_json_content_type, merge_max_tokens, normalize_reasoning_param,
+    parse_base_url, parse_json_payload, read_bounded_json_body, send_and_check_with_retry,
+    stream_sse_events, validate_model_non_empty, ContentPart, LlmProvider, LlmRequest, LlmResponse,
+    LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall, DEFAULT_GEMINI_BASE_URL,
 };
 use async_trait::async_trait;
 use kiln_core::{AiProviderKind, AiRetryPolicy, ResolvedAiTarget, SecretRedactor};
@@ -118,7 +118,13 @@ impl GeminiProvider {
                                 );
                                 out.push(json!({ "functionResponse": Value::Object(fr) }));
                             }
-                            ContentPart::ToolCall(_) => {}
+                            ContentPart::ToolCall(_)
+                            | ContentPart::AnthropicThinking { .. }
+                            | ContentPart::AnthropicRedactedThinking { .. }
+                            | ContentPart::OpenAiReasoningContent(_)
+                            | ContentPart::GeminiThought { .. }
+                            | ContentPart::GeminiSignedText { .. }
+                            | ContentPart::GeminiSignedToolCall { .. } => {}
                         }
                     }
                     ("user", out)
@@ -127,15 +133,46 @@ impl GeminiProvider {
                     let mut out = Vec::new();
                     for part in &msg.parts {
                         match part {
-                            ContentPart::Text(s) => out.push(json!({ "text": s })),
-                            ContentPart::ToolCall(tc) => {
-                                let mut fc = serde_json::Map::new();
-                                if !tc.id.is_empty() && !tc.id.starts_with("gemini-call-") {
-                                    fc.insert("id".into(), json!(tc.id));
+                            ContentPart::GeminiThought {
+                                text,
+                                thought_signature,
+                            } => {
+                                let mut obj = serde_json::Map::new();
+                                obj.insert("thought".into(), json!(true));
+                                if let Some(t) = text.as_deref().filter(|s| !s.is_empty()) {
+                                    obj.insert("text".into(), json!(t));
                                 }
-                                fc.insert("name".into(), json!(tc.name));
-                                fc.insert("args".into(), tc.arguments.clone());
-                                out.push(json!({ "functionCall": Value::Object(fc) }));
+                                if let Some(sig) =
+                                    thought_signature.as_deref().filter(|s| !s.is_empty())
+                                {
+                                    obj.insert("thoughtSignature".into(), json!(sig));
+                                }
+                                if obj.len() > 1 {
+                                    out.push(Value::Object(obj));
+                                }
+                            }
+                            ContentPart::Text(s) => out.push(json!({ "text": s })),
+                            ContentPart::GeminiSignedText {
+                                text,
+                                thought_signature,
+                            } => {
+                                let mut obj = serde_json::Map::new();
+                                obj.insert("text".into(), json!(text));
+                                if !thought_signature.is_empty() {
+                                    obj.insert("thoughtSignature".into(), json!(thought_signature));
+                                }
+                                out.push(Value::Object(obj));
+                            }
+                            ContentPart::ToolCall(tc) => {
+                                out.push(build_gemini_function_call_part(tc, None));
+                            }
+                            ContentPart::GeminiSignedToolCall {
+                                call,
+                                thought_signature,
+                            } => {
+                                let sig = (!thought_signature.is_empty())
+                                    .then_some(thought_signature.as_str());
+                                out.push(build_gemini_function_call_part(call, sig));
                             }
                             _ => {}
                         }
@@ -241,93 +278,63 @@ impl LlmProvider for GeminiProvider {
 
         let mut full_text = String::new();
         let mut tool_calls = Vec::new();
+        let mut replay_parts: Vec<ContentPart> = Vec::new();
+        let mut saw_signature_or_thought = false;
         let mut next_call_idx: usize = 0;
         let mut usage = TokenUsage::default();
         let mut saw_usage = false;
         let mut stop_reason: Option<String> = None;
 
-        stream_sse_events(resp, &self.redactor, &cancel, |ev| {
-            let data = ev.data.trim();
-            if data.is_empty() {
-                return Ok(true);
+        if is_json_content_type(&resp) {
+            let body = read_bounded_json_body(resp, &self.redactor, &cancel).await?;
+            let raw = String::from_utf8_lossy(&body);
+            let val = parse_json_payload(&self.redactor, &raw, "Gemini JSON response")?;
+            let frames: Vec<&Value> = match val.as_array() {
+                Some(arr) => arr.iter().collect(),
+                None => vec![&val],
+            };
+            for frame in frames {
+                check_embedded_error(PROVIDER_NAME, frame, &self.redactor)?;
+                process_gemini_frame(
+                    frame,
+                    &sink,
+                    &mut full_text,
+                    &mut tool_calls,
+                    &mut replay_parts,
+                    &mut saw_signature_or_thought,
+                    &mut next_call_idx,
+                    &mut usage,
+                    &mut saw_usage,
+                    &mut stop_reason,
+                );
             }
-
-            let val = parse_json_payload(&self.redactor, data, "Gemini SSE event")?;
-            check_embedded_error(PROVIDER_NAME, &val, &self.redactor)?;
-
-            if let Some(u) = val.get("usageMetadata") {
-                saw_usage = true;
-                usage.input_tokens = u
-                    .get("promptTokenCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(usage.input_tokens);
-                usage.output_tokens = u
-                    .get("candidatesTokenCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(usage.output_tokens);
-                usage.cache_read_tokens = u
-                    .get("cachedContentTokenCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(usage.cache_read_tokens);
-            }
-
-            if let Some(candidate) = val
-                .get("candidates")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-            {
-                if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
-                    stop_reason = Some(reason.to_string());
+        } else {
+            stream_sse_events(resp, &self.redactor, &cancel, |ev| {
+                let data = ev.data.trim();
+                if data.is_empty() {
+                    return Ok(true);
                 }
 
-                if let Some(parts) = candidate
-                    .get("content")
-                    .and_then(|c| c.get("parts"))
-                    .and_then(Value::as_array)
-                {
-                    for part in parts {
-                        if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                            continue;
-                        }
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            if !text.is_empty() {
-                                full_text.push_str(text);
-                                sink(LlmStreamEvent::TextDelta(text.to_string()));
-                            }
-                        }
+                let val = parse_json_payload(&self.redactor, data, "Gemini SSE event")?;
+                check_embedded_error(PROVIDER_NAME, &val, &self.redactor)?;
 
-                        if let Some(fc) = part.get("functionCall") {
-                            let name = fc
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                            let id = fc
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                                .unwrap_or_else(|| {
-                                    let generated = format!("gemini-call-{next_call_idx}");
-                                    next_call_idx += 1;
-                                    generated
-                                });
-                            let call = ToolCall {
-                                id,
-                                name,
-                                arguments,
-                            };
-                            sink(LlmStreamEvent::ToolCallReady(call.clone()));
-                            tool_calls.push(call);
-                        }
-                    }
-                }
-            }
+                process_gemini_frame(
+                    &val,
+                    &sink,
+                    &mut full_text,
+                    &mut tool_calls,
+                    &mut replay_parts,
+                    &mut saw_signature_or_thought,
+                    &mut next_call_idx,
+                    &mut usage,
+                    &mut saw_usage,
+                    &mut stop_reason,
+                );
 
-            Ok(true)
-        })
-        .await?;
+                Ok(true)
+            })
+            .await?;
+        }
 
         if saw_usage {
             sink(LlmStreamEvent::Usage(usage));
@@ -339,7 +346,196 @@ impl LlmProvider for GeminiProvider {
             tool_calls,
             usage,
             stop_reason,
+            replay_parts: if saw_signature_or_thought {
+                replay_parts
+            } else {
+                Vec::new()
+            },
         })
+    }
+}
+
+fn build_gemini_function_call_part(tc: &ToolCall, thought_signature: Option<&str>) -> Value {
+    let mut fc = serde_json::Map::new();
+    if !tc.id.is_empty() && !tc.id.starts_with("gemini-call-") {
+        fc.insert("id".into(), json!(tc.id));
+    }
+    fc.insert("name".into(), json!(tc.name));
+    fc.insert("args".into(), tc.arguments.clone());
+
+    let mut part = serde_json::Map::new();
+    part.insert("functionCall".into(), Value::Object(fc));
+    if let Some(sig) = thought_signature {
+        part.insert("thoughtSignature".into(), json!(sig));
+    }
+    Value::Object(part)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_gemini_frame(
+    val: &Value,
+    sink: &StreamSink,
+    full_text: &mut String,
+    tool_calls: &mut Vec<ToolCall>,
+    replay_parts: &mut Vec<ContentPart>,
+    saw_signature_or_thought: &mut bool,
+    next_call_idx: &mut usize,
+    usage: &mut TokenUsage,
+    saw_usage: &mut bool,
+    stop_reason: &mut Option<String>,
+) {
+    if let Some(u) = val.get("usageMetadata") {
+        *saw_usage = true;
+        usage.input_tokens = u
+            .get("promptTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(usage.input_tokens);
+        usage.output_tokens = u
+            .get("candidatesTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(usage.output_tokens);
+        usage.cache_read_tokens = u
+            .get("cachedContentTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(usage.cache_read_tokens);
+    }
+
+    if let Some(candidate) = val
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+    {
+        if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+            *stop_reason = Some(reason.to_string());
+        }
+
+        if let Some(parts) = candidate
+            .get("content")
+            .and_then(|c| c.get("parts"))
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                let thought_sig = part
+                    .get("thoughtSignature")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                    let thought_text = part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if thought_sig.is_some() {
+                        *saw_signature_or_thought = true;
+                    }
+                    if thought_text.is_some() || thought_sig.is_some() {
+                        // Coalesce consecutive streaming thought deltas into one block
+                        // until a signature closes the block.
+                        if let Some(ContentPart::GeminiThought {
+                            text: prev_text,
+                            thought_signature: prev_sig,
+                        }) = replay_parts.last_mut()
+                        {
+                            if prev_sig.is_none() {
+                                if let Some(t) = thought_text {
+                                    match prev_text {
+                                        Some(existing) => existing.push_str(&t),
+                                        None => *prev_text = Some(t),
+                                    }
+                                }
+                                if let Some(sig) = thought_sig {
+                                    *prev_sig = Some(sig);
+                                }
+                                continue;
+                            }
+                        }
+                        replay_parts.push(ContentPart::GeminiThought {
+                            text: thought_text,
+                            thought_signature: thought_sig,
+                        });
+                    }
+                    continue;
+                }
+
+                if let Some(fc) = part.get("functionCall") {
+                    let name = fc
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let id = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let generated = format!("gemini-call-{}", *next_call_idx);
+                            *next_call_idx += 1;
+                            generated
+                        });
+                    let call = ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    };
+                    sink(LlmStreamEvent::ToolCallReady(call.clone()));
+                    tool_calls.push(call.clone());
+                    if let Some(sig) = thought_sig {
+                        *saw_signature_or_thought = true;
+                        replay_parts.push(ContentPart::GeminiSignedToolCall {
+                            call,
+                            thought_signature: sig,
+                        });
+                    } else {
+                        replay_parts.push(ContentPart::ToolCall(call));
+                    }
+                    continue;
+                }
+
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        full_text.push_str(text);
+                        sink(LlmStreamEvent::TextDelta(text.to_string()));
+                        if let Some(sig) = thought_sig {
+                            *saw_signature_or_thought = true;
+                            replay_parts.push(ContentPart::GeminiSignedText {
+                                text: text.to_string(),
+                                thought_signature: sig,
+                            });
+                        } else if let Some(ContentPart::Text(prev)) = replay_parts.last_mut() {
+                            prev.push_str(text);
+                        } else {
+                            replay_parts.push(ContentPart::Text(text.to_string()));
+                        }
+                    } else if let Some(sig) = thought_sig {
+                        // Some Gemini streaming endpoints emit the final thoughtSignature on
+                        // an empty text part; attach it to the previous text part if possible.
+                        *saw_signature_or_thought = true;
+                        if let Some(ContentPart::Text(prev)) = replay_parts.last().cloned() {
+                            replay_parts.pop();
+                            replay_parts.push(ContentPart::GeminiSignedText {
+                                text: prev,
+                                thought_signature: sig,
+                            });
+                        } else {
+                            replay_parts.push(ContentPart::GeminiThought {
+                                text: None,
+                                thought_signature: Some(sig),
+                            });
+                        }
+                    }
+                } else if let Some(sig) = thought_sig {
+                    *saw_signature_or_thought = true;
+                    replay_parts.push(ContentPart::GeminiThought {
+                        text: None,
+                        thought_signature: Some(sig),
+                    });
+                }
+            }
+        }
     }
 }
 
