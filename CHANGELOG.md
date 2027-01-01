@@ -3,6 +3,40 @@
 All notable changes to **AppKiln（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
 
+## [0.3.0-beta.1] - 2027-01-02
+
+### 中文摘要
+
+AppKiln 首个 **Preview 预览版**，落地 **M6 AI 可塑桌面小组件（Widget Mode）**——任意沙盒 Web 应用（含纯静态前端与带后台服务应用）均可一键「贴到桌面」，并像普通窗口一样随时用伴生 AI 视觉改造：
+
+- **单进程共享桌面小组件宿主（`appkiln-runner --mode widget-host`）**：
+  - 多个桌面小组件共享单一 `WebContext`（合并浏览器主进程、GPU 与网络服务以降低常驻内存），同时保留 Chromium 默认每 Origin 独立渲染进程隔离；零 `WorkerW` 父窗口劫持、零管理员权限、零 DLL 注入。
+  - 原生 `WS_POPUP | WS_EX_TOOLWINDOW` 无任务栏占位窗口，支持「贴在桌面（`HWND_BOTTOM`）」与「悬浮置顶（`HWND_TOPMOST`）」实时切换、`WM_MOUSEACTIVATE -> MA_ACTIVATE` 点击即交互、未锁定时 8dp 四边/四角原生拖拽缩放，以及兼容 Windows 10 与 Windows 11 24H2 的 `Win+D` 桌面显示保护（`SetWinEventHook` 监听 `Progman` / `WorkerW + SHELLDLL_DefView` 前台切换）。
+  - 通过隔离闭合 Shadow DOM（零 `<style>` 节点，严格 CSP 友好）注入悬停磨砂顶栏（拖拽、置顶/贴桌面、锁定、AI 伴生 `Alt+K`、收起）与 `--kiln-*` 壁纸动态玻璃主题变量；实机双静态小组件冒烟测试实测整棵共享进程树私有工作集约 **100.77 MB**。
+- **守护进程托管、严格单形态互斥与零残留卸载**：
+  - `kiln.manifest.json` 新增可选 `widget` 配置段（保持 `schemaVersion: 1` 向下兼容），`registry.db` 新增 `widgets` 状态表（`ON DELETE CASCADE`），支持位置/尺寸/层级/锁定/透明度持久化及守护进程重启后自动恢复。
+  - 新增 7 个小组件 RPC（`list_widgets`、`enable_widget`、`disable_widget`、`update_widget_layout`、`set_widget_layer`、`set_widget_locked`、`open_widget_companion`），全面支持 `kind: "web"` 静态托管与后台服务 Job Object 托管；关闭最后一个小组件时立即退出 `widget-host` 释放内存。
+  - 严格执行单形态互斥：小组件激活时再次点击应用将聚焦并闪烁提示而非重复开窗；支持热切换「贴到桌面」与「切为独立窗口」（保持后台服务温热不冷重启）；卸载应用时通过 CDP `Storage.clearDataForOrigin` 精准清理该虚拟域名缓存，不误伤其他小组件。
+- **2 个透明玻璃桌面小组件空白模板与工作室/胶囊控制界面**：
+  - 新增 `blank-widget-notes`（桌面便签小组件）与 `blank-widget-pomodoro`（桌面番茄钟小组件）透明玻璃 React 模板，在导入弹窗中带「桌面小组件」徽章展示。
+  - 应用卡片与灵动胶囊（Kiln Pill）新增一键「贴到桌面 / 收起小组件」、置顶与锁定快捷按钮、「切为独立窗口」菜单项、含后台服务内存提示及首次切换形态的浏览器存储分离说明；伴生 AI（截图、元素点选、浏览器错误回传、实时热重载）对小组件原生生效（并自动跳过 M7 双窗并排）。
+
+### English Summary
+
+AppKiln's first **Preview (`Pre-release`)** build, introducing **M6 AI Malleable Desktop Widgets (`Widget Mode`)**—pin any sandboxed Web app (static or full-stack) directly onto the Windows desktop and reshape it live with Companion AI:
+
+- **Single-Process Shared Desktop Widget Host (`appkiln-runner --mode widget-host`)**:
+  - Hosts multiple desktop widgets inside a single shared `WebContext` (pooling browser, GPU, and network processes to keep resident RAM low) while preserving Chromium's per-origin renderer process isolation—zero `WorkerW` parent hijacking, zero admin elevation, zero DLL injection.
+  - Uses `WS_POPUP | WS_EX_TOOLWINDOW` frameless taskbar-free windows with live `desktop` (`HWND_BOTTOM`) ↔ `top` (`HWND_TOPMOST`) toggling, `WM_MOUSEACTIVATE -> MA_ACTIVATE` immediate click interaction, unlocked 8dp edge/corner native resizing, and Win10/Win11 24H2 `Win+D` Show-Desktop visibility protection (`SetWinEventHook` tracking `Progman` / `WorkerW + SHELLDLL_DefView`).
+  - Injects a strict-CSP-safe closed Shadow DOM hover bar (drag, desktop/top toggle, lock, Companion `Alt+K`, hide) and live `--kiln-*` dynamic wallpaper theme tokens; live real-machine smoke test hosting 2 active static widgets measured **100.77 MB** total Private Working Set across the shared process tree.
+- **Daemon Supervision, Strict Single-Surface Mutual Exclusion & Per-Origin Uninstall Purge**:
+  - Added optional `widget` section to `kiln.manifest.json` (`schemaVersion: 1` preserved) and `widgets` SQLite table (`ON DELETE CASCADE`) for layout/layer/lock/opacity persistence and automatic restore on daemon startup.
+  - Wired all 7 widget RPCs (`list_widgets`, `enable_widget`, `disable_widget`, `update_widget_layout`, `set_widget_layer`, `set_widget_locked`, `open_widget_companion`), full `kind: "web"` static + backend-service Job Object management, and immediate `widget-host` exit when the last widget closes.
+  - Enforced strict single-surface mutual exclusion (launching an active widget focuses and flashes it instead of duplicating windows; switching between desktop widget and standalone window keeps the backend warm) plus CDP `Storage.clearDataForOrigin` per-origin cleanup on uninstall.
+- **2 Transparent-Glass Widget Templates & Studio/Pill Controls**:
+  - Added built-in `blank-widget-notes` (frosted sticky note) and `blank-widget-pomodoro` (frosted Pomodoro timer) templates badged as "Desktop Widget" in ImportModal.
+  - Added one-click Pin/Hide, Top/Desktop layer, Lock/Unlock, Switch-to-Window controls, backend-service memory hints, and a one-time per-surface browser storage notice in Studio AppCards and Kiln Pill; Companion AI (screenshots, element picker, browser errors, hot reload) works natively on widgets while skipping M7 auto-tile.
+
 ## [0.2.2] - 2027-01-02
 
 ### 中文摘要

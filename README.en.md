@@ -6,7 +6,8 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Version](https://img.shields.io/badge/Release-v0.2.2-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Stable-v0.2.2-green.svg)](https://github.com/plumbauris/AppKiln/releases/tag/v0.2.2)
+[![Preview](https://img.shields.io/badge/Preview-v0.3.0--beta.1-orange.svg)](https://github.com/plumbauris/AppKiln/releases/tag/v0.3.0-beta.1)
 
 [简体中文](./README.md) | **English**
 
@@ -15,7 +16,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.2.2 ships M7 Smart Auto-Tile Pair for Companion windows with safe layout restoration, expands the Curated Gallery to 13 live-verified permissive open-source recipes, and adds automated Windows CI & dual-channel GitHub Release workflows.** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/AppKiln/releases) or run `pnpm run bundle:nsis` locally. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
+> **Current Stable `v0.2.2` (M7 Smart Auto-Tile Pair + 13 live-verified curated recipes + automated CI/Release); latest Preview `v0.3.0-beta.1` (M6 AI Malleable Desktop Widgets, 2 frosted-glass widget templates, and one-click Pin to Desktop in Studio & Pill).** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/AppKiln/releases), or switch between Stable / Preview channels under Settings → About. See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
 ## What Is AppKiln?
 
@@ -43,24 +44,32 @@ AppKiln v0.2 packages as a Tauri v2 NSIS installer (built locally via `pnpm run 
 
 Grounded in [recipes/curated/catalog.json](./recipes/curated/catalog.json) and `recipes/templates/`. Upstream recipe sources are **not** bundled in this repository; they are fetched only when a user chooses to import them and remain governed by their own upstream licenses.
 
-### 7 Curated Open-Source Recipes
+### 13 Curated Open-Source Recipes
 
 | ID | Name | Category | Kind | Stack | License | Secrets / BYOK | Static Build |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 | `omni-tools` | Omni-Tools | `frontend_tool` | `web` | react, vite, typescript | MIT | None | Yes |
 | `mermaid-live-editor` | Mermaid Live Editor | `frontend_tool` | `web` | sveltekit, vite, typescript | MIT | None | Yes |
 | `excalidraw` | Excalidraw | `frontend_tool` | `web` | react, vite, typescript | MIT | None | No |
+| `regex-vis` | Regex-Vis | `frontend_tool` | `web` | react, vite, typescript | MIT | None | Yes |
+| `svgomg` | SVGOMG | `frontend_tool` | `web` | svgo, rollup, web | MIT | None | Yes |
+| `icones` | Icônes | `frontend_tool` | `web` | vue, vite, typescript | MIT | None | Yes |
 | `flatnotes` | Flatnotes | `local_fullstack` | `web` | python, fastapi, vue, node | MIT | None | No |
+| `datasette` | Datasette | `local_fullstack` | `web` | python, sqlite, datasette | Apache-2.0 | None | No |
+| `sqlite-web` | sqlite-web | `local_fullstack` | `web` | python, flask, sqlite | MIT | None | No |
 | `nextchat` | NextChat | `ai_web` | `web` | nextjs, react, typescript | MIT | Required / BYOK proxy supported | No |
 | `streamlit-llm-examples` | Streamlit LLM Examples | `ai_web` | `web` | python, streamlit | Apache-2.0 | Required / BYOK proxy supported | No |
 | `customtkinter-showcase` | CustomTkinter Showcase | `python_gui` | `native_gui` | python, customtkinter, tkinter | MIT | None | No |
+| `ttkbootstrap-showcase` | ttkbootstrap Showcase | `python_gui` | `native_gui` | python, ttkbootstrap, tkinter | MIT | None | No |
 
-### 2 Blank Starter Templates
+### 4 Blank Starter Templates
 
 | Template ID | Kind | Runtime | Description |
 | :--- | :--- | :--- | :--- |
 | `blank-web-vite` | `web` | Node 22 (pnpm) | Blank Vite + React + TypeScript starter with static build support |
 | `blank-python-gui` | `native_gui` | Python 3.12 | Blank native Python desktop GUI starter (no web port needed) |
+| `blank-widget-notes` | `web` (Widget) | Node 22 (pnpm) | Frosted transparent glass desktop sticky-note widget synced with `--kiln-*` tokens |
+| `blank-widget-pomodoro` | `web` (Widget) | Node 22 (pnpm) | Frosted transparent glass Pomodoro timer widget with circular ring and chime |
 
 ---
 

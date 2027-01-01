@@ -6,7 +6,8 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Version](https://img.shields.io/badge/Release-v0.2.2-green.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Stable-v0.2.2-green.svg)](https://github.com/plumbauris/AppKiln/releases/tag/v0.2.2)
+[![Preview](https://img.shields.io/badge/Preview-v0.3.0--beta.1-orange.svg)](https://github.com/plumbauris/AppKiln/releases/tag/v0.3.0-beta.1)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +16,7 @@
 ---
 
 > [!NOTE]
-> **AppKiln v0.2.2 新增 M7 伴生窗智能双窗临时并排与安全还原、精选工坊扩充至 13 个真机全链路验收开源配方，并上线 Windows 自动化 CI 与双渠道发版流水线。** 可直接从 [GitHub Releases](https://github.com/plumbauris/AppKiln/releases) 下载当前用户版 NSIS 安装包，或通过 `pnpm run bundle:nsis` 本地打包。完整功能演进见 [更新日志](./CHANGELOG.md)。
+> **当前正式版 `v0.2.2`（M7 智能双窗并排 + 13 个真机验收精选配方 + 自动化 CI/发版），最新预览版 `v0.3.0-beta.1`（新增 M6 AI 可塑桌面小组件 Widget Mode、2 个透明玻璃小组件模板与工作室/胶囊一键贴桌面控制）。** 可直接从 [GitHub Releases](https://github.com/plumbauris/AppKiln/releases) 下载当前用户版 NSIS 安装包，或在应用内「设置 → 关于」切换正式版 / 预览版渠道自动更新。完整演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 AppKiln（软陶）？
 
@@ -43,24 +44,32 @@ AppKiln v0.2 使用 Tauri v2 NSIS 安装包分发（可通过源码执行 `pnpm 
 
 数据源自 [recipes/curated/catalog.json](./recipes/curated/catalog.json) 与 `recipes/templates/`。第三方开源项目源码不会随本仓库分发，仅在用户主动导入时从上游仓库拉取，并保留各自原始开源协议。
 
-### 7 个内置精选开源配方
+### 13 个内置精选开源配方
 
 | ID | 名称 | 分类 | 类型 | 技术栈 | 协议 | 密钥 / BYOK | 静态构建 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 | `omni-tools` | Omni-Tools 万能工具箱 | `frontend_tool` | `web` | react, vite, typescript | MIT | 无需密钥 | 是 |
 | `mermaid-live-editor` | Mermaid 图表编辑器 | `frontend_tool` | `web` | sveltekit, vite, typescript | MIT | 无需密钥 | 是 |
 | `excalidraw` | Excalidraw 手绘白板 | `frontend_tool` | `web` | react, vite, typescript | MIT | 无需密钥 | 否 |
+| `regex-vis` | Regex-Vis 正则可视化编辑器 | `frontend_tool` | `web` | react, vite, typescript | MIT | 无需密钥 | 是 |
+| `svgomg` | SVGOMG 矢量图压缩工坊 | `frontend_tool` | `web` | svgo, rollup, web | MIT | 无需密钥 | 是 |
+| `icones` | Icônes 离线百套图标检索台 | `frontend_tool` | `web` | vue, vite, typescript | MIT | 无需密钥 | 是 |
 | `flatnotes` | Flatnotes 极简本地笔记 | `local_fullstack` | `web` | python, fastapi, vue, node | MIT | 无需密钥 | 否 |
+| `datasette` | Datasette SQLite 数据探索台 | `local_fullstack` | `web` | python, sqlite, datasette | Apache-2.0 | 无需密钥 | 否 |
+| `sqlite-web` | sqlite-web 数据库管理器 | `local_fullstack` | `web` | python, flask, sqlite | MIT | 无需密钥 | 否 |
 | `nextchat` | NextChat AI 对话客户端 | `ai_web` | `web` | nextjs, react, typescript | MIT | 需密钥 / 支持 BYOK 代理 | 否 |
 | `streamlit-llm-examples` | Streamlit LLM 示例集 | `ai_web` | `web` | python, streamlit | Apache-2.0 | 需密钥 / 支持 BYOK 代理 | 否 |
 | `customtkinter-showcase` | CustomTkinter 桌面组件演示 | `python_gui` | `native_gui` | python, customtkinter, tkinter | MIT | 无需密钥 | 否 |
+| `ttkbootstrap-showcase` | ttkbootstrap 现代主题组件集 | `python_gui` | `native_gui` | python, ttkbootstrap, tkinter | MIT | 无需密钥 | 否 |
 
-### 2 个内置空白模板
+### 4 个内置空白模板
 
 | 模板 ID | 类型 | 运行时 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `blank-web-vite` | `web` | Node 22（pnpm） | Vite + React + TypeScript 空白起点，支持静态构建冷启 |
 | `blank-python-gui` | `native_gui` | Python 3.12 | 原生 Python 桌面 GUI 空白起点，无 Web 端口依赖 |
+| `blank-widget-notes` | `web`（小组件） | Node 22（pnpm） | 透明磨砂玻璃桌面便签小组件起点，接入 `--kiln-*` 动态主题色 |
+| `blank-widget-pomodoro` | `web`（小组件） | Node 22（pnpm） | 透明磨砂玻璃桌面番茄钟小组件起点，含圆环计时与提示音 |
 
 ---
 
