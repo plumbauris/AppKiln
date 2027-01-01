@@ -956,10 +956,10 @@ export function SettingsView({
                           <button
                             key={widthPx}
                             type="button"
-                            disabled={savingPrefs}
+                            disabled={savingPrefs || !settings.borderVisible}
                             aria-pressed={active}
                             onClick={() => handleBorderWidthChange(widthPx)}
-                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
                             style={toggleBtnStyle(active)}
                           >
                             {t(`dashboard.border.width${widthPx}px`)}
@@ -1167,7 +1167,7 @@ export function SettingsView({
                               : `${t("common.copy")} ${t("dashboard.pacLabel")}`
                           }
                           onClick={() => void handleCopy(status.pac_url, "pac")}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium"
                           style={{
                             color: copiedField === "pac" ? "var(--kiln-sage)" : "var(--kiln-accent)",
                           }}
@@ -1193,12 +1193,12 @@ export function SettingsView({
 
                 <section className="kiln-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       <FolderIcon
                         className="h-4 w-4 shrink-0"
                         style={{ color: "var(--kiln-accent)" }}
                       />
-                      <h2 className="text-sm font-semibold">{t("dashboard.rootCardTitle")}</h2>
+                      <h2 className="truncate text-sm font-semibold">{t("dashboard.rootCardTitle")}</h2>
                     </div>
                     {status.kiln_root && (
                       <button
@@ -1209,7 +1209,7 @@ export function SettingsView({
                             : `${t("common.copy")} ${t("dashboard.rootCardTitle")}`
                         }
                         onClick={() => void handleCopy(status.kiln_root ?? "", "root")}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium"
                         style={{
                           color:
                             copiedField === "root" ? "var(--kiln-sage)" : "var(--kiln-accent)",

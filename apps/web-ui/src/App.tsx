@@ -495,7 +495,7 @@ export function App() {
               studioView === "home" && (
                 <button
                   type="button"
-                  onClick={() => handleOpenSettings()}
+                  onClick={() => handleOpenSettings("general")}
                   aria-label={
                     aiKeyConfigured
                       ? t("settings.openAria")

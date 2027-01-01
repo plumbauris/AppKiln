@@ -10,8 +10,8 @@ use kiln_core::{
 };
 use kiln_gateway::{ByokLease, ByokUpstreamConfig, GatewayError, GatewayServer, UpstreamTarget};
 use kiln_sandbox::{
-    CommandSpec, LaunchSpec, PortBroker, RunningSandboxHandle, SandboxContext, SandboxDriver,
-    SandboxError, SandboxHandleId, WinUserlandSandbox,
+    strip_ansi_escapes, CommandSpec, LaunchSpec, PortBroker, RunningSandboxHandle, SandboxContext,
+    SandboxDriver, SandboxError, SandboxHandleId, WinUserlandSandbox,
 };
 use kiln_window::{find_top_level_window_for_pids, BorderStyle};
 use serde::{Deserialize, Serialize};
@@ -571,7 +571,7 @@ impl ManagedAppSupervisor {
         Ok(ring
             .iter()
             .skip(start)
-            .map(|line| redact_byok_token_patterns(&redactor.redact(line)))
+            .map(|line| strip_ansi_escapes(&redact_byok_token_patterns(&redactor.redact(line))))
             .collect())
     }
 
@@ -2805,9 +2805,10 @@ fn read_log_lines_redacted(
         &buf[..]
     };
     let raw = String::from_utf8_lossy(slice);
-    // Redact before line truncation so secrets spanning bounds never leak.
+    // Redact before stripping ANSI or truncating lines so secrets spanning escape sequences or bounds never leak.
     let redacted = redact_byok_token_patterns(&redactor.redact(&raw));
-    let lines: Vec<String> = redacted.lines().map(str::to_string).collect();
+    let cleaned = strip_ansi_escapes(&redacted);
+    let lines: Vec<String> = cleaned.lines().map(str::to_string).collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].to_vec()
 }
@@ -3207,6 +3208,28 @@ mod tests {
         assert_eq!(lines, vec![OVERSIZED_LOG_LINE_PLACEHOLDER.to_string()]);
         assert!(!lines[0].contains(secret));
         assert!(!lines[0].contains("888888"));
+    }
+
+    #[test]
+    fn read_log_lines_redacted_strips_ansi_after_redaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sb = tmp.path().join("sandbox");
+        let log_dir = sb.join(".kiln").join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let log_path = log_dir.join("app.log");
+        let secret = "sk-ansi-secret-value-42";
+        let raw = format!(
+            "\x1b[32m\x1b[1mVITE\x1b[22m v5.4.21\x1b[39m ready\n\x1b[33mkey={secret}\x1b[39m\n"
+        );
+        fs::write(&log_path, raw).unwrap();
+
+        let redactor = SecretRedactor::new([secret.to_string()]);
+        let lines = read_log_lines_redacted(&sb, &log_path, &redactor, 50);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "VITE v5.4.21 ready");
+        assert!(!lines[1].contains('\x1b'));
+        assert!(!lines[1].contains(secret));
+        assert!(lines[1].contains(REDACTED_PLACEHOLDER));
     }
 
     #[tokio::test]

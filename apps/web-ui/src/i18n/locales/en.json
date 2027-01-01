@@ -829,7 +829,7 @@
       "general": {
         "label": "General",
         "title": "General & Environment",
-        "subtitle": "Display language, KilnRoot directory, package mirrors, and system proxy."
+        "subtitle": "Display language, app download folder, package mirrors, and system proxy."
       },
       "ai": {
         "label": "AI Model",

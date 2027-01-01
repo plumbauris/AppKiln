@@ -329,10 +329,6 @@
     box-shadow: 0 0 0 2px color-mix(in oklab, var(--kiln-danger) 20%, transparent);
   }
 
-  .kiln-glass-search input:focus-visible {
-    outline: none;
-  }
-
   .kiln-glass-card {
     background-color: color-mix(in oklab, var(--kiln-surface) 74%, transparent);
     border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 28%, rgb(255 255 255 / 0.44));
@@ -501,10 +497,6 @@
       inset 0 1px 0 rgb(255 255 255 / 0.45);
   }
 
-  .kiln-omni-shell input:focus-visible {
-    outline: none;
-  }
-
   .kiln-app-icon-frame {
     width: 3rem;
     height: 3rem;
@@ -517,14 +509,13 @@
   }
 
   .kiln-overflow-panel {
-    background-color: color-mix(in oklab, var(--kiln-surface) 94%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 32%, var(--kiln-border));
+    background-color: var(--kiln-surface);
+    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, var(--kiln-border));
     color: var(--kiln-ink);
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.58),
-      0 14px 32px -12px rgb(36 28 23 / 0.28);
+      inset 0 1px 0 rgb(255 255 255 / 0.65),
+      0 14px 32px -10px rgb(36 28 23 / 0.28),
+      0 4px 12px -4px rgb(36 28 23 / 0.14);
   }
 
   .kiln-card-pulse {
@@ -759,6 +750,13 @@ dialog::backdrop {
 
 [tabindex="-1"]:focus,
 [tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+.kiln-omni-shell input:focus,
+.kiln-omni-shell input:focus-visible,
+.kiln-glass-search input:focus,
+.kiln-glass-search input:focus-visible {
   outline: none;
 }
 

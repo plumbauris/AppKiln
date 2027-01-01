@@ -1161,15 +1161,6 @@ export function StudioDashboard({
                 >
                   {t("home.library.title")}
                 </h1>
-                <span
-                  className="font-mono-tech rounded-full px-2 py-0.5 text-xs font-medium"
-                  style={{
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    color: "var(--kiln-ink-muted)",
-                  }}
-                >
-                  {apps.length}
-                </span>
 
                 <div
                   role="group"
