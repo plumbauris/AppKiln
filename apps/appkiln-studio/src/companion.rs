@@ -1270,6 +1270,7 @@ pub fn rect_diff_exceeds_threshold(current: RectPx, next: RectPx, threshold_px: 
         || (i64::from(current.bottom) - i64::from(next.bottom)).abs() >= threshold
 }
 
+#[cfg(test)]
 pub fn compute_next_dock_placement(
     pinned: bool,
     bounds: WindowBoundsSnapshot,
