@@ -911,6 +911,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "fictil-core",
+ "fictil-host",
  "fictil-sandbox",
  "fictil-snapshot",
  "fictil-window",
