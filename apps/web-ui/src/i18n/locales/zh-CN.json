@@ -415,7 +415,8 @@
     "allowOnce": "仅允许本次",
     "trustSession": "本次会话信任",
     "deny": "拒绝",
-    "submitting": "处理中…"
+    "submitting": "处理中…",
+    "singleConfirmNotice": "高危操作：仅支持单次确认，无法设为本次会话信任。"
   },
   "secrets": {
     "title": "应用密钥与 BYOK 代理",

@@ -589,6 +589,7 @@ export interface ApprovalRequest {
   impact_zh: string;
   impact_en: string;
   raw_command: string;
+  allow_trust_session?: boolean;
 }
 
 export type ApprovalDecision = "allow_once" | "trust_session" | "deny";
@@ -1496,7 +1497,7 @@ export interface PillAppEntry {
 }
 
 export interface PillPendingApproval {
-  source: "onboarding" | "companion";
+  source: "onboarding" | "companion" | "studio_assistant";
   app_id: string;
   job_id: string | null;
   approval: ApprovalRequest;
@@ -1568,4 +1569,104 @@ export async function setAutostart(enabled: boolean): Promise<Settings> {
 
 export async function quitApp(): Promise<void> {
   return invoke<void>("quit_app");
+}
+
+// --- Studio Home AI Assistant Types & RPC Bridges ---
+
+export type StudioAssistantStatus =
+  | "idle"
+  | "running"
+  | "awaiting_approval"
+  | "error";
+
+export interface StudioAssistantMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  focused_app_id?: string | null;
+  focused_app_name?: string | null;
+  timestamp_ms: number;
+}
+
+export interface StudioToolActivityEntry {
+  tool_name: string;
+  target_app_id?: string | null;
+  summary: string;
+  is_error: boolean;
+  timestamp_ms: number;
+}
+
+export interface StudioStartedJobRef {
+  app_id: string;
+  job_id: string;
+}
+
+export interface StudioAppSnapshotRef {
+  app_id: string;
+  snapshot: SnapshotInfo;
+}
+
+export interface StudioAssistantSessionSnapshot {
+  status: StudioAssistantStatus;
+  focused_app_id: string | null;
+  messages: StudioAssistantMessage[];
+  streaming_text: string;
+  tool_activities: StudioToolActivityEntry[];
+  pending_approval: ApprovalRequest | null;
+  last_snapshots: StudioAppSnapshotRef[];
+  state_mutation_seq: number;
+  last_started_job: StudioStartedJobRef | null;
+  error: string | null;
+}
+
+export interface SendStudioAssistantMessagePayload {
+  prompt: string;
+  focusedAppId?: string | null;
+  attachDiagnostics?: boolean;
+  uiLanguage?: "zh-CN" | "en" | string | null;
+}
+
+export async function getStudioAssistantSession(): Promise<StudioAssistantSessionSnapshot> {
+  return invoke<StudioAssistantSessionSnapshot>(
+    "get_studio_assistant_session",
+  );
+}
+
+export async function sendStudioAssistantMessage(
+  payload: SendStudioAssistantMessagePayload,
+): Promise<StudioAssistantSessionSnapshot> {
+  return invoke<StudioAssistantSessionSnapshot>(
+    "send_studio_assistant_message",
+    {
+      prompt: payload.prompt,
+      focusedAppId: payload.focusedAppId ?? null,
+      attachDiagnostics: payload.attachDiagnostics ?? false,
+      uiLanguage: payload.uiLanguage ?? null,
+    },
+  );
+}
+
+export async function respondStudioAssistantApproval(
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<{ ok: boolean }> {
+  return invoke<{ ok: boolean }>("respond_studio_assistant_approval", {
+    approvalId,
+    decision,
+  });
+}
+
+export async function cancelStudioAssistantTurn(): Promise<StudioAssistantSessionSnapshot> {
+  return invoke<StudioAssistantSessionSnapshot>("cancel_studio_assistant_turn");
+}
+
+export async function resetStudioAssistantSession(
+  focusedAppId?: string | null,
+): Promise<StudioAssistantSessionSnapshot> {
+  return invoke<StudioAssistantSessionSnapshot>(
+    "reset_studio_assistant_session",
+    {
+      focusedAppId: focusedAppId ?? null,
+    },
+  );
 }

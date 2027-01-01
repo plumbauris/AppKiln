@@ -6,21 +6,22 @@ mod pill;
 mod tray;
 
 use commands::{
-    cancel_companion_turn, cancel_onboarding, capture_app_screenshot, close_companion_window,
-    configure_kiln_root, delete_app, delete_secret, ensure_daemon_running, ensure_runtime,
-    fetch_provider_models, get_app_browser_errors, get_app_logs, get_app_secret_status,
-    get_companion_session, get_companion_window_state, get_daemon_status, get_onboarding_job,
-    get_pill_state, get_pill_summary, get_settings, get_storage_usage, get_theme_tokens,
-    hide_pill_window, import_source, install_app, launch_app, launch_m0_demo_window,
-    list_app_snapshots, list_apps, list_recipes, list_runtime_status, list_secret_hints,
-    list_secret_keys, list_templates, open_companion_window, pick_folder, quit_app,
-    refresh_wallpaper_theme, respond_approval, respond_companion_approval, retry_onboarding,
-    revoke_byok_proxy, rollback_app_snapshot, rpc_call_no_spawn, run_disk_saver, save_byok_secret,
-    save_settings, send_companion_message, set_autostart, set_companion_pinned,
-    set_element_pick_mode, set_pill_expanded, set_pill_hover_reveal, show_studio_window, stop_app,
-    submit_app_secrets, suggest_kiln_root, take_pending_studio_action, trigger_app_rebuild,
-    uninstall_app, unregister_client_best_effort, update_app_shortcuts, validate_kiln_root,
-    StudioState,
+    cancel_companion_turn, cancel_onboarding, cancel_studio_assistant_turn, capture_app_screenshot,
+    close_companion_window, configure_kiln_root, delete_app, delete_secret, ensure_daemon_running,
+    ensure_runtime, fetch_provider_models, get_app_browser_errors, get_app_logs,
+    get_app_secret_status, get_companion_session, get_companion_window_state, get_daemon_status,
+    get_onboarding_job, get_pill_state, get_pill_summary, get_settings, get_storage_usage,
+    get_studio_assistant_session, get_theme_tokens, hide_pill_window, import_source, install_app,
+    launch_app, launch_m0_demo_window, list_app_snapshots, list_apps, list_recipes,
+    list_runtime_status, list_secret_hints, list_secret_keys, list_templates,
+    open_companion_window, pick_folder, quit_app, refresh_wallpaper_theme,
+    reset_studio_assistant_session, respond_approval, respond_companion_approval,
+    respond_studio_assistant_approval, retry_onboarding, revoke_byok_proxy, rollback_app_snapshot,
+    rpc_call_no_spawn, run_disk_saver, save_byok_secret, save_settings, send_companion_message,
+    send_studio_assistant_message, set_autostart, set_companion_pinned, set_element_pick_mode,
+    set_pill_expanded, set_pill_hover_reveal, show_studio_window, stop_app, submit_app_secrets,
+    suggest_kiln_root, take_pending_studio_action, trigger_app_rebuild, uninstall_app,
+    unregister_client_best_effort, update_app_shortcuts, validate_kiln_root, StudioState,
 };
 use companion::{CompanionWindowController, COMPANION_WINDOW_LABEL};
 use kiln_core::Settings;
@@ -275,6 +276,11 @@ fn main() {
             take_pending_studio_action,
             hide_pill_window,
             set_autostart,
+            get_studio_assistant_session,
+            send_studio_assistant_message,
+            respond_studio_assistant_approval,
+            cancel_studio_assistant_turn,
+            reset_studio_assistant_session,
             quit_app,
         ])
         .build(tauri::generate_context!())

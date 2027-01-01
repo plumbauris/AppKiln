@@ -1659,6 +1659,98 @@ pub async fn set_autostart(
     Ok(settings)
 }
 
+fn build_send_studio_assistant_message_params(
+    prompt: &str,
+    focused_app_id: Option<&str>,
+    attach_diagnostics: Option<bool>,
+    ui_language: Option<&str>,
+) -> Result<Value, String> {
+    let text = require_non_empty(prompt, "prompt")?;
+    let mut map = serde_json::Map::new();
+    map.insert("prompt".into(), json!(text));
+    if let Some(raw_app_id) = focused_app_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let aid = require_valid_app_id(raw_app_id)?;
+        map.insert("focused_app_id".into(), json!(aid));
+    }
+    if let Some(flag) = attach_diagnostics {
+        map.insert("attach_diagnostics".into(), json!(flag));
+    }
+    if let Some(lang) = ui_language.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("ui_language".into(), json!(lang));
+    }
+    Ok(Value::Object(map))
+}
+
+fn build_respond_studio_assistant_approval_params(
+    approval_id: &str,
+    decision: &str,
+) -> Result<Value, String> {
+    let aid = require_non_empty(approval_id, "approval_id")?;
+    let valid_decision = validate_approval_decision(decision)?;
+    Ok(json!({
+        "approval_id": aid,
+        "decision": valid_decision,
+    }))
+}
+
+fn build_reset_studio_assistant_session_params(
+    focused_app_id: Option<&str>,
+) -> Result<Value, String> {
+    let mut map = serde_json::Map::new();
+    if let Some(raw_app_id) = focused_app_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let aid = require_valid_app_id(raw_app_id)?;
+        map.insert("focused_app_id".into(), json!(aid));
+    }
+    Ok(Value::Object(map))
+}
+
+#[tauri::command]
+pub async fn get_studio_assistant_session(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "get_studio_assistant_session", json!({})).await
+}
+
+#[tauri::command]
+pub async fn send_studio_assistant_message(
+    state: State<'_, StudioState>,
+    prompt: String,
+    focused_app_id: Option<String>,
+    attach_diagnostics: Option<bool>,
+    ui_language: Option<String>,
+) -> Result<Value, String> {
+    // Never log prompt payloads.
+    let params = build_send_studio_assistant_message_params(
+        &prompt,
+        focused_app_id.as_deref(),
+        attach_diagnostics,
+        ui_language.as_deref(),
+    )?;
+    rpc_call(&state, "send_studio_assistant_message", params).await
+}
+
+#[tauri::command]
+pub async fn respond_studio_assistant_approval(
+    state: State<'_, StudioState>,
+    approval_id: String,
+    decision: String,
+) -> Result<Value, String> {
+    let params = build_respond_studio_assistant_approval_params(&approval_id, &decision)?;
+    rpc_call(&state, "respond_studio_assistant_approval", params).await
+}
+
+#[tauri::command]
+pub async fn cancel_studio_assistant_turn(state: State<'_, StudioState>) -> Result<Value, String> {
+    rpc_call(&state, "cancel_studio_assistant_turn", json!({})).await
+}
+
+#[tauri::command]
+pub async fn reset_studio_assistant_session(
+    state: State<'_, StudioState>,
+    focused_app_id: Option<String>,
+) -> Result<Value, String> {
+    let params = build_reset_studio_assistant_session_params(focused_app_id.as_deref())?;
+    rpc_call(&state, "reset_studio_assistant_session", params).await
+}
+
 #[tauri::command]
 pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
     state.set_explicit_quit(true);
@@ -1863,5 +1955,66 @@ mod tests {
 
         assert!(build_update_shortcuts_params("", false, true).is_err());
         assert!(build_update_shortcuts_params("bad/id", false, true).is_err());
+    }
+
+    #[test]
+    fn build_send_studio_assistant_message_params_validates_and_normalizes() {
+        let minimal =
+            build_send_studio_assistant_message_params("  check status ", Some("  "), None, Some(" "))
+                .unwrap();
+        assert_eq!(minimal, json!({ "prompt": "check status" }));
+
+        let full = build_send_studio_assistant_message_params(
+            "diagnose failure",
+            Some("  Demo_App01 "),
+            Some(true),
+            Some("zh-CN"),
+        )
+        .unwrap();
+        assert_eq!(
+            full,
+            json!({
+                "prompt": "diagnose failure",
+                "focused_app_id": "demo_app01",
+                "attach_diagnostics": true,
+                "ui_language": "zh-CN",
+            })
+        );
+
+        assert!(build_send_studio_assistant_message_params("   ", None, None, None).is_err());
+        assert!(
+            build_send_studio_assistant_message_params("hi", Some("bad/id"), None, None).is_err()
+        );
+    }
+
+    #[test]
+    fn build_respond_studio_assistant_approval_params_validates_decision_and_id() {
+        let ok = build_respond_studio_assistant_approval_params(" apr-1 ", " allow_once ").unwrap();
+        assert_eq!(
+            ok,
+            json!({
+                "approval_id": "apr-1",
+                "decision": "allow_once",
+            })
+        );
+        assert!(build_respond_studio_assistant_approval_params("  ", "deny").is_err());
+        assert!(build_respond_studio_assistant_approval_params("apr-1", "allow_always").is_err());
+    }
+
+    #[test]
+    fn build_reset_studio_assistant_session_params_validates_optional_app_id() {
+        assert_eq!(
+            build_reset_studio_assistant_session_params(None).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            build_reset_studio_assistant_session_params(Some("  ")).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            build_reset_studio_assistant_session_params(Some("DemoApp")).unwrap(),
+            json!({ "focused_app_id": "demoapp" })
+        );
+        assert!(build_reset_studio_assistant_session_params(Some("bad/id")).is_err());
     }
 }

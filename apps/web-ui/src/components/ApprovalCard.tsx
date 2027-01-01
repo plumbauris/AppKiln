@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { AlertIcon, ChevronDownIcon, ShieldKeyIcon } from "./Icons";
 import { extractErrorMessage, respondApproval } from "../lib/kilnApi";
 import type { ApprovalDecision, ApprovalRequest } from "../lib/kilnApi";
+import { isHighRiskApproval } from "../lib/studioAssistant";
 
 interface ApprovalCardProps {
   jobId?: string;
@@ -25,6 +26,7 @@ export function ApprovalCard({
   const title = isEn ? request.title_en : request.title_zh;
   const summary = isEn ? request.summary_en : request.summary_zh;
   const impact = isEn ? request.impact_en : request.impact_zh;
+  const highRisk = isHighRiskApproval(request);
 
   async function decide(decision: ApprovalDecision) {
     setError(null);
@@ -50,8 +52,10 @@ export function ApprovalCard({
       aria-labelledby={`approval-title-${request.id}`}
       className="rounded-2xl border p-4 sm:p-5"
       style={{
-        backgroundColor: "var(--kiln-amber-soft)",
-        borderColor: "var(--kiln-amber)",
+        backgroundColor: highRisk
+          ? "var(--kiln-danger-soft)"
+          : "var(--kiln-amber-soft)",
+        borderColor: highRisk ? "var(--kiln-danger)" : "var(--kiln-amber)",
       }}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -59,7 +63,7 @@ export function ApprovalCard({
           className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold"
           style={{
             backgroundColor: "var(--kiln-surface)",
-            color: "var(--kiln-amber)",
+            color: highRisk ? "var(--kiln-danger)" : "var(--kiln-amber)",
           }}
         >
           <ShieldKeyIcon className="h-3.5 w-3.5" />
@@ -83,6 +87,21 @@ export function ApprovalCard({
       <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
         {impact}
       </p>
+
+      {highRisk && (
+        <p
+          role="note"
+          className="mt-2.5 flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--kiln-surface)",
+            borderColor: "var(--kiln-danger)",
+            color: "var(--kiln-danger)",
+          }}
+        >
+          <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+          <span>{t("approval.singleConfirmNotice")}</span>
+        </p>
+      )}
 
       <details
         className="mt-3 rounded-xl border px-3 py-2"
@@ -133,29 +152,35 @@ export function ApprovalCard({
         >
           {submitting === "deny" ? t("approval.submitting") : t("approval.deny")}
         </button>
-        <button
-          type="button"
-          disabled={submitting !== null}
-          onClick={() => void decide("trust_session")}
-          className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
-          style={{
-            borderColor: "var(--kiln-border-strong)",
-            backgroundColor: "var(--kiln-surface)",
-            color: "var(--kiln-ink)",
-          }}
-        >
-          {submitting === "trust_session"
-            ? t("approval.submitting")
-            : t("approval.trustSession")}
-        </button>
+        {!highRisk && (
+          <button
+            type="button"
+            disabled={submitting !== null}
+            onClick={() => void decide("trust_session")}
+            className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+            style={{
+              borderColor: "var(--kiln-border-strong)",
+              backgroundColor: "var(--kiln-surface)",
+              color: "var(--kiln-ink)",
+            }}
+          >
+            {submitting === "trust_session"
+              ? t("approval.submitting")
+              : t("approval.trustSession")}
+          </button>
+        )}
         <button
           type="button"
           disabled={submitting !== null}
           onClick={() => void decide("allow_once")}
           className="min-h-10 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
           style={{
-            backgroundColor: "var(--kiln-accent)",
-            color: "var(--kiln-accent-ink)",
+            backgroundColor: highRisk
+              ? "var(--kiln-danger)"
+              : "var(--kiln-accent)",
+            color: highRisk
+              ? "var(--kiln-danger-ink)"
+              : "var(--kiln-accent-ink)",
           }}
         >
           {submitting === "allow_once"

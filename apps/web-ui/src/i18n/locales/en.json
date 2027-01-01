@@ -415,7 +415,8 @@
     "allowOnce": "Allow Once",
     "trustSession": "Trust Session",
     "deny": "Deny",
-    "submitting": "Submitting…"
+    "submitting": "Submitting…",
+    "singleConfirmNotice": "High-risk action: single confirmation only; session trust is disabled."
   },
   "secrets": {
     "title": "App Secrets & BYOK Proxy",
