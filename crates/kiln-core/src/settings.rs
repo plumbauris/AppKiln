@@ -780,6 +780,14 @@ pub enum ThemeMode {
     WarmClay,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -799,6 +807,9 @@ pub struct Settings {
     pub pill_hotkey: String,
     pub autostart_enabled: bool,
     pub auto_tile_companion: bool,
+    pub auto_update_enabled: bool,
+    pub update_channel: UpdateChannel,
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -820,6 +831,9 @@ impl Default for Settings {
             pill_hotkey: "Alt+Shift+K".into(),
             autostart_enabled: false,
             auto_tile_companion: true,
+            auto_update_enabled: true,
+            update_channel: UpdateChannel::Stable,
+            skipped_update_version: None,
         }
     }
 }
@@ -832,6 +846,9 @@ impl Settings {
         let raw = fs::read_to_string(path)?;
         let mut settings: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
         settings.ai.normalize_in_place();
+        settings.skipped_update_version =
+            normalize_skipped_update_version(settings.skipped_update_version.as_deref())
+                .unwrap_or(None);
         Ok(settings)
     }
 
@@ -840,6 +857,29 @@ impl Settings {
         write_atomic(path, &bytes)?;
         Ok(())
     }
+}
+
+/// Validates and normalizes an optional skipped update version string.
+///
+/// Empty or whitespace-only values resolve to `Ok(None)`. Non-empty values are
+/// trimmed and must be at most 64 characters with no control characters.
+pub fn normalize_skipped_update_version(
+    raw: Option<&str>,
+) -> Result<Option<String>, KilnCoreError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.chars().count() > 64 {
+        return Err(KilnCoreError::InvalidSetting(
+            "skipped_update_version must be at most 64 characters".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(KilnCoreError::InvalidSetting(
+            "skipped_update_version must not contain control characters".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 /// Validates and normalizes an optional custom download directory path.
@@ -1251,5 +1291,93 @@ mod tests {
         );
         assert_eq!(fallback.secret_key_name, "ANTHROPIC_API_KEY");
         assert_eq!(fallback.resolved_reasoning_param, None);
+    }
+
+    #[test]
+    fn v01_settings_json_defaults_update_fields_with_and_without_bom() {
+        let dir = tempdir().unwrap();
+        let legacy_json = r#"{
+  "language": "zh-CN",
+  "mirrorPreset": "global"
+}"#;
+
+        let plain_path = dir.path().join("update-defaults-plain.json");
+        fs::write(&plain_path, legacy_json).unwrap();
+
+        let bom_path = dir.path().join("update-defaults-bom.json");
+        fs::write(&bom_path, format!("\u{feff}{legacy_json}")).unwrap();
+
+        for path in [&plain_path, &bom_path] {
+            let loaded = Settings::load_or_default(path).unwrap();
+            assert!(loaded.auto_update_enabled);
+            assert_eq!(loaded.update_channel, UpdateChannel::Stable);
+            assert_eq!(loaded.skipped_update_version, None);
+        }
+
+        let roundtrip_path = dir.path().join("update-roundtrip.json");
+        let custom_json = r#"{
+  "autoUpdateEnabled": false,
+  "updateChannel": "preview",
+  "skippedUpdateVersion": "0.2.0-beta.1"
+}"#;
+        fs::write(&roundtrip_path, custom_json).unwrap();
+        let loaded_custom = Settings::load_or_default(&roundtrip_path).unwrap();
+        assert!(!loaded_custom.auto_update_enabled);
+        assert_eq!(loaded_custom.update_channel, UpdateChannel::Preview);
+        assert_eq!(
+            loaded_custom.skipped_update_version.as_deref(),
+            Some("0.2.0-beta.1")
+        );
+
+        let saved_path = dir.path().join("update-saved.json");
+        loaded_custom.save(&saved_path).unwrap();
+        let raw = fs::read_to_string(&saved_path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["autoUpdateEnabled"], false);
+        assert_eq!(value["updateChannel"], "preview");
+        assert_eq!(value["skippedUpdateVersion"], "0.2.0-beta.1");
+
+        let reloaded = Settings::load_or_default(&saved_path).unwrap();
+        assert_eq!(reloaded, loaded_custom);
+
+        // Invalid skippedUpdateVersion in an existing file must normalize to None without blocking load.
+        let bad_skip_path = dir.path().join("update-bad-skip.json");
+        fs::write(
+            &bad_skip_path,
+            r#"{"skippedUpdateVersion": "bad\nversion"}"#,
+        )
+        .unwrap();
+        let loaded_bad_skip = Settings::load_or_default(&bad_skip_path).unwrap();
+        assert_eq!(loaded_bad_skip.skipped_update_version, None);
+    }
+
+    #[test]
+    fn normalize_skipped_update_version_validates_and_trims() {
+        assert_eq!(normalize_skipped_update_version(None).unwrap(), None);
+        assert_eq!(normalize_skipped_update_version(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_skipped_update_version(Some(" v0.2.0-beta.1 ")).unwrap(),
+            Some("v0.2.0-beta.1".into())
+        );
+
+        let at_limit = "a".repeat(64);
+        assert_eq!(
+            normalize_skipped_update_version(Some(&at_limit)).unwrap(),
+            Some(at_limit)
+        );
+
+        let too_long = "a".repeat(65);
+        assert!(matches!(
+            normalize_skipped_update_version(Some(&too_long)),
+            Err(KilnCoreError::InvalidSetting(_))
+        ));
+        assert!(matches!(
+            normalize_skipped_update_version(Some("0.2.0\n1")),
+            Err(KilnCoreError::InvalidSetting(_))
+        ));
+        assert!(matches!(
+            normalize_skipped_update_version(Some("0.2.0\0")),
+            Err(KilnCoreError::InvalidSetting(_))
+        ));
     }
 }

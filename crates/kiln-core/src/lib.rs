@@ -17,7 +17,7 @@ pub use registry::{AppRecord, AppState, RegistryDb};
 pub use root::KilnRoot;
 pub use secrets::{mask_secret_preview, SecretStore};
 pub use settings::{
-    normalize_download_dir, AiConfig, AiModelEntry, AiModelInputs, AiProviderKind,
-    AiProviderProfile, AiReasoningLevelOption, AiRetryPolicy, MirrorConfig, MirrorPreset,
-    ResolvedAiTarget, Settings, ThemeMode, UiLanguage,
+    normalize_download_dir, normalize_skipped_update_version, AiConfig, AiModelEntry,
+    AiModelInputs, AiProviderKind, AiProviderProfile, AiReasoningLevelOption, AiRetryPolicy,
+    MirrorConfig, MirrorPreset, ResolvedAiTarget, Settings, ThemeMode, UiLanguage, UpdateChannel,
 };
