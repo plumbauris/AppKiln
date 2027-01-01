@@ -149,33 +149,16 @@ pub struct AiConfig {
 
 impl Default for AiConfig {
     fn default() -> Self {
-        let mut cfg = Self {
+        Self {
             provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
+            model: String::new(),
             base_url: None,
-            active_provider_id: "openai".into(),
-            active_model_id: "gpt-4o-mini".into(),
+            active_provider_id: String::new(),
+            active_model_id: String::new(),
             active_reasoning_level: None,
-            providers: Self::default_builtin_providers(),
-        };
-        cfg.normalize_in_place();
-        cfg
+            providers: Vec::new(),
+        }
     }
-}
-
-fn default_reasoning_levels() -> Vec<AiReasoningLevelOption> {
-    [
-        ("off", ""),
-        ("low", "low"),
-        ("medium", "medium"),
-        ("high", "high"),
-    ]
-    .into_iter()
-    .map(|(level, api_value)| AiReasoningLevelOption {
-        level: level.into(),
-        api_value: api_value.into(),
-    })
-    .collect()
 }
 
 fn default_provider_id_for_protocol(protocol: AiProviderKind) -> &'static str {
@@ -183,6 +166,25 @@ fn default_provider_id_for_protocol(protocol: AiProviderKind) -> &'static str {
         AiProviderKind::OpenAiCompatible => "openai",
         AiProviderKind::Anthropic => "anthropic",
         AiProviderKind::Gemini => "gemini",
+    }
+}
+
+fn blank_provider_for_protocol(protocol: AiProviderKind) -> AiProviderProfile {
+    let id = default_provider_id_for_protocol(protocol);
+    let display_name = match protocol {
+        AiProviderKind::OpenAiCompatible => "OpenAI",
+        AiProviderKind::Anthropic => "Anthropic",
+        AiProviderKind::Gemini => "Google Gemini",
+    };
+    AiProviderProfile {
+        id: id.into(),
+        display_name: display_name.into(),
+        protocol,
+        base_url: None,
+        secret_key_name: protocol.secret_key_name().into(),
+        retry_policy: AiRetryPolicy::DefaultTransient,
+        template_id: Some(id.into()),
+        models: Vec::new(),
     }
 }
 
@@ -225,107 +227,6 @@ fn is_valid_secret_key_name(key: &str) -> bool {
 }
 
 impl AiConfig {
-    pub fn default_builtin_providers() -> Vec<AiProviderProfile> {
-        vec![
-            AiProviderProfile {
-                id: "openai".into(),
-                display_name: "OpenAI".into(),
-                protocol: AiProviderKind::OpenAiCompatible,
-                base_url: None,
-                secret_key_name: AiProviderKind::OpenAiCompatible.secret_key_name().into(),
-                retry_policy: AiRetryPolicy::DefaultTransient,
-                template_id: Some("openai".into()),
-                models: vec![
-                    AiModelEntry {
-                        id: "gpt-4o-mini".into(),
-                        display_name: "GPT-4o mini".into(),
-                        context_window: Some(128_000),
-                        max_output_tokens: Some(16_384),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: false,
-                        reasoning_levels: Vec::new(),
-                    },
-                    AiModelEntry {
-                        id: "gpt-4.1".into(),
-                        display_name: "GPT-4.1".into(),
-                        context_window: Some(1_000_000),
-                        max_output_tokens: Some(32_768),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: false,
-                        reasoning_levels: Vec::new(),
-                    },
-                    AiModelEntry {
-                        id: "o4-mini".into(),
-                        display_name: "o4-mini".into(),
-                        context_window: Some(200_000),
-                        max_output_tokens: Some(100_000),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: true,
-                        reasoning_levels: default_reasoning_levels(),
-                    },
-                ],
-            },
-            AiProviderProfile {
-                id: "anthropic".into(),
-                display_name: "Anthropic".into(),
-                protocol: AiProviderKind::Anthropic,
-                base_url: None,
-                secret_key_name: AiProviderKind::Anthropic.secret_key_name().into(),
-                retry_policy: AiRetryPolicy::DefaultTransient,
-                template_id: Some("anthropic".into()),
-                models: vec![
-                    AiModelEntry {
-                        id: "claude-sonnet-4-5".into(),
-                        display_name: "Claude Sonnet 4.5".into(),
-                        context_window: Some(200_000),
-                        max_output_tokens: Some(64_000),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: true,
-                        reasoning_levels: default_reasoning_levels(),
-                    },
-                    AiModelEntry {
-                        id: "claude-opus-4-1".into(),
-                        display_name: "Claude Opus 4.1".into(),
-                        context_window: Some(200_000),
-                        max_output_tokens: Some(32_000),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: true,
-                        reasoning_levels: default_reasoning_levels(),
-                    },
-                ],
-            },
-            AiProviderProfile {
-                id: "gemini".into(),
-                display_name: "Google Gemini".into(),
-                protocol: AiProviderKind::Gemini,
-                base_url: None,
-                secret_key_name: AiProviderKind::Gemini.secret_key_name().into(),
-                retry_policy: AiRetryPolicy::DefaultTransient,
-                template_id: Some("gemini".into()),
-                models: vec![
-                    AiModelEntry {
-                        id: "gemini-2.5-flash".into(),
-                        display_name: "Gemini 2.5 Flash".into(),
-                        context_window: Some(1_000_000),
-                        max_output_tokens: Some(65_536),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: true,
-                        reasoning_levels: default_reasoning_levels(),
-                    },
-                    AiModelEntry {
-                        id: "gemini-2.5-pro".into(),
-                        display_name: "Gemini 2.5 Pro".into(),
-                        context_window: Some(1_000_000),
-                        max_output_tokens: Some(65_536),
-                        inputs: AiModelInputs::default(),
-                        reasoning_enabled: true,
-                        reasoning_levels: default_reasoning_levels(),
-                    },
-                ],
-            },
-        ]
-    }
-
     pub fn from_legacy(
         provider: AiProviderKind,
         model: impl Into<String>,
@@ -345,11 +246,19 @@ impl AiConfig {
     }
 
     pub fn normalize_in_place(&mut self) {
-        if self.providers.is_empty() {
+        if self.providers.is_empty()
+            && self.active_provider_id.trim().is_empty()
+            && self.active_model_id.trim().is_empty()
+            && (!self.model.trim().is_empty()
+                || self
+                    .base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty()))
+        {
             self.upgrade_legacy_providers();
         }
 
-        let builtins = Self::default_builtin_providers();
         let mut seen_provider_ids = HashSet::new();
         for (idx, profile) in self.providers.iter_mut().enumerate() {
             let mut id = profile.id.trim().to_string();
@@ -395,16 +304,6 @@ impl AiConfig {
                     normalize_reasoning_levels(std::mem::take(&mut model.reasoning_levels));
                 profile.models.push(model);
             }
-
-            if profile.models.is_empty() {
-                if let Some(fallback_model) = builtins
-                    .iter()
-                    .find(|b| b.protocol == profile.protocol)
-                    .and_then(|b| b.models.first())
-                {
-                    profile.models.push(fallback_model.clone());
-                }
-            }
         }
 
         self.ensure_active_pointers();
@@ -413,12 +312,6 @@ impl AiConfig {
     }
 
     pub fn normalize_and_validate(&mut self) -> Result<(), KilnCoreError> {
-        if self.providers.is_empty() {
-            return Err(KilnCoreError::InvalidSetting(
-                "ai.providers must not be empty".into(),
-            ));
-        }
-
         let mut seen_provider_ids = HashSet::new();
         for profile in &mut self.providers {
             profile.id = profile.id.trim().to_string();
@@ -449,13 +342,6 @@ impl AiConfig {
                 return Err(KilnCoreError::InvalidSetting(format!(
                     "invalid secretKeyName '{}' on provider '{}'",
                     profile.secret_key_name, profile.id
-                )));
-            }
-
-            if profile.models.is_empty() {
-                return Err(KilnCoreError::InvalidSetting(format!(
-                    "provider '{}' must contain at least one model",
-                    profile.id
                 )));
             }
 
@@ -544,19 +430,23 @@ impl AiConfig {
                 {
                     idx
                 } else {
-                    let fallback = Self::default_builtin_providers()
-                        .into_iter()
-                        .find(|p| p.protocol == target_protocol)
-                        .expect("builtin provider for protocol exists");
+                    let fallback = blank_provider_for_protocol(target_protocol);
                     self.providers.push(fallback);
                     self.providers.len() - 1
                 }
             }
-            None => self
-                .providers
-                .iter()
-                .position(|p| p.id == self.active_provider_id.trim())
-                .unwrap_or(0),
+            None => {
+                if self.providers.is_empty() {
+                    self.providers
+                        .push(blank_provider_for_protocol(self.provider));
+                    0
+                } else {
+                    self.providers
+                        .iter()
+                        .position(|p| p.id == self.active_provider_id.trim())
+                        .unwrap_or(0)
+                }
+            }
         };
 
         let profile = &mut self.providers[target_idx];
@@ -639,7 +529,7 @@ impl AiConfig {
                     m.reasoning_levels.as_slice(),
                 ),
                 None => (
-                    self.model.trim().to_string(),
+                    String::new(),
                     None,
                     None,
                     AiModelInputs::default(),
@@ -695,33 +585,30 @@ impl AiConfig {
     }
 
     fn upgrade_legacy_providers(&mut self) {
-        self.providers = Self::default_builtin_providers();
-        let target_id = default_provider_id_for_protocol(self.provider);
+        let mut profile = blank_provider_for_protocol(self.provider);
         let legacy_model = self.model.trim().to_string();
-        let legacy_base_url = clean_optional_string(self.base_url.take());
-
-        if let Some(profile) = self.providers.iter_mut().find(|p| p.id == target_id) {
-            profile.base_url = legacy_base_url;
-            if !legacy_model.is_empty() {
-                if !profile.models.iter().any(|m| m.id == legacy_model) {
-                    profile.models.insert(
-                        0,
-                        AiModelEntry {
-                            id: legacy_model.clone(),
-                            display_name: legacy_model.clone(),
-                            ..Default::default()
-                        },
-                    );
-                }
-                self.active_model_id = legacy_model;
-            } else if let Some(first) = profile.models.first() {
-                self.active_model_id = first.id.clone();
-            }
+        profile.base_url = clean_optional_string(self.base_url.take());
+        if !legacy_model.is_empty() {
+            profile.models.push(AiModelEntry {
+                id: legacy_model.clone(),
+                display_name: legacy_model.clone(),
+                ..Default::default()
+            });
+            self.active_model_id = legacy_model;
+        } else {
+            self.active_model_id.clear();
         }
-        self.active_provider_id = target_id.to_string();
+        self.active_provider_id = profile.id.clone();
+        self.providers = vec![profile];
     }
 
     fn ensure_active_pointers(&mut self) {
+        if self.providers.is_empty() {
+            self.active_provider_id.clear();
+            self.active_model_id.clear();
+            return;
+        }
+
         let trimmed_provider = self.active_provider_id.trim().to_string();
         let active_idx = if let Some(idx) = self.providers.iter().position(|p| p.id == trimmed_provider)
         {
@@ -738,6 +625,10 @@ impl AiConfig {
         self.active_provider_id = self.providers[active_idx].id.clone();
 
         let models = &self.providers[active_idx].models;
+        if models.is_empty() {
+            self.active_model_id.clear();
+            return;
+        }
         let trimmed_model = self.active_model_id.trim().to_string();
         if !trimmed_model.is_empty() && models.iter().any(|m| m.id == trimmed_model) {
             self.active_model_id = trimmed_model;
@@ -767,7 +658,15 @@ impl AiConfig {
                 .or_else(|| active_provider.models.first())
             {
                 self.model = active_model.id.clone();
+            } else {
+                self.model.clear();
             }
+        } else {
+            self.active_provider_id.clear();
+            self.active_model_id.clear();
+            self.model.clear();
+            self.base_url = None;
+            self.active_reasoning_level = None;
         }
     }
 }
@@ -1042,7 +941,10 @@ mod tests {
 
         for path in [&plain_path, &bom_path] {
             let loaded = Settings::load_or_default(path).unwrap();
-            assert_eq!(loaded.ai.providers.len(), 3);
+            assert_eq!(loaded.ai.providers.len(), 1);
+            assert_eq!(loaded.ai.providers[0].id, "openai");
+            assert_eq!(loaded.ai.providers[0].models.len(), 1);
+            assert_eq!(loaded.ai.providers[0].models[0].id, "deepseek-chat");
             assert_eq!(loaded.ai.active_provider_id, "openai");
             assert_eq!(loaded.ai.active_model_id, "deepseek-chat");
             assert_eq!(loaded.ai.provider, AiProviderKind::OpenAiCompatible);
@@ -1062,18 +964,132 @@ mod tests {
             );
             assert_eq!(resolved.secret_key_name, "OPENAI_API_KEY");
         }
+
+        // Verify anthropic and gemini legacy flat configs migrate into a single matching provider.
+        for (protocol_str, expected_id, expected_protocol, model_id, expected_key) in [
+            (
+                "anthropic",
+                "anthropic",
+                AiProviderKind::Anthropic,
+                "claude-test-model",
+                "ANTHROPIC_API_KEY",
+            ),
+            (
+                "gemini",
+                "gemini",
+                AiProviderKind::Gemini,
+                "gemini-test-model",
+                "GEMINI_API_KEY",
+            ),
+        ] {
+            let path = dir.path().join(format!("legacy-{expected_id}.json"));
+            fs::write(
+                &path,
+                format!(
+                    r#"{{"ai": {{"provider": "{protocol_str}", "model": "{model_id}", "baseUrl": null}}}}"#
+                ),
+            )
+            .unwrap();
+            let loaded = Settings::load_or_default(&path).unwrap();
+            assert_eq!(loaded.ai.providers.len(), 1);
+            assert_eq!(loaded.ai.providers[0].id, expected_id);
+            assert_eq!(loaded.ai.providers[0].protocol, expected_protocol);
+            assert_eq!(loaded.ai.providers[0].models.len(), 1);
+            assert_eq!(loaded.ai.providers[0].models[0].id, model_id);
+            assert_eq!(loaded.ai.resolve_active().secret_key_name, expected_key);
+        }
+    }
+
+    #[test]
+    fn ai_config_default_starts_empty_and_roundtrips_with_and_without_bom() {
+        let mut cfg = AiConfig::default();
+        assert!(cfg.providers.is_empty());
+        assert_eq!(cfg.active_provider_id, "");
+        assert_eq!(cfg.active_model_id, "");
+        assert_eq!(cfg.model, "");
+        assert_eq!(cfg.base_url, None);
+        assert!(cfg.normalize_and_validate().is_ok());
+
+        let dir = tempdir().unwrap();
+        let settings = Settings::default();
+        let plain_path = dir.path().join("empty-plain.json");
+        settings.save(&plain_path).unwrap();
+
+        let raw = fs::read_to_string(&plain_path).unwrap();
+        let bom_path = dir.path().join("empty-bom.json");
+        fs::write(&bom_path, format!("\u{feff}{raw}")).unwrap();
+
+        for path in [&plain_path, &bom_path] {
+            let loaded = Settings::load_or_default(path).unwrap();
+            assert!(loaded.ai.providers.is_empty());
+            assert_eq!(loaded.ai.active_provider_id, "");
+            assert_eq!(loaded.ai.active_model_id, "");
+            assert_eq!(loaded.ai.model, "");
+            assert_eq!(loaded.ai.base_url, None);
+        }
+    }
+
+    #[test]
+    fn ai_config_allows_empty_models_on_saved_provider() {
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::OpenAiCompatible,
+            model: "stale-model".into(),
+            base_url: None,
+            active_provider_id: "openai".into(),
+            active_model_id: "stale-model".into(),
+            active_reasoning_level: None,
+            providers: vec![AiProviderProfile {
+                id: "openai".into(),
+                display_name: "OpenAI".into(),
+                protocol: AiProviderKind::OpenAiCompatible,
+                base_url: None,
+                secret_key_name: "OPENAI_API_KEY".into(),
+                retry_policy: AiRetryPolicy::DefaultTransient,
+                template_id: Some("openai".into()),
+                models: Vec::new(),
+            }],
+        };
+
+        assert!(cfg.normalize_and_validate().is_ok());
+        assert_eq!(cfg.providers.len(), 1);
+        assert!(cfg.providers[0].models.is_empty());
+        assert_eq!(cfg.active_provider_id, "openai");
+        assert_eq!(cfg.active_model_id, "");
+        assert_eq!(cfg.model, "");
+        assert_eq!(cfg.resolve_active().model_id, "");
+
+        let dir = tempdir().unwrap();
+        let settings = Settings {
+            ai: cfg,
+            ..Settings::default()
+        };
+        let plain_path = dir.path().join("empty-models-plain.json");
+        settings.save(&plain_path).unwrap();
+        let raw = fs::read_to_string(&plain_path).unwrap();
+        let bom_path = dir.path().join("empty-models-bom.json");
+        fs::write(&bom_path, format!("\u{feff}{raw}")).unwrap();
+
+        for path in [&plain_path, &bom_path] {
+            let loaded = Settings::load_or_default(path).unwrap();
+            assert_eq!(loaded.ai.providers.len(), 1);
+            assert!(loaded.ai.providers[0].models.is_empty());
+            assert_eq!(loaded.ai.active_model_id, "");
+            assert_eq!(loaded.ai.model, "");
+            assert_eq!(loaded.ai.resolve_active().model_id, "");
+        }
     }
 
     #[test]
     fn ai_config_validation_rejects_invalid_slug_bounds_and_output_exceeding_context() {
-        let base = AiConfig::default();
+        let base = AiConfig::from_legacy(AiProviderKind::OpenAiCompatible, "gpt-4o-mini", None);
 
         let mut empty_providers = base.clone();
         empty_providers.providers.clear();
-        assert!(matches!(
-            empty_providers.normalize_and_validate(),
-            Err(KilnCoreError::InvalidSetting(_))
-        ));
+        assert!(empty_providers.normalize_and_validate().is_ok());
+        assert_eq!(empty_providers.active_provider_id, "");
+        assert_eq!(empty_providers.active_model_id, "");
+        assert_eq!(empty_providers.model, "");
+        assert_eq!(empty_providers.base_url, None);
 
         for bad_slug in ["", "bad slug", "中文", "UpperCase"] {
             let mut cfg = base.clone();
@@ -1089,10 +1105,9 @@ mod tests {
 
         let mut empty_models = base.clone();
         empty_models.providers[0].models.clear();
-        assert!(matches!(
-            empty_models.normalize_and_validate(),
-            Err(KilnCoreError::InvalidSetting(_))
-        ));
+        assert!(empty_models.normalize_and_validate().is_ok());
+        assert_eq!(empty_models.active_model_id, "");
+        assert_eq!(empty_models.model, "");
 
         let mut dup_models = base.clone();
         let first_model = dup_models.providers[0].models[0].clone();
@@ -1208,6 +1223,7 @@ mod tests {
             Some("claude-opus-4-1".into()),
             Some(None),
         );
+        assert_eq!(cfg.providers.len(), 1);
         assert_eq!(cfg.active_provider_id, "anthropic");
         assert_eq!(cfg.active_model_id, "claude-opus-4-1");
         assert_eq!(cfg.provider, AiProviderKind::Anthropic);
@@ -1219,6 +1235,16 @@ mod tests {
         assert_eq!(resolved.protocol, AiProviderKind::Anthropic);
         assert_eq!(resolved.model_id, "claude-opus-4-1");
         assert_eq!(resolved.secret_key_name, "ANTHROPIC_API_KEY");
+
+        // Patching with provider=None on an empty config creates only the single target protocol provider.
+        let mut empty_cfg = AiConfig::default();
+        empty_cfg.apply_legacy_flat_patch(None, None, Some(Some("https://example.test/v1".into())));
+        assert_eq!(empty_cfg.providers.len(), 1);
+        assert_eq!(empty_cfg.providers[0].id, "openai");
+        assert!(empty_cfg.providers[0].models.is_empty());
+        assert_eq!(empty_cfg.active_model_id, "");
+        assert_eq!(empty_cfg.model, "");
+        assert_eq!(empty_cfg.base_url.as_deref(), Some("https://example.test/v1"));
     }
 
     #[test]

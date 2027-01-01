@@ -434,9 +434,24 @@ async fn update_settings_supports_legacy_flat_patch_and_protects_running_byok_on
     let daemon_pid = status["pid"].as_u64().unwrap() as u32;
     let gateway_port = status["gateway_port"].as_u64().unwrap() as u16;
 
-    // Seed a custom provider so we can verify legacy flat patches preserve providers[].
+    // Seed an openai provider and a custom provider so we can verify legacy flat patches preserve providers[].
     let initial = client.call("get_settings", json!({})).await.unwrap();
     let mut providers = initial["ai"]["providers"].as_array().unwrap().clone();
+    providers.push(json!({
+        "id": "openai",
+        "displayName": "OpenAI",
+        "protocol": "openai_compatible",
+        "baseUrl": null,
+        "secretKeyName": "OPENAI_API_KEY",
+        "retryPolicy": "default_transient",
+        "templateId": "openai",
+        "models": [
+            {
+                "id": "gpt-4o-mini",
+                "displayName": "GPT-4o mini"
+            }
+        ]
+    }));
     providers.push(json!({
         "id": "my-custom-provider",
         "displayName": "My Custom",

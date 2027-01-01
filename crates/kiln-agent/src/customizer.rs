@@ -839,6 +839,11 @@ mod tests {
     #[tokio::test]
     async fn run_turn_rejects_screenshot_when_active_model_disables_image_input() {
         let mut settings = Settings::default();
+        settings.ai = kiln_core::AiConfig::from_legacy(
+            kiln_core::AiProviderKind::OpenAiCompatible,
+            "test-vision-model",
+            None,
+        );
         let active_provider = settings
             .ai
             .providers

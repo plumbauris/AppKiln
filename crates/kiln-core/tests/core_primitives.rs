@@ -284,7 +284,8 @@ fn settings_deserializes_legacy_m0_json_and_roundtrips_ai_config() {
     let loaded = Settings::load_or_default(&legacy_path).unwrap();
     assert_eq!(loaded.language, UiLanguage::En);
     assert_eq!(loaded.ai.provider, AiProviderKind::OpenAiCompatible);
-    assert_eq!(loaded.ai.model, "gpt-4o-mini");
+    assert!(loaded.ai.providers.is_empty());
+    assert_eq!(loaded.ai.model, "");
     assert_eq!(loaded.ai.base_url, None);
 
     assert_eq!(

@@ -837,7 +837,9 @@ impl DaemonHandler {
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
                 // Design Ruling #1: only sync running OpenAI-compatible BYOK upstreams;
                 // switching active provider to Anthropic or Gemini must not disrupt live apps.
-                if next.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible {
+                if !next.ai.providers.is_empty()
+                    && next.ai.resolve_active().protocol == AiProviderKind::OpenAiCompatible
+                {
                     self.supervisor
                         .sync_byok_upstreams(&ctx.root, &next)
                         .map_err(RpcError::invalid_params)?;
