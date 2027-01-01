@@ -368,6 +368,60 @@
     overscroll-behavior: contain;
   }
 
+  .kiln-assistant-pane {
+    background-color: var(--kiln-surface);
+    border-color: var(--kiln-border);
+    color: var(--kiln-ink);
+  }
+
+  .kiln-assistant-drawer {
+    width: min(420px, 100%);
+  }
+
+  .kiln-assistant-btn-subtle {
+    background-color: transparent;
+    border: 1px solid transparent;
+    color: var(--kiln-ink-muted);
+    transition:
+      background-color 140ms ease,
+      color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .kiln-assistant-btn-subtle:hover:not(:disabled) {
+    background-color: var(--kiln-surface-muted);
+    border-color: var(--kiln-border);
+    color: var(--kiln-ink);
+  }
+
+  .kiln-assistant-chip {
+    background-color: var(--kiln-surface);
+    border: 1px solid var(--kiln-border);
+    color: var(--kiln-ink);
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .kiln-assistant-chip:hover:not(:disabled) {
+    background-color: var(--kiln-accent-soft);
+    border-color: var(--kiln-accent);
+    color: var(--kiln-accent);
+  }
+
+  .kiln-assistant-primary-btn {
+    background-color: var(--kiln-accent);
+    color: var(--kiln-accent-ink);
+    transition:
+      background-color 140ms ease,
+      opacity 140ms ease;
+  }
+
+  .kiln-assistant-primary-btn:hover:not(:disabled) {
+    background-color: var(--kiln-accent-hover);
+  }
+
   .kiln-tab {
     position: relative;
     color: var(--kiln-ink-muted);
@@ -894,6 +948,26 @@ dialog::backdrop {
   .kiln-drawer {
     border: 1px solid CanvasText;
     box-shadow: none;
+  }
+  .kiln-assistant-pane {
+    background-color: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .kiln-assistant-drawer {
+    border-inline-start: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .kiln-assistant-btn-subtle,
+  .kiln-assistant-chip {
+    background-color: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .kiln-assistant-primary-btn {
+    background-color: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
   }
   .kiln-stage-backdrop {
     backdrop-filter: none;

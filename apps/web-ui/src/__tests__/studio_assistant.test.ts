@@ -259,3 +259,102 @@ describe("approval.singleConfirmNotice i18n parity", () => {
     expect(enNotice!.trim().length).toBeGreaterThan(0);
   });
 });
+
+function collectLeafEntries(
+  obj: Record<string, unknown>,
+  prefix = "",
+): Array<[string, unknown]> {
+  return Object.entries(obj).flatMap(([k, v]) => {
+    const key = prefix ? `${prefix}.${k}` : k;
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? collectLeafEntries(v as Record<string, unknown>, key)
+      : [[key, v]];
+  });
+}
+
+describe("studioAssistant i18n parity", () => {
+  it("defines strictly aligned non-empty studioAssistant.* keys in zh-CN and en", () => {
+    const zhRoot = (zhCN as Record<string, unknown>).studioAssistant;
+    const enRoot = (en as Record<string, unknown>).studioAssistant;
+    expect(zhRoot && typeof zhRoot === "object" && !Array.isArray(zhRoot)).toBe(
+      true,
+    );
+    expect(enRoot && typeof enRoot === "object" && !Array.isArray(enRoot)).toBe(
+      true,
+    );
+
+    const zhEntries = collectLeafEntries(zhRoot as Record<string, unknown>);
+    const enEntries = collectLeafEntries(enRoot as Record<string, unknown>);
+    const zhKeys = zhEntries.map(([k]) => k).sort();
+    const enKeys = enEntries.map(([k]) => k).sort();
+
+    expect(zhKeys).toEqual(enKeys);
+
+    for (const [key, value] of zhEntries) {
+      expect(typeof value, `zh-CN studioAssistant.${key}`).toBe("string");
+      expect(
+        (value as string).trim().length,
+        `zh-CN studioAssistant.${key} must be non-empty`,
+      ).toBeGreaterThan(0);
+    }
+    for (const [key, value] of enEntries) {
+      expect(typeof value, `en studioAssistant.${key}`).toBe("string");
+      expect(
+        (value as string).trim().length,
+        `en studioAssistant.${key} must be non-empty`,
+      ).toBeGreaterThan(0);
+    }
+
+    const requiredKeys = [
+      "title",
+      "panelAria",
+      "toggleAria",
+      "toggleLabel",
+      "close",
+      "reset",
+      "resetting",
+      "status.idle",
+      "status.running",
+      "status.awaiting_approval",
+      "status.error",
+      "modelSwitcher.label",
+      "modelSwitcher.reasoningLabel",
+      "modelSwitcher.reasoningOff",
+      "modelSwitcher.switching",
+      "focus.label",
+      "focus.globalOption",
+      "focus.chipLabel",
+      "focus.clear",
+      "missingKey.title",
+      "missingKey.body",
+      "missingKey.action",
+      "empty.title",
+      "empty.body",
+      "empty.quickPromptsLabel",
+      "messages.roleUser",
+      "messages.roleAssistant",
+      "messages.thinking",
+      "messages.streaming",
+      "tools.summary",
+      "tools.summaryError",
+      "tools.globalTarget",
+      "snapshots.saved",
+      "composer.label",
+      "composer.placeholderGlobal",
+      "composer.placeholderFocused",
+      "composer.send",
+      "composer.sending",
+      "composer.stop",
+      "composer.stopping",
+      "errors.loadFailed",
+      "errors.sendFailed",
+      "errors.cancelFailed",
+      "errors.resetFailed",
+      "errors.dismiss",
+      "errors.openSettings",
+    ];
+    for (const key of requiredKeys) {
+      expect(zhKeys, `missing studioAssistant.${key}`).toContain(key);
+    }
+  });
+});

@@ -946,5 +946,73 @@
       "title": "Service status & self-check",
       "description": "Technical diagnostics for troubleshooting and environment checks."
     }
+  },
+  "studioAssistant": {
+    "title": "Kiln Home Assistant",
+    "panelAria": "Kiln Home AI Assistant panel",
+    "toggleAria": "Toggle Kiln Home AI Assistant (Ctrl+J)",
+    "toggleLabel": "AI Assistant",
+    "close": "Close",
+    "reset": "Clear chat",
+    "resetting": "Clearing…",
+    "status": {
+      "idle": "Ready",
+      "running": "Working…",
+      "awaiting_approval": "Approval",
+      "error": "Attention"
+    },
+    "modelSwitcher": {
+      "label": "Switch AI model",
+      "reasoningLabel": "Reasoning",
+      "reasoningOff": "Off",
+      "switching": "Switching…"
+    },
+    "focus": {
+      "label": "Context scope",
+      "globalOption": "Global environment",
+      "chipLabel": "Focused: {{name}}",
+      "clear": "Clear focus and return to global scope"
+    },
+    "missingKey": {
+      "title": "AI model key required",
+      "body": "Configure an AI API key (or a local loopback server) to diagnose failed setups, check runtimes, and manage your apps here.",
+      "action": "Configure AI Model"
+    },
+    "empty": {
+      "title": "How can I help today?",
+      "body": "I can check runtimes and disk usage, diagnose failed onboarding jobs, inspect logs, or apply approved fixes and retries.",
+      "quickPromptsLabel": "Quick prompts"
+    },
+    "messages": {
+      "roleUser": "You",
+      "roleAssistant": "Kiln Assistant",
+      "thinking": "Analyzing and running tools…",
+      "streaming": "Responding…"
+    },
+    "tools": {
+      "summary": "{{count}} tool call(s)",
+      "summaryError": "{{count}} tool call(s) (with errors)",
+      "globalTarget": "Global"
+    },
+    "snapshots": {
+      "saved": "{{count}} safety snapshot(s) saved"
+    },
+    "composer": {
+      "label": "Ask Kiln Home Assistant",
+      "placeholderGlobal": "Ask about runtimes, storage, or importing apps (Enter to send, Shift+Enter for newline)",
+      "placeholderFocused": "Ask about “{{name}}” or diagnose issues (Enter to send, Shift+Enter for newline)",
+      "send": "Send",
+      "sending": "Sending…",
+      "stop": "Stop",
+      "stopping": "Stopping…"
+    },
+    "errors": {
+      "loadFailed": "Failed to load assistant session",
+      "sendFailed": "Failed to send message",
+      "cancelFailed": "Failed to stop active turn",
+      "resetFailed": "Failed to clear conversation",
+      "dismiss": "Dismiss error",
+      "openSettings": "Open AI Settings"
+    }
   }
 }

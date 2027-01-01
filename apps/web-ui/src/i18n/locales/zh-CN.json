@@ -946,5 +946,73 @@
       "title": "服务状态与自检",
       "description": "以下技术信息仅用于排障与环境校验，日常使用无需关注。"
     }
+  },
+  "studioAssistant": {
+    "title": "软陶主页助手",
+    "panelAria": "软陶主页 AI 助手侧栏",
+    "toggleAria": "打开或收起软陶主页 AI 助手（Ctrl+J）",
+    "toggleLabel": "AI 助手",
+    "close": "收起",
+    "reset": "清空对话",
+    "resetting": "清空中…",
+    "status": {
+      "idle": "就绪",
+      "running": "思考中…",
+      "awaiting_approval": "待确认",
+      "error": "需要关注"
+    },
+    "modelSwitcher": {
+      "label": "切换 AI 模型",
+      "reasoningLabel": "推理强度",
+      "reasoningOff": "关闭",
+      "switching": "切换中…"
+    },
+    "focus": {
+      "label": "对话范围",
+      "globalOption": "全部环境（全局）",
+      "chipLabel": "聚焦：{{name}}",
+      "clear": "取消聚焦，切回全局"
+    },
+    "missingKey": {
+      "title": "尚未配置 AI 模型密钥",
+      "body": "配置可用的 AI 模型 API Key（或本机回环服务）后，即可在此诊断装配失败、安装运行时并协助管理应用。",
+      "action": "前往配置 AI 模型"
+    },
+    "empty": {
+      "title": "有什么我可以帮你的？",
+      "body": "我可以巡检运行时与磁盘占用、诊断装配失败原因、查看日志，或在你的确认下执行修复与重试。",
+      "quickPromptsLabel": "快捷指令"
+    },
+    "messages": {
+      "roleUser": "你",
+      "roleAssistant": "软陶助手",
+      "thinking": "正在分析与调用工具…",
+      "streaming": "正在回复…"
+    },
+    "tools": {
+      "summary": "已执行 {{count}} 项工具调用",
+      "summaryError": "已执行 {{count}} 项工具调用（含异常）",
+      "globalTarget": "全局"
+    },
+    "snapshots": {
+      "saved": "已自动保存 {{count}} 个安全快照"
+    },
+    "composer": {
+      "label": "向软陶主页助手提问",
+      "placeholderGlobal": "询问环境状态、磁盘占用或导入建议（Enter 发送，Shift+Enter 换行）",
+      "placeholderFocused": "围绕「{{name}}」提问或排查问题（Enter 发送，Shift+Enter 换行）",
+      "send": "发送",
+      "sending": "发送中…",
+      "stop": "停止",
+      "stopping": "停止中…"
+    },
+    "errors": {
+      "loadFailed": "无法读取助手会话状态",
+      "sendFailed": "发送消息失败",
+      "cancelFailed": "停止当前任务失败",
+      "resetFailed": "清空对话失败",
+      "dismiss": "关闭提示",
+      "openSettings": "前往 AI 设置"
+    }
   }
 }
