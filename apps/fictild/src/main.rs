@@ -1,8 +1,9 @@
-mod app_runner;
 mod companion;
 mod daemon;
 mod jobs;
+mod rpc;
 mod studio_assistant;
+mod supervisor;
 mod updater;
 mod widget_host;
 mod window_hub;

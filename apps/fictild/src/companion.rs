@@ -1,4 +1,4 @@
-use crate::app_runner::{redact_byok_token_patterns, ManagedAppSupervisor, ServeMode};
+use crate::supervisor::{redact_byok_token_patterns, ManagedAppSupervisor, ServeMode};
 use crate::window_hub::current_unix_ms;
 use async_trait::async_trait;
 use fictil_agent::{
@@ -1056,7 +1056,7 @@ impl ApprovalPrompter for CompanionApprovalPrompter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_runner::GatewayHolder;
+    use crate::supervisor::GatewayHolder;
     use fictil_agent::{LlmRequest, LlmResponse, StreamSink, TokenUsage};
     use fictil_core::{AiProviderKind, FictilManifest};
     use fictil_gateway::GatewayServer;

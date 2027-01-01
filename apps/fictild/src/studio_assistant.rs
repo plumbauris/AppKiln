@@ -1,4 +1,4 @@
-use crate::app_runner::redact_byok_token_patterns;
+use crate::supervisor::redact_byok_token_patterns;
 use crate::window_hub::current_unix_ms;
 use async_trait::async_trait;
 use fictil_agent::{

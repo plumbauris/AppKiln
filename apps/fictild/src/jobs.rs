@@ -1,4 +1,4 @@
-use crate::app_runner::ManagedAppSupervisor;
+use crate::supervisor::ManagedAppSupervisor;
 use async_trait::async_trait;
 use fictil_agent::{
     AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest, ByokProxyProvisioner,
@@ -360,7 +360,7 @@ impl OnboardingJobManager {
                         .adopt_running(
                             outcome.app_id.clone(),
                             outcome.manifest.kind,
-                            Arc::clone(&params.driver),
+                            Arc::clone(&params.driver) as Arc<dyn fictil_sandbox::SandboxDriver>,
                             outcome.running_handle,
                         )
                         .await
@@ -898,7 +898,7 @@ impl ByokProxyProvisioner for JobByokProvisioner {
         env.insert("OPENAI_BASE_URL".into(), lease.base_url);
         env.insert("OPENAI_API_KEY".into(), lease.token);
         if let Ok(sandbox_dir) = self.root.try_sandbox_dir(app_id) {
-            crate::app_runner::inject_manifest_byok_base_url_aliases(
+            crate::supervisor::inject_manifest_byok_base_url_aliases(
                 &mut env,
                 &sandbox_dir,
                 &base_url,
