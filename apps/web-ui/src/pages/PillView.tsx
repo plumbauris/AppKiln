@@ -24,6 +24,7 @@ import {
   openCompanionWindow,
   respondApproval,
   respondCompanionApproval,
+  respondStudioAssistantApproval,
   retryOnboarding,
   setPillExpanded,
   setPillHoverReveal,
@@ -480,8 +481,13 @@ export function PillView() {
         throw new Error("Missing onboarding job_id for approval.");
       }
       await respondApproval(item.job_id, item.approval.id, decision);
-    } else {
+    } else if (item.source === "studio_assistant") {
+      await respondStudioAssistantApproval(item.approval.id, decision);
+    } else if (item.source === "companion") {
       await respondCompanionApproval(item.app_id, item.approval.id, decision);
+    } else {
+      const exhaustive: never = item.source;
+      throw new Error(`Unsupported approval source: ${String(exhaustive)}`);
     }
   }
 
