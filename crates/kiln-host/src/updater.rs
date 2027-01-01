@@ -611,7 +611,9 @@ pub fn parse_sha256sums_for_asset(
         if trimmed.len() < 66 {
             continue;
         }
-        let (hex_part, rest) = trimmed.split_at(64);
+        let Some((hex_part, rest)) = trimmed.get(..64).zip(trimmed.get(64..)) else {
+            continue;
+        };
         let Some(hash) = normalize_sha256_hex(hex_part) else {
             continue;
         };

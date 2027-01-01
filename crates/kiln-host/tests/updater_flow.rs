@@ -422,6 +422,16 @@ fn sha256sums_parser_handles_exact_space_to_dot_and_fails_closed_on_ambiguity() 
         "AppKiln.0.2.0.x64-setup.exe"
     )
     .is_err());
+
+    // Malformed lines with multi-byte UTF-8 spanning byte index 64 must be skipped without panicking.
+    let multibyte_malformed = format!(
+        "{}  file.exe\n{h1}  AppKiln_0.2.0_x64-setup.exe\n",
+        "中".repeat(25)
+    );
+    assert_eq!(
+        parse_sha256sums_for_asset(&multibyte_malformed, "AppKiln_0.2.0_x64-setup.exe").unwrap(),
+        Some(h1)
+    );
 }
 
 #[test]
