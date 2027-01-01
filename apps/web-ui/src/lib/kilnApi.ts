@@ -64,7 +64,23 @@ export interface MirrorConfig {
   githubProxyPrefix: string | null;
 }
 
-export type AiProviderKind = "openai_compatible" | "anthropic" | "gemini";
+export type AiProviderKind =
+  | "openai_compatible"
+  | "anthropic"
+  | "gemini"
+  | "claude_cli"
+  | "codex_cli"
+  | "gemini_cli";
+
+export type CliAuthStatus = "authenticated" | "unauthenticated" | "unknown";
+
+export function isLocalCliProtocol(protocol: AiProviderKind): boolean {
+  return (
+    protocol === "claude_cli" ||
+    protocol === "codex_cli" ||
+    protocol === "gemini_cli"
+  );
+}
 
 export type AiRetryPolicy = "default_transient" | "none" | "aggressive";
 
@@ -93,6 +109,7 @@ export interface AiProviderProfile {
   displayName: string;
   protocol: AiProviderKind;
   baseUrl: string | null;
+  cliPath?: string | null;
   secretKeyName: string;
   retryPolicy: AiRetryPolicy;
   templateId: string | null;
@@ -127,26 +144,49 @@ export interface FetchedModelInfo {
 export interface FetchProviderModelsParams {
   protocol: AiProviderKind;
   baseUrl?: string | null;
+  cliPath?: string | null;
   secretKeyName?: string | null;
   apiKeyOverride?: string | null;
+}
+
+export interface LocalCliStatus {
+  protocol: AiProviderKind;
+  command: string;
+  displayName: string;
+  installed: boolean;
+  executablePath: string | null;
+  version: string | null;
+  authStatus: CliAuthStatus;
+  authDetail: string | null;
+  loginCommand: string;
+  suggestedModels: FetchedModelInfo[];
 }
 
 export const AI_PROVIDER_SECRET_KEYS: Record<AiProviderKind, string> = {
   openai_compatible: "OPENAI_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
   gemini: "GEMINI_API_KEY",
+  claude_cli: "CLAUDE_CLI_AUTH",
+  codex_cli: "CODEX_CLI_AUTH",
+  gemini_cli: "GEMINI_CLI_AUTH",
 };
 
 export const AI_PROVIDER_DEFAULT_MODELS: Record<AiProviderKind, string> = {
   openai_compatible: "gpt-4o-mini",
   anthropic: "claude-sonnet-4-5",
   gemini: "gemini-2.5-flash",
+  claude_cli: "default",
+  codex_cli: "default",
+  gemini_cli: "default",
 };
 
 export const AI_PROVIDER_DEFAULT_BASE_URLS: Record<AiProviderKind, string> = {
   openai_compatible: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com",
   gemini: "https://generativelanguage.googleapis.com",
+  claude_cli: "",
+  codex_cli: "",
+  gemini_cli: "",
 };
 
 export function getDefaultModelForProvider(provider: AiProviderKind): string {
@@ -874,11 +914,32 @@ export async function deleteSecret(key: string): Promise<void> {
 export async function fetchProviderModels(
   params: FetchProviderModelsParams,
 ): Promise<FetchedModelInfo[]> {
-  return invoke<FetchedModelInfo[]>("fetch_provider_models", {
+  const payload: Record<string, unknown> = {
     protocol: params.protocol,
     baseUrl: params.baseUrl ?? null,
     secretKeyName: params.secretKeyName ?? null,
     apiKeyOverride: params.apiKeyOverride ?? null,
+  };
+  const trimmedCliPath = params.cliPath?.trim();
+  if (trimmedCliPath) {
+    payload.cliPath = trimmedCliPath;
+  }
+  return invoke<FetchedModelInfo[]>("fetch_provider_models", payload);
+}
+
+export async function detectLocalClis(
+  customPaths?: Partial<Record<AiProviderKind, string>>,
+): Promise<LocalCliStatus[]> {
+  const cleaned: Record<string, string> = {};
+  if (customPaths) {
+    for (const [k, v] of Object.entries(customPaths)) {
+      if (typeof v === "string" && v.trim().length > 0) {
+        cleaned[k] = v.trim();
+      }
+    }
+  }
+  return invoke<LocalCliStatus[]>("detect_local_clis", {
+    customPaths: Object.keys(cleaned).length > 0 ? cleaned : null,
   });
 }
 

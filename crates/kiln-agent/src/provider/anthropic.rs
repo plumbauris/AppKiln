@@ -754,6 +754,7 @@ mod tests {
             provider_id: "anthropic".into(),
             protocol: AiProviderKind::Anthropic,
             base_url: None,
+            cli_path: None,
             secret_key_name: "ANTHROPIC_API_KEY".into(),
             retry_policy: AiRetryPolicy::DefaultTransient,
             model_id: "claude-sonnet-4-5".into(),

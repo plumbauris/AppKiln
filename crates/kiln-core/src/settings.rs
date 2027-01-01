@@ -34,7 +34,7 @@ pub struct MirrorConfig {
     pub github_proxy_prefix: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProviderKind {
     #[default]
@@ -42,14 +42,36 @@ pub enum AiProviderKind {
     OpenAiCompatible,
     Anthropic,
     Gemini,
+    /// Local Claude Code CLI (`claude -p`) bridged via user's local subscription login.
+    ClaudeCli,
+    /// Local OpenAI Codex CLI (`codex exec`) bridged via user's local subscription login.
+    CodexCli,
+    /// Local Google Gemini CLI (`gemini -p`) bridged via user's local subscription login.
+    GeminiCli,
 }
 
 impl AiProviderKind {
+    pub fn is_local_cli(self) -> bool {
+        matches!(self, Self::ClaudeCli | Self::CodexCli | Self::GeminiCli)
+    }
+
+    pub fn default_cli_command(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCli => Some("claude"),
+            Self::CodexCli => Some("codex"),
+            Self::GeminiCli => Some("gemini"),
+            Self::OpenAiCompatible | Self::Anthropic | Self::Gemini => None,
+        }
+    }
+
     pub fn secret_key_name(self) -> &'static str {
         match self {
             Self::OpenAiCompatible => "OPENAI_API_KEY",
             Self::Anthropic => "ANTHROPIC_API_KEY",
             Self::Gemini => "GEMINI_API_KEY",
+            Self::ClaudeCli => "CLAUDE_CLI_AUTH",
+            Self::CodexCli => "CODEX_CLI_AUTH",
+            Self::GeminiCli => "GEMINI_CLI_AUTH",
         }
     }
 }
@@ -105,6 +127,11 @@ pub struct AiProviderProfile {
     pub display_name: String,
     pub protocol: AiProviderKind,
     pub base_url: Option<String>,
+    /// Optional explicit executable path for local CLI bridge protocols (`claude_cli`,
+    /// `codex_cli`, `gemini_cli`). When omitted, AppKiln auto-detects the CLI on PATH
+    /// and standard Windows installation locations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_path: Option<String>,
     pub secret_key_name: String,
     pub retry_policy: AiRetryPolicy,
     pub template_id: Option<String>,
@@ -117,6 +144,8 @@ pub struct ResolvedAiTarget {
     pub provider_id: String,
     pub protocol: AiProviderKind,
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_path: Option<String>,
     pub secret_key_name: String,
     pub retry_policy: AiRetryPolicy,
     pub model_id: String,
@@ -166,6 +195,9 @@ fn default_provider_id_for_protocol(protocol: AiProviderKind) -> &'static str {
         AiProviderKind::OpenAiCompatible => "openai",
         AiProviderKind::Anthropic => "anthropic",
         AiProviderKind::Gemini => "gemini",
+        AiProviderKind::ClaudeCli => "claude-cli",
+        AiProviderKind::CodexCli => "codex-cli",
+        AiProviderKind::GeminiCli => "gemini-cli",
     }
 }
 
@@ -175,12 +207,16 @@ fn blank_provider_for_protocol(protocol: AiProviderKind) -> AiProviderProfile {
         AiProviderKind::OpenAiCompatible => "OpenAI",
         AiProviderKind::Anthropic => "Anthropic",
         AiProviderKind::Gemini => "Google Gemini",
+        AiProviderKind::ClaudeCli => "Claude Code CLI",
+        AiProviderKind::CodexCli => "Codex CLI",
+        AiProviderKind::GeminiCli => "Gemini CLI",
     };
     AiProviderProfile {
         id: id.into(),
         display_name: display_name.into(),
         protocol,
         base_url: None,
+        cli_path: None,
         secret_key_name: protocol.secret_key_name().into(),
         retry_policy: AiRetryPolicy::DefaultTransient,
         template_id: Some(id.into()),
@@ -192,6 +228,21 @@ fn clean_optional_string(value: Option<String>) -> Option<String> {
     value
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn validate_optional_cli_path(
+    value: Option<String>,
+    provider_id: &str,
+) -> Result<Option<String>, KilnCoreError> {
+    let Some(cleaned) = clean_optional_string(value) else {
+        return Ok(None);
+    };
+    if cleaned.chars().count() > 512 || cleaned.chars().any(|c| c.is_control()) {
+        return Err(KilnCoreError::InvalidSetting(format!(
+            "invalid cliPath on provider '{provider_id}': must be <= 512 chars without control characters"
+        )));
+    }
+    Ok(Some(cleaned))
 }
 
 fn normalize_reasoning_levels(levels: Vec<AiReasoningLevelOption>) -> Vec<AiReasoningLevelOption> {
@@ -278,6 +329,8 @@ impl AiConfig {
                 display
             };
             profile.base_url = clean_optional_string(profile.base_url.take());
+            profile.cli_path =
+                validate_optional_cli_path(profile.cli_path.take(), &profile.id).unwrap_or(None);
             profile.template_id = clean_optional_string(profile.template_id.take());
 
             let secret = profile.secret_key_name.trim().to_string();
@@ -335,6 +388,8 @@ impl AiConfig {
                 display
             };
             profile.base_url = clean_optional_string(profile.base_url.take());
+            profile.cli_path =
+                validate_optional_cli_path(profile.cli_path.take(), &profile.id)?;
             profile.template_id = clean_optional_string(profile.template_id.take());
 
             profile.secret_key_name = profile.secret_key_name.trim().to_string();
@@ -494,6 +549,7 @@ impl AiConfig {
                 provider_id: default_provider_id_for_protocol(self.provider).to_string(),
                 protocol: self.provider,
                 base_url: clean_optional_string(self.base_url.clone()),
+                cli_path: None,
                 secret_key_name: self.provider.secret_key_name().to_string(),
                 retry_policy: AiRetryPolicy::DefaultTransient,
                 model_id: self.model.trim().to_string(),
@@ -555,6 +611,7 @@ impl AiConfig {
             provider_id: provider.id.clone(),
             protocol: provider.protocol,
             base_url: clean_optional_string(provider.base_url.clone()),
+            cli_path: clean_optional_string(provider.cli_path.clone()),
             secret_key_name: if provider.secret_key_name.trim().is_empty() {
                 provider.protocol.secret_key_name().to_string()
             } else {
@@ -1045,6 +1102,7 @@ mod tests {
                 display_name: "OpenAI".into(),
                 protocol: AiProviderKind::OpenAiCompatible,
                 base_url: None,
+                cli_path: None,
                 secret_key_name: "OPENAI_API_KEY".into(),
                 retry_policy: AiRetryPolicy::DefaultTransient,
                 template_id: Some("openai".into()),
@@ -1265,6 +1323,7 @@ mod tests {
                 display_name: "OpenAI".into(),
                 protocol: AiProviderKind::OpenAiCompatible,
                 base_url: None,
+                cli_path: None,
                 secret_key_name: "OPENAI_API_KEY".into(),
                 retry_policy: AiRetryPolicy::DefaultTransient,
                 template_id: Some("openai".into()),
@@ -1407,6 +1466,78 @@ mod tests {
         ));
         assert!(matches!(
             normalize_skipped_update_version(Some("0.2.0\0")),
+            Err(KilnCoreError::InvalidSetting(_))
+        ));
+    }
+
+    #[test]
+    fn local_cli_protocols_and_cli_path_validate_and_roundtrip() {
+        assert!(!AiProviderKind::OpenAiCompatible.is_local_cli());
+        assert!(!AiProviderKind::Anthropic.is_local_cli());
+        assert!(!AiProviderKind::Gemini.is_local_cli());
+        assert!(AiProviderKind::ClaudeCli.is_local_cli());
+        assert!(AiProviderKind::CodexCli.is_local_cli());
+        assert!(AiProviderKind::GeminiCli.is_local_cli());
+        assert_eq!(AiProviderKind::ClaudeCli.default_cli_command(), Some("claude"));
+        assert_eq!(AiProviderKind::CodexCli.default_cli_command(), Some("codex"));
+        assert_eq!(AiProviderKind::GeminiCli.default_cli_command(), Some("gemini"));
+
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::ClaudeCli,
+            model: "default".into(),
+            base_url: None,
+            active_provider_id: "claude-cli".into(),
+            active_model_id: "default".into(),
+            active_reasoning_level: Some("high".into()),
+            providers: vec![AiProviderProfile {
+                id: "claude-cli".into(),
+                display_name: "Claude Code CLI".into(),
+                protocol: AiProviderKind::ClaudeCli,
+                base_url: None,
+                cli_path: Some(r"  C:\Users\demo\.local\bin\claude.exe  ".into()),
+                secret_key_name: "CLAUDE_CLI_AUTH".into(),
+                retry_policy: AiRetryPolicy::DefaultTransient,
+                template_id: Some("claude-cli".into()),
+                models: vec![AiModelEntry {
+                    id: "default".into(),
+                    display_name: "CLI Default".into(),
+                    context_window: None,
+                    max_output_tokens: None,
+                    inputs: AiModelInputs {
+                        text: true,
+                        image: true,
+                    },
+                    reasoning_enabled: true,
+                    reasoning_levels: vec![AiReasoningLevelOption {
+                        level: "high".into(),
+                        api_value: "high".into(),
+                    }],
+                }],
+            }],
+        };
+        cfg.normalize_and_validate().unwrap();
+        let resolved = cfg.resolve_active();
+        assert_eq!(resolved.protocol, AiProviderKind::ClaudeCli);
+        assert_eq!(
+            resolved.cli_path.as_deref(),
+            Some(r"C:\Users\demo\.local\bin\claude.exe")
+        );
+        assert_eq!(resolved.resolved_reasoning_param.as_deref(), Some("high"));
+
+        let encoded = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(encoded["provider"], "claude_cli");
+        assert_eq!(
+            encoded["providers"][0]["cliPath"],
+            r"C:\Users\demo\.local\bin\claude.exe"
+        );
+        let decoded: AiConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, cfg);
+
+        // Reject control characters in cliPath.
+        let mut bad = cfg.clone();
+        bad.providers[0].cli_path = Some("C:\\bad\npath.exe".into());
+        assert!(matches!(
+            bad.normalize_and_validate(),
             Err(KilnCoreError::InvalidSetting(_))
         ));
     }

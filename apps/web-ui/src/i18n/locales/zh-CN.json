@@ -459,7 +459,7 @@
       "enabledBadge": "代理已启用",
       "revoke": "撤销代理令牌",
       "revoking": "撤销中…",
-      "unsupportedProviderNotice": "提示：当前激活的是原生 Anthropic/Gemini 协议。M1 的 BYOK 本地代理目前仅转发 OpenAI 兼容接口（非兼容协议请求将返回 501）；如需使用 BYOK 代理，请先在 AI 模型设置中切换为 OpenAI 兼容协议。"
+      "unsupportedProviderNotice": "提示：当前激活的是原生 Anthropic / Gemini 或本地 CLI 订阅协议。BYOK 本地代理目前仅转发 OpenAI 兼容接口（其他协议请求将返回 501）；如需为第三方应用启用 BYOK 代理，请先在 AI 模型设置中切换为 OpenAI 兼容协议。"
     },
     "onboardingHint": "保存后将立即把配置同步给正在等待的装配任务并继续运行。",
     "errors": {
@@ -518,7 +518,10 @@
     "protocols": {
       "openai_compatible": "OpenAI Chat Completions",
       "anthropic": "Anthropic Messages",
-      "gemini": "Google Gemini"
+      "gemini": "Google Gemini",
+      "claude_cli": "Claude Code CLI（本地订阅）",
+      "codex_cli": "OpenAI Codex CLI（本地订阅）",
+      "gemini_cli": "Google Gemini CLI（GCP / API Key）"
     },
     "retryPolicyLabel": "瞬态失败重试策略",
     "retryPolicies": {
@@ -531,9 +534,29 @@
     "catalogCount": "共 {{count}} 个模型",
     "emptyProvidersTitle": "尚未添加 AI 服务商",
     "emptyProvidersDesc": "选择一个常用服务商模板或添加自定义 OpenAI 兼容端点，填写 API 密钥后将自动实时获取可用模型。",
-    "emptyProvidersTemplatesLabel": "快速添加服务商",
+    "emptyProvidersTemplatesLabel": "快速添加 API 服务商",
+    "emptyProvidersCliLabel": "或使用已登录的本地 CLI 订阅额度（免 API Key）",
     "emptyModelsHint": "尚未添加模型；填写 API 密钥后将自动获取可用模型，或点击下方「+ 添加模型」手动添加。",
     "emptyModelsLoopbackHint": "检测到本机回环端点，正在或可随时点击右上角「获取可用模型」拉取本机已安装模型，或点击下方手动添加。",
+    "emptyModelsCliHint": "本地 CLI 桥接已就绪，点击右上角「获取可用模型」选择推荐模型（选 default 可跟随 CLI 默认模型），或点击下方手动添加。",
+    "localCli": {
+      "sectionBadge": "本地 CLI 订阅",
+      "title": "本机 CLI 订阅状态",
+      "refresh": "重新检测",
+      "checking": "正在检测本机 CLI…",
+      "statusReady": "已检测到并已登录",
+      "statusInstalledUnauth": "已安装，尚未登录",
+      "statusInstalledUnknown": "已检测到可执行文件",
+      "statusMissing": "未检测到本机命令",
+      "versionLabel": "版本",
+      "pathLabel": "已解析路径",
+      "loginHint": "请先在终端执行：{{command}}",
+      "geminiAuthNote": "说明：Google 已停止 Gemini CLI 的个人版免费 OAuth 登录，需使用 Google Cloud / Enterprise 账号（配置 GOOGLE_CLOUD_PROJECT）或 GEMINI_API_KEY；若仅使用个人 Gemini API Key，推荐直接使用“Google Gemini”原生协议。",
+      "customPathLabel": "自定义 CLI 可执行文件路径（可选）",
+      "customPathPlaceholder": "留空自动检测 PATH 与常见 Windows 安装目录，或填写完整路径",
+      "customPathHelp": "支持 .exe 与 npm/pnpm 生成的 .cmd 包装脚本。",
+      "securityNote": "直接调用本机官方 CLI 的无头模式，不读取任何账号凭据文件；文件读写与命令执行仍严格受 AppKiln 沙盒与审批门控保护，且不作为第三方应用 BYOK 代理。"
+    },
     "autoFetchingModels": "正在自动获取可用模型…",
     "fetchModels": "获取可用模型",
     "fetchModelsCollapse": "收起列表",

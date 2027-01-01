@@ -8,7 +8,8 @@ mod tray;
 use commands::{
     cancel_companion_turn, cancel_onboarding, cancel_studio_assistant_turn,
     cancel_update_download, capture_app_screenshot, check_for_updates, close_companion_window,
-    configure_kiln_root, delete_app, delete_secret, download_update, ensure_daemon_running,
+    configure_kiln_root, delete_app, delete_secret, detect_local_clis, download_update,
+    ensure_daemon_running,
     ensure_runtime, fetch_provider_models, get_app_browser_errors, get_app_logs, get_app_meta,
     get_app_secret_status, get_companion_session, get_companion_window_state, get_daemon_status,
     get_onboarding_job, get_pill_state, get_pill_summary, get_settings, get_storage_usage,
@@ -249,6 +250,7 @@ fn main() {
             list_secret_hints,
             delete_secret,
             fetch_provider_models,
+            detect_local_clis,
             open_companion_window,
             close_companion_window,
             set_companion_pinned,

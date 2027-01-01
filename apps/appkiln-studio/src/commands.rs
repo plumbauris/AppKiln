@@ -1130,6 +1130,21 @@ pub struct FetchedModelInfo {
     pub display_name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCliStatus {
+    pub protocol: AiProviderKind,
+    pub command: String,
+    pub display_name: String,
+    pub installed: bool,
+    pub executable_path: Option<String>,
+    pub version: Option<String>,
+    pub auth_status: String,
+    pub auth_detail: Option<String>,
+    pub login_command: String,
+    pub suggested_models: Vec<FetchedModelInfo>,
+}
+
 #[tauri::command]
 pub async fn list_secret_keys(state: State<'_, StudioState>) -> Result<Value, String> {
     let val = rpc_call(&state, "list_secret_keys", json!({})).await?;
@@ -1162,6 +1177,7 @@ pub async fn fetch_provider_models(
     state: State<'_, StudioState>,
     protocol: AiProviderKind,
     base_url: Option<String>,
+    cli_path: Option<String>,
     secret_key_name: Option<String>,
     api_key_override: Option<String>,
 ) -> Result<Vec<FetchedModelInfo>, String> {
@@ -1172,6 +1188,9 @@ pub async fn fetch_provider_models(
     );
     if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         params.insert("base_url".into(), json!(url));
+    }
+    if let Some(path) = cli_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("cli_path".into(), json!(path));
     }
     if let Some(key_name) = secret_key_name
         .as_deref()
@@ -1195,6 +1214,32 @@ pub async fn fetch_provider_models(
         .ok_or_else(|| "missing 'models' field in fetch_provider_models response".to_string())?;
     serde_json::from_value(models)
         .map_err(|e| format!("invalid fetch_provider_models payload: {e}"))
+}
+
+#[tauri::command]
+pub async fn detect_local_clis(
+    state: State<'_, StudioState>,
+    custom_paths: Option<HashMap<AiProviderKind, String>>,
+) -> Result<Vec<LocalCliStatus>, String> {
+    let mut params = serde_json::Map::new();
+    if let Some(paths) = custom_paths {
+        let mut map = serde_json::Map::new();
+        for (protocol, raw_path) in paths {
+            let key = serde_json::to_value(protocol)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .ok_or_else(|| format!("invalid protocol key: {protocol:?}"))?;
+            map.insert(key, json!(raw_path));
+        }
+        params.insert("custom_paths".into(), Value::Object(map));
+    }
+    let val = rpc_call(&state, "detect_local_clis", Value::Object(params)).await?;
+    let clis = val
+        .get("clis")
+        .cloned()
+        .ok_or_else(|| "missing 'clis' field in detect_local_clis response".to_string())?;
+    serde_json::from_value(clis)
+        .map_err(|e| format!("invalid detect_local_clis payload: {e}"))
 }
 
 // --- M2 Companion Window & Live Editing Commands ---

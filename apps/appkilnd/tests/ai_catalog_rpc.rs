@@ -884,3 +884,154 @@ async fn send_companion_message_rejects_screenshot_when_active_model_disables_im
     assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
     let _ = daemon.wait();
 }
+
+#[tokio::test]
+async fn local_cli_detection_model_fetch_settings_and_byok_isolation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kiln");
+    let pipe = format!(r"\\.\pipe\appkilnd-local-cli-rpc-{}", uuid::Uuid::new_v4());
+    let mut daemon = spawn_daemon(&pipe, &root, 20);
+
+    // Stage a stub Claude CLI `.cmd` shim backed by Node.
+    let stub_dir = tmp.path().join("stub-cli");
+    let mod_dir = stub_dir.join("node_modules").join("stub-claude");
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(
+        mod_dir.join("cli.js"),
+        r#"
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('2.1.99 (Stub Claude Code)');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' }));
+  process.exit(0);
+}
+process.exit(0);
+"#,
+    )
+    .unwrap();
+    let stub_cmd = stub_dir.join("claude.cmd");
+    fs::write(
+        &stub_cmd,
+        "@ECHO off\r\nSETLOCAL\r\n\"node\" \"%dp0%\\node_modules\\stub-claude\\cli.js\" %*\r\n",
+    )
+    .unwrap();
+
+    let mut client = IpcClient::connect_with_retry(&pipe, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let daemon_pid = client.call("get_status", json!({})).await.unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // 1. detect_local_clis returns all 3 CLIs and honors customPaths override.
+    let detected = client
+        .call(
+            "detect_local_clis",
+            json!({
+                "customPaths": {
+                    "claude_cli": stub_cmd.to_string_lossy()
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    let clis = detected["clis"].as_array().unwrap();
+    assert_eq!(clis.len(), 3);
+    let claude = clis
+        .iter()
+        .find(|c| c["protocol"] == "claude_cli")
+        .expect("claude_cli status present");
+    assert_eq!(claude["installed"], true);
+    assert_eq!(claude["version"], "2.1.99 (Stub Claude Code)");
+    assert_eq!(claude["authStatus"], "authenticated");
+    assert_eq!(claude["authDetail"], "claude.ai (max)");
+
+    // 2. fetch_provider_models works for claude_cli with cliPath and needs no API key.
+    let fetched = client
+        .call(
+            "fetch_provider_models",
+            json!({
+                "protocol": "claude_cli",
+                "cliPath": stub_cmd.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+    let models = fetched["models"].as_array().unwrap();
+    assert!(models.iter().any(|m| m["id"] == "default"));
+    assert!(models.iter().any(|m| m["id"] == "claude-sonnet-4-6"));
+
+    // 3. Persist claude_cli with cliPath in settings.json and verify roundtrip + BYOK Ruling #1.
+    let saved = client
+        .call(
+            "update_settings",
+            json!({
+                "ai": {
+                    "providers": [
+                        {
+                            "id": "claude-cli",
+                            "displayName": "Claude Code CLI",
+                            "protocol": "claude_cli",
+                            "baseUrl": null,
+                            "cliPath": stub_cmd.to_string_lossy(),
+                            "secretKeyName": "CLAUDE_CLI_AUTH",
+                            "retryPolicy": "default_transient",
+                            "templateId": "claude-cli",
+                            "models": [
+                                {
+                                    "id": "default",
+                                    "displayName": "CLI Default",
+                                    "inputs": { "text": true, "image": true }
+                                }
+                            ]
+                        }
+                    ],
+                    "activeProviderId": "claude-cli",
+                    "activeModelId": "default"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["ai"]["provider"], "claude_cli");
+    assert_eq!(
+        saved["ai"]["providers"][0]["cliPath"].as_str(),
+        Some(stub_cmd.to_string_lossy().as_ref())
+    );
+
+    // Import a BYOK fixture app and verify get_app_secret_status reports byok_supported == false
+    // while active provider is a local CLI bridge (Design Ruling #1).
+    let app_src = tmp.path().join("byok-cli-app");
+    write_byok_python_fixture(&app_src);
+    let imp = client
+        .call(
+            "import_source",
+            json!({
+                "source_type": "local_dir",
+                "path": app_src.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+    let app_id = imp["app_id"].as_str().unwrap().to_string();
+    let job_id = imp["job_id"].as_str().unwrap().to_string();
+    let secret_status = client
+        .call("get_app_secret_status", json!({ "app_id": app_id }))
+        .await
+        .unwrap();
+    assert_eq!(
+        secret_status["byok_supported"], false,
+        "local CLI provider must not advertise OpenAI BYOK proxy support"
+    );
+    let _ = client
+        .call("cancel_onboarding", json!({ "job_id": job_id }))
+        .await;
+
+    client.call("shutdown", json!({})).await.unwrap();
+    drop(client);
+    assert!(wait_for_pid_exit(daemon_pid, Duration::from_secs(4)).await);
+    let _ = daemon.wait();
+}

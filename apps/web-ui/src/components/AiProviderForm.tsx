@@ -15,6 +15,7 @@ import {
   TrashIcon,
 } from "./Icons";
 import {
+  AI_LOCAL_CLI_TEMPLATES,
   AI_PROVIDER_TEMPLATES,
   AI_RETRY_POLICIES,
   DEFAULT_REASONING_LEVELS,
@@ -32,9 +33,11 @@ import {
 import {
   AI_PROVIDER_DEFAULT_BASE_URLS,
   deleteSecret,
+  detectLocalClis,
   extractErrorMessage,
   fetchProviderModels,
   isDesktopRuntime,
+  isLocalCliProtocol,
   listSecretHints,
   listSecretKeys,
   saveByokSecret,
@@ -48,6 +51,7 @@ import type {
   AiReasoningLevelOption,
   AiRetryPolicy,
   FetchedModelInfo,
+  LocalCliStatus,
   Settings,
 } from "../lib/kilnApi";
 
@@ -75,6 +79,9 @@ const PROTOCOLS: readonly AiProviderKind[] = [
   "openai_compatible",
   "anthropic",
   "gemini",
+  "claude_cli",
+  "codex_cli",
+  "gemini_cli",
 ] as const;
 
 const CONTEXT_MIN = 1024;
@@ -140,6 +147,9 @@ export function shouldAutoFetchModels(params: {
   baseUrl: string | null | undefined;
 }): boolean {
   const { hasDraftKey, hasSavedKey, protocol, baseUrl } = params;
+  if (isLocalCliProtocol(protocol)) {
+    return true;
+  }
   const trimmedBase = baseUrl?.trim() ?? "";
   if (trimmedBase.length > 0 && !isValidProviderBaseUrl(trimmedBase)) {
     return false;
@@ -202,6 +212,12 @@ function protocolShortBadge(protocol: AiProviderKind): string {
       return "Anthropic";
     case "gemini":
       return "Gemini";
+    case "claude_cli":
+      return "Claude CLI";
+    case "codex_cli":
+      return "Codex CLI";
+    case "gemini_cli":
+      return "Gemini CLI";
   }
 }
 
@@ -274,16 +290,24 @@ function toPlainModel(model: UiModelEntry): AiModelEntry {
 }
 
 function toPlainProviders(providers: readonly UiProviderProfile[]): AiProviderProfile[] {
-  return providers.map((p) => ({
-    id: p.id,
-    displayName: p.displayName.trim() || p.id,
-    protocol: p.protocol,
-    baseUrl: p.baseUrl?.trim() ? p.baseUrl.trim() : null,
-    secretKeyName: p.secretKeyName,
-    retryPolicy: p.retryPolicy,
-    templateId: p.templateId,
-    models: p.models.map(toPlainModel),
-  }));
+  return providers.map((p) => {
+    const cliPath = p.cliPath?.trim() ? p.cliPath.trim() : null;
+    return {
+      id: p.id,
+      displayName: p.displayName.trim() || p.id,
+      protocol: p.protocol,
+      baseUrl: isLocalCliProtocol(p.protocol)
+        ? null
+        : p.baseUrl?.trim()
+          ? p.baseUrl.trim()
+          : null,
+      ...(isLocalCliProtocol(p.protocol) && cliPath ? { cliPath } : {}),
+      secretKeyName: p.secretKeyName,
+      retryPolicy: p.retryPolicy,
+      templateId: p.templateId,
+      models: p.models.map(toPlainModel),
+    };
+  });
 }
 
 export function AiProviderForm({
@@ -376,6 +400,10 @@ export function AiProviderForm({
   const [fetchPanelProviderId, setFetchPanelProviderId] = useState<string | null>(null);
   const [fetchedModels, setFetchedModels] = useState<FetchedModelInfo[]>([]);
   const [fetchSearch, setFetchSearch] = useState("");
+  const [localCliStatuses, setLocalCliStatuses] = useState<
+    Partial<Record<AiProviderKind, LocalCliStatus>>
+  >({});
+  const [detectingClis, setDetectingClis] = useState(false);
 
   const [draggedModelUid, setDraggedModelUid] = useState<string | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
@@ -387,6 +415,7 @@ export function AiProviderForm({
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
   const hintsSeqRef = useRef(0);
+  const cliDetectSeqRef = useRef(0);
   const fetchSeqRef = useRef(0);
   const autoFetchTimerRef = useRef<number | null>(null);
   const lastAutoFetchSigRef = useRef<string>("");
@@ -413,6 +442,8 @@ export function AiProviderForm({
 
   const formId = useId();
   const apiKeyId = `${formId}-api-key`;
+  const cliPathId = `${formId}-cli-path`;
+  const cliPathHelpId = `${formId}-cli-path-help`;
   const displayNameId = `${formId}-display-name`;
   const protocolId = `${formId}-protocol`;
   const baseUrlId = `${formId}-base-url`;
@@ -420,6 +451,34 @@ export function AiProviderForm({
   const customPanelId = `${formId}-custom-panel`;
   const reasoningDatalistId = `${formId}-reasoning-levels`;
   const fetchSearchId = `${formId}-fetch-search`;
+
+  const loadLocalClis = useCallback(
+    (customOverrides?: Partial<Record<AiProviderKind, string>>) => {
+      if (!isDesktopRuntime()) {
+        return;
+      }
+      const seq = ++cliDetectSeqRef.current;
+      setDetectingClis(true);
+      void detectLocalClis(customOverrides)
+        .then((items) => {
+          if (!mountedRef.current || seq !== cliDetectSeqRef.current) return;
+          const map: Partial<Record<AiProviderKind, LocalCliStatus>> = {};
+          for (const item of Array.isArray(items) ? items : []) {
+            map[item.protocol] = item;
+          }
+          setLocalCliStatuses(map);
+        })
+        .catch(() => {
+          // Keep last known statuses if daemon probe fails temporarily.
+        })
+        .finally(() => {
+          if (mountedRef.current && seq === cliDetectSeqRef.current) {
+            setDetectingClis(false);
+          }
+        });
+    },
+    [],
+  );
 
   const loadSecretHints = useCallback(() => {
     if (!isDesktopRuntime()) {
@@ -451,6 +510,7 @@ export function AiProviderForm({
       providerId: string;
       protocol: AiProviderKind;
       baseUrl: string | null;
+      cliPath?: string | null;
       secretKeyName: string;
       draftKey: string;
       sig: string;
@@ -469,6 +529,7 @@ export function AiProviderForm({
         const result = await fetchProviderModels({
           protocol: params.protocol,
           baseUrl: params.baseUrl,
+          cliPath: params.cliPath ?? null,
           secretKeyName: params.secretKeyName,
           apiKeyOverride: params.draftKey.length > 0 ? params.draftKey : null,
         });
@@ -494,9 +555,11 @@ export function AiProviderForm({
   useEffect(() => {
     mountedRef.current = true;
     loadSecretHints();
+    loadLocalClis();
     return () => {
       mountedRef.current = false;
       hintsSeqRef.current += 1;
+      cliDetectSeqRef.current += 1;
       fetchSeqRef.current += 1;
       clearAutoFetchTimer();
       lastAutoFetchSigRef.current = "";
@@ -506,7 +569,7 @@ export function AiProviderForm({
       pointerDragCleanupRef.current = null;
       onSavingChangeRef.current?.(false);
     };
-  }, [loadSecretHints, clearAutoFetchTimer]);
+  }, [loadSecretHints, loadLocalClis, clearAutoFetchTimer]);
 
   // Keep the "+ Add provider" popover horizontally inside the provider strip at all widths.
   useLayoutEffect(() => {
@@ -600,7 +663,8 @@ export function AiProviderForm({
     setError(null);
     setSavedMsg(null);
     loadSecretHints();
-  }, [resetToken, buildInitialState, loadSecretHints, clearAutoFetchTimer]);
+    loadLocalClis();
+  }, [resetToken, buildInitialState, loadSecretHints, loadLocalClis, clearAutoFetchTimer]);
 
   // Keep form synced with external `settings.ai` updates (e.g. Companion model switcher)
   // whenever the user does not have unsaved local edits.
@@ -649,10 +713,16 @@ export function AiProviderForm({
   const selectedDraftKey = keyDrafts[selectedSecretKey] ?? "";
   const selectedKeyConfigured = configuredKeys.includes(selectedSecretKey);
   const selectedKeyHint = secretHints[selectedSecretKey] ?? "";
+  const selectedIsLocalCli = selectedProvider
+    ? isLocalCliProtocol(selectedProvider.protocol)
+    : false;
+  const selectedCliStatus = selectedProvider && selectedIsLocalCli
+    ? localCliStatuses[selectedProvider.protocol] ?? null
+    : null;
   const selectedIsLoopback = selectedProvider
     ? isOpenAiLoopbackUrl(selectedProvider.protocol, selectedProvider.baseUrl)
     : false;
-  const selectedBaseUrlInvalid = selectedProvider
+  const selectedBaseUrlInvalid = selectedProvider && !selectedIsLocalCli
     ? !isValidProviderBaseUrl(selectedProvider.baseUrl ?? "")
     : false;
   const isCustomOpen = selectedProvider
@@ -662,6 +732,7 @@ export function AiProviderForm({
   const autoFetchProviderId = selectedProvider?.id ?? "";
   const autoFetchProtocol = selectedProvider?.protocol ?? "openai_compatible";
   const autoFetchBaseUrl = (selectedProvider?.baseUrl ?? "").trim();
+  const autoFetchCliPath = (selectedProvider?.cliPath ?? "").trim();
   const autoFetchDraftKey = selectedDraftKey.trim();
   const autoFetchHasSavedKey = selectedKeyConfigured;
   const autoFetchModelCount = selectedProvider?.models.length ?? 0;
@@ -677,7 +748,7 @@ export function AiProviderForm({
   );
 
   const autoFetchSig = selectedProvider
-    ? `${autoFetchProviderId}|${autoFetchProtocol}|${autoFetchBaseUrl}|${autoFetchDraftKey}|${autoFetchHasSavedKey ? "1" : "0"}`
+    ? `${autoFetchProviderId}|${autoFetchProtocol}|${autoFetchBaseUrl}|${autoFetchCliPath}|${autoFetchDraftKey}|${autoFetchHasSavedKey ? "1" : "0"}`
     : "";
 
   useEffect(() => {
@@ -726,6 +797,7 @@ export function AiProviderForm({
     const reqProviderId = autoFetchProviderId;
     const reqProtocol = autoFetchProtocol;
     const reqBaseUrl = autoFetchBaseUrl || null;
+    const reqCliPath = autoFetchCliPath || null;
     const reqSecretKeyName = selectedSecretKey;
     const reqDraftKey = autoFetchDraftKey;
     const reqSig = autoFetchSig;
@@ -738,6 +810,7 @@ export function AiProviderForm({
         providerId: reqProviderId,
         protocol: reqProtocol,
         baseUrl: reqBaseUrl,
+        cliPath: reqCliPath,
         secretKeyName: reqSecretKeyName,
         draftKey: reqDraftKey,
         sig: reqSig,
@@ -752,6 +825,7 @@ export function AiProviderForm({
     autoFetchProviderId,
     autoFetchProtocol,
     autoFetchBaseUrl,
+    autoFetchCliPath,
     autoFetchDraftKey,
     autoFetchHasSavedKey,
     autoFetchModelCount,
@@ -959,14 +1033,16 @@ export function AiProviderForm({
     if (!selectedProvider || fetchingModels) return;
     clearAutoFetchTimer();
     const baseUrl = selectedProvider.baseUrl?.trim() || null;
+    const cliPath = selectedProvider.cliPath?.trim() || null;
     const draftKey = (keyDrafts[selectedProvider.secretKeyName] ?? "").trim();
     const hasSavedKey = configuredKeys.includes(selectedProvider.secretKeyName);
-    const sig = `${selectedProvider.id}|${selectedProvider.protocol}|${baseUrl ?? ""}|${draftKey}|${hasSavedKey ? "1" : "0"}`;
+    const sig = `${selectedProvider.id}|${selectedProvider.protocol}|${baseUrl ?? ""}|${cliPath ?? ""}|${draftKey}|${hasSavedKey ? "1" : "0"}`;
     lastAutoFetchSigRef.current = sig;
     await executeFetchModels({
       providerId: selectedProvider.id,
       protocol: selectedProvider.protocol,
       baseUrl,
+      cliPath,
       secretKeyName: selectedProvider.secretKeyName,
       draftKey,
       sig,
@@ -991,7 +1067,14 @@ export function AiProviderForm({
     if (added) {
       const addedPlain = toggledPlain.find((m) => m.id === targetId);
       if (!addedPlain) return;
-      const addedUi = toUiModel(addedPlain);
+      const adjustedPlain: AiModelEntry =
+        currentProvider.protocol === "gemini_cli"
+          ? {
+              ...addedPlain,
+              inputs: { text: true, image: false },
+            }
+          : addedPlain;
+      const addedUi = toUiModel(adjustedPlain);
       updateProvider(currentProvider.id, (p) => ({
         ...p,
         models: [...p.models, addedUi],
@@ -1346,7 +1429,11 @@ export function AiProviderForm({
 
     for (const provider of providers) {
       const rawBaseUrl = provider.baseUrl?.trim() ?? "";
-      if (rawBaseUrl.length > 0 && !isValidProviderBaseUrl(rawBaseUrl)) {
+      if (
+        !isLocalCliProtocol(provider.protocol) &&
+        rawBaseUrl.length > 0 &&
+        !isValidProviderBaseUrl(rawBaseUrl)
+      ) {
         setSelectedProviderId(provider.id);
         setCustomSettingsOpen((prev) => ({ ...prev, [provider.id]: true }));
         return `${provider.displayName || provider.id}: ${t("aiSettings.validationInvalidBaseUrl")}`;
@@ -1491,7 +1578,7 @@ export function AiProviderForm({
         savedNormalized.providers.find((p) => p.id === selectedProviderId) ??
         savedNormalized.providers[0];
       lastAutoFetchSigRef.current = postSaveSelected
-        ? `${postSaveSelected.id}|${postSaveSelected.protocol}|${(postSaveSelected.baseUrl ?? "").trim()}||${refreshedKeys.includes(postSaveSelected.secretKeyName) ? "1" : "0"}`
+        ? `${postSaveSelected.id}|${postSaveSelected.protocol}|${(postSaveSelected.baseUrl ?? "").trim()}|${(postSaveSelected.cliPath ?? "").trim()}||${refreshedKeys.includes(postSaveSelected.secretKeyName) ? "1" : "0"}`
         : "";
 
       if (mountedRef.current) {
@@ -1659,17 +1746,76 @@ export function AiProviderForm({
               </button>
             </div>
           </div>
+
+          <div
+            className="space-y-2.5 border-t pt-4"
+            style={{ borderColor: "var(--kiln-border)" }}
+          >
+            <p className="text-[11px] font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersCliLabel")}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {AI_LOCAL_CLI_TEMPLATES.map((tpl) => {
+                const detected = localCliStatuses[tpl.protocol];
+                const cliReady =
+                  Boolean(detected?.installed) &&
+                  detected?.authStatus !== "unauthenticated";
+                return (
+                  <button
+                    key={tpl.templateId}
+                    type="button"
+                    onClick={() => handleAddFromTemplate(tpl.templateId)}
+                    className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                    style={{
+                      borderColor: cliReady
+                        ? "var(--kiln-sage)"
+                        : "var(--kiln-border-strong)",
+                      backgroundColor: "var(--kiln-surface)",
+                      color: "var(--kiln-ink)",
+                    }}
+                  >
+                    {detected && (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: cliReady
+                            ? "var(--kiln-sage)"
+                            : "var(--kiln-amber)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    )}
+                    <span>{tpl.displayName}</span>
+                    <span
+                      className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: "var(--kiln-surface-muted)",
+                        color: "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {t("aiSettings.localCli.sectionBadge")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           {providers.map((p) => {
             const isSelected = selectedProvider?.id === p.id;
             const isActive = p.id === activeProviderId;
+            const isCli = isLocalCliProtocol(p.protocol);
+            const cliStatus = isCli ? localCliStatuses[p.protocol] : undefined;
             const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
-            const isReady =
-              isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
-              configuredKeys.includes(p.secretKeyName) ||
-              hasDraft;
+            const isReady = isCli
+              ? !cliStatus ||
+                (cliStatus.installed && cliStatus.authStatus !== "unauthenticated")
+              : isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
+                configuredKeys.includes(p.secretKeyName) ||
+                hasDraft;
 
             return (
               <button
@@ -1753,6 +1899,36 @@ export function AiProviderForm({
                 }`}
               >
                 {AI_PROVIDER_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.templateId}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleAddFromTemplate(tpl.templateId)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                  >
+                    <span className="truncate">{tpl.displayName}</span>
+                    <span
+                      className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: "var(--kiln-surface-muted)",
+                        color: "var(--kiln-ink-muted)",
+                      }}
+                    >
+                      {protocolShortBadge(tpl.protocol)}
+                    </span>
+                  </button>
+                ))}
+                <div
+                  className="my-1 border-t"
+                  style={{ borderColor: "var(--kiln-border)" }}
+                />
+                <div
+                  className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("aiSettings.localCli.sectionBadge")}
+                </div>
+                {AI_LOCAL_CLI_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.templateId}
                     type="button"
@@ -1909,113 +2085,298 @@ export function AiProviderForm({
             </div>
           )}
 
-          {/* API Key Input Block */}
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor={apiKeyId} className="text-xs font-semibold">
-                {t("aiSettings.apiKeyLabel")}
-              </label>
-              <span
-                className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-                style={
-                  selectedKeyConfigured
-                    ? {
-                        backgroundColor: "var(--kiln-sage-soft)",
-                        color: "var(--kiln-sage)",
-                      }
-                    : selectedIsLoopback
-                      ? {
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
-                        }
-                      : {
-                          backgroundColor: "var(--kiln-amber-soft)",
-                          color: "var(--kiln-amber)",
-                        }
-                }
-              >
-                {selectedKeyConfigured && <CheckIcon className="h-3 w-3" />}
-                <span>
-                  {selectedKeyConfigured
-                    ? t("aiSettings.configuredBadge", { key: selectedSecretKey })
-                    : t("aiSettings.notConfiguredBadge", { key: selectedSecretKey })}
-                </span>
-              </span>
-            </div>
+          {/* Local CLI Subscription Status Panel OR API Key Input Block */}
+          {selectedIsLocalCli ? (
+            <div
+              className="space-y-3 rounded-xl border p-3.5"
+              style={{
+                borderColor: "var(--kiln-border-strong)",
+                backgroundColor: "var(--kiln-surface)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold">
+                    {t("aiSettings.localCli.title")}
+                  </span>
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
+                    style={
+                      selectedCliStatus?.installed &&
+                      selectedCliStatus.authStatus === "authenticated"
+                        ? {
+                            backgroundColor: "var(--kiln-sage-soft)",
+                            color: "var(--kiln-sage)",
+                          }
+                        : selectedCliStatus?.installed &&
+                            selectedCliStatus.authStatus === "unknown"
+                          ? {
+                              backgroundColor: "var(--kiln-surface-muted)",
+                              color: "var(--kiln-ink)",
+                            }
+                          : {
+                              backgroundColor: "var(--kiln-amber-soft)",
+                              color: "var(--kiln-amber)",
+                            }
+                    }
+                  >
+                    {selectedCliStatus?.installed &&
+                    selectedCliStatus.authStatus !== "unauthenticated" ? (
+                      <CheckIcon className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <AlertIcon className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>
+                      {detectingClis && !selectedCliStatus
+                        ? t("aiSettings.localCli.checking")
+                        : !selectedCliStatus || !selectedCliStatus.installed
+                          ? t("aiSettings.localCli.statusMissing")
+                          : selectedCliStatus.authStatus === "authenticated"
+                            ? t("aiSettings.localCli.statusReady")
+                            : selectedCliStatus.authStatus === "unauthenticated"
+                              ? t("aiSettings.localCli.statusInstalledUnauth")
+                              : t("aiSettings.localCli.statusInstalledUnknown")}
+                    </span>
+                  </span>
+                </div>
 
-            <div className="flex items-stretch gap-2">
-              <input
-                id={apiKeyId}
-                type={showKey ? "text" : "password"}
-                value={selectedDraftKey}
-                autoComplete="new-password"
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="none"
-                placeholder={selectedKeyHint || t("aiSettings.keyPlaceholderEmpty")}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  userEditedFetchInputRef.current = selectedProvider.id;
-                  setKeyDrafts((prev) => ({
-                    ...prev,
-                    [selectedSecretKey]: val,
-                  }));
-                  markDirty();
-                }}
-                className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
-              />
-              <button
-                type="button"
-                aria-pressed={showKey}
-                aria-label={
-                  showKey
-                    ? t("aiSettings.hideDraftKey")
-                    : t("aiSettings.showDraftKey")
-                }
-                onClick={() => setShowKey((prev) => !prev)}
-                className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5 transition hover:bg-[var(--kiln-surface)]"
-                style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface-muted)",
-                }}
-              >
-                <EyeIcon off={showKey} className="h-4 w-4" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={detectingClis}
+                  onClick={() => {
+                    const customPath = selectedProvider.cliPath?.trim();
+                    loadLocalClis(
+                      customPath
+                        ? { [selectedProvider.protocol]: customPath }
+                        : undefined,
+                    );
+                  }}
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-bg)",
+                    color: "var(--kiln-ink)",
+                  }}
+                >
+                  <RefreshIcon
+                    className={`h-3 w-3 ${detectingClis ? "motion-safe:animate-spin" : ""}`}
+                  />
+                  <span>{t("aiSettings.localCli.refresh")}</span>
+                </button>
+              </div>
 
-            {selectedKeyConfigured ? (
-              <p
-                className="flex items-center gap-1.5 text-xs font-medium"
-                style={{ color: "var(--kiln-sage)" }}
-              >
-                <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {t("aiSettings.savedKeyHint", {
-                    hint: selectedKeyHint || selectedSecretKey,
+              {selectedCliStatus?.installed && (
+                <div
+                  className="space-y-1 text-[11px]"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {selectedCliStatus.version && (
+                    <p>
+                      <span className="font-semibold">
+                        {t("aiSettings.localCli.versionLabel")}:{" "}
+                      </span>
+                      <span className="font-mono-tech">
+                        {selectedCliStatus.version}
+                        {selectedCliStatus.authDetail
+                          ? ` · ${selectedCliStatus.authDetail}`
+                          : ""}
+                      </span>
+                    </p>
+                  )}
+                  {selectedCliStatus.executablePath && (
+                    <p className="break-all">
+                      <span className="font-semibold">
+                        {t("aiSettings.localCli.pathLabel")}:{" "}
+                      </span>
+                      <span className="font-mono-tech">
+                        {selectedCliStatus.executablePath}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {(!selectedCliStatus?.installed ||
+                selectedCliStatus.authStatus === "unauthenticated") && (
+                <p
+                  className="rounded-lg px-2.5 py-1.5 font-mono-tech text-[11px]"
+                  style={{
+                    backgroundColor: "var(--kiln-amber-soft)",
+                    color: "var(--kiln-amber)",
+                  }}
+                >
+                  {t("aiSettings.localCli.loginHint", {
+                    command:
+                      selectedCliStatus?.loginCommand ||
+                      (selectedProvider.protocol === "claude_cli"
+                        ? "claude auth login"
+                        : selectedProvider.protocol === "codex_cli"
+                          ? "codex login"
+                          : "gemini"),
                   })}
-                </span>
-              </p>
-            ) : selectedIsLoopback ? (
+                </p>
+              )}
+
+              {selectedProvider.protocol === "gemini_cli" && (
+                <p
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("aiSettings.localCli.geminiAuthNote")}
+                </p>
+              )}
+
+              <div className="space-y-1">
+                <label htmlFor={cliPathId} className="block text-xs font-semibold">
+                  {t("aiSettings.localCli.customPathLabel")}
+                </label>
+                <input
+                  id={cliPathId}
+                  type="text"
+                  value={selectedProvider.cliPath ?? ""}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  aria-describedby={cliPathHelpId}
+                  placeholder={t("aiSettings.localCli.customPathPlaceholder")}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    userEditedFetchInputRef.current = selectedProvider.id;
+                    updateProvider(selectedProvider.id, (p) => ({
+                      ...p,
+                      cliPath: val || null,
+                    }));
+                    markDirty();
+                  }}
+                  className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
+                />
+                <p
+                  id={cliPathHelpId}
+                  className="text-[11px]"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  {t("aiSettings.localCli.customPathHelp")}
+                </p>
+              </div>
+
               <p
-                className="flex items-center gap-1.5 text-xs"
+                className="flex items-start gap-1.5 text-[11px] leading-relaxed"
                 style={{ color: "var(--kiln-ink-muted)" }}
               >
-                <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("aiSettings.loopbackNoKeyHint")}</span>
+                <ShieldKeyIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{t("aiSettings.localCli.securityNote")}</span>
               </p>
-            ) : (
-              <p
-                className="flex items-center gap-1.5 text-xs"
-                style={{ color: "var(--kiln-ink-muted)" }}
-              >
-                <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {t("aiSettings.securityNote")}{" "}
-                  <span className="font-mono-tech font-medium">{selectedSecretKey}</span>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor={apiKeyId} className="text-xs font-semibold">
+                  {t("aiSettings.apiKeyLabel")}
+                </label>
+                <span
+                  className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
+                  style={
+                    selectedKeyConfigured
+                      ? {
+                          backgroundColor: "var(--kiln-sage-soft)",
+                          color: "var(--kiln-sage)",
+                        }
+                      : selectedIsLoopback
+                        ? {
+                            backgroundColor: "var(--kiln-surface-muted)",
+                            color: "var(--kiln-ink-muted)",
+                          }
+                        : {
+                            backgroundColor: "var(--kiln-amber-soft)",
+                            color: "var(--kiln-amber)",
+                          }
+                  }
+                >
+                  {selectedKeyConfigured && <CheckIcon className="h-3 w-3" />}
+                  <span>
+                    {selectedKeyConfigured
+                      ? t("aiSettings.configuredBadge", { key: selectedSecretKey })
+                      : t("aiSettings.notConfiguredBadge", { key: selectedSecretKey })}
+                  </span>
                 </span>
-              </p>
-            )}
-          </div>
+              </div>
+
+              <div className="flex items-stretch gap-2">
+                <input
+                  id={apiKeyId}
+                  type={showKey ? "text" : "password"}
+                  value={selectedDraftKey}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  placeholder={selectedKeyHint || t("aiSettings.keyPlaceholderEmpty")}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    userEditedFetchInputRef.current = selectedProvider.id;
+                    setKeyDrafts((prev) => ({
+                      ...prev,
+                      [selectedSecretKey]: val,
+                    }));
+                    markDirty();
+                  }}
+                  className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
+                />
+                <button
+                  type="button"
+                  aria-pressed={showKey}
+                  aria-label={
+                    showKey
+                      ? t("aiSettings.hideDraftKey")
+                      : t("aiSettings.showDraftKey")
+                  }
+                  onClick={() => setShowKey((prev) => !prev)}
+                  className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5 transition hover:bg-[var(--kiln-surface)]"
+                  style={{
+                    borderColor: "var(--kiln-border-strong)",
+                    backgroundColor: "var(--kiln-surface-muted)",
+                  }}
+                >
+                  <EyeIcon off={showKey} className="h-4 w-4" />
+                </button>
+              </div>
+
+              {selectedKeyConfigured ? (
+                <p
+                  className="flex items-center gap-1.5 text-xs font-medium"
+                  style={{ color: "var(--kiln-sage)" }}
+                >
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t("aiSettings.savedKeyHint", {
+                      hint: selectedKeyHint || selectedSecretKey,
+                    })}
+                  </span>
+                </p>
+              ) : selectedIsLoopback ? (
+                <p
+                  className="flex items-center gap-1.5 text-xs"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("aiSettings.loopbackNoKeyHint")}</span>
+                </p>
+              ) : (
+                <p
+                  className="flex items-center gap-1.5 text-xs"
+                  style={{ color: "var(--kiln-ink-muted)" }}
+                >
+                  <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t("aiSettings.securityNote")}{" "}
+                    <span className="font-mono-tech font-medium">{selectedSecretKey}</span>
+                  </span>
+                </p>
+              )}
+            </div>
+          )}
 
           {/* 3. Collapsible Custom & Protocol Settings */}
           <div
@@ -2101,42 +2462,44 @@ export function AiProviderForm({
                   </select>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor={baseUrlId}
-                    className="mb-1 block text-xs font-semibold"
-                  >
-                    {t("aiSettings.baseUrlLabel")}
-                  </label>
-                  <input
-                    id={baseUrlId}
-                    type="url"
-                    value={selectedProvider.baseUrl ?? ""}
-                    spellCheck={false}
-                    autoComplete="off"
-                    aria-invalid={selectedBaseUrlInvalid || undefined}
-                    placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[selectedProvider.protocol]}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      userEditedFetchInputRef.current = selectedProvider.id;
-                      updateProvider(selectedProvider.id, (p) => ({
-                        ...p,
-                        baseUrl: val || null,
-                      }));
-                      markDirty();
-                    }}
-                    className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
-                  />
-                  {selectedBaseUrlInvalid && (
-                    <p
-                      role="alert"
-                      className="mt-1 text-[11px]"
-                      style={{ color: "var(--kiln-danger)" }}
+                {!selectedIsLocalCli && (
+                  <div>
+                    <label
+                      htmlFor={baseUrlId}
+                      className="mb-1 block text-xs font-semibold"
                     >
-                      {t("aiSettings.validationInvalidBaseUrl")}
-                    </p>
-                  )}
-                </div>
+                      {t("aiSettings.baseUrlLabel")}
+                    </label>
+                    <input
+                      id={baseUrlId}
+                      type="url"
+                      value={selectedProvider.baseUrl ?? ""}
+                      spellCheck={false}
+                      autoComplete="off"
+                      aria-invalid={selectedBaseUrlInvalid || undefined}
+                      placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[selectedProvider.protocol]}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        userEditedFetchInputRef.current = selectedProvider.id;
+                        updateProvider(selectedProvider.id, (p) => ({
+                          ...p,
+                          baseUrl: val || null,
+                        }));
+                        markDirty();
+                      }}
+                      className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                    {selectedBaseUrlInvalid && (
+                      <p
+                        role="alert"
+                        className="mt-1 text-[11px]"
+                        style={{ color: "var(--kiln-danger)" }}
+                      >
+                        {t("aiSettings.validationInvalidBaseUrl")}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label
@@ -2355,9 +2718,11 @@ export function AiProviderForm({
                 }}
               >
                 <p>
-                  {selectedIsLoopback
-                    ? t("aiSettings.emptyModelsLoopbackHint")
-                    : t("aiSettings.emptyModelsHint")}
+                  {selectedIsLocalCli
+                    ? t("aiSettings.emptyModelsCliHint")
+                    : selectedIsLoopback
+                      ? t("aiSettings.emptyModelsLoopbackHint")
+                      : t("aiSettings.emptyModelsHint")}
                 </p>
               </div>
             ) : (

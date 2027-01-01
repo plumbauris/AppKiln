@@ -13,11 +13,11 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use kiln_agent::{
-    build_provider_for_target, fetch_provider_models, import_source_with_options,
-    list_builtin_templates, list_curated_recipes, scan_workspace, touches_dependency_manifest,
-    AgentError, ApprovalDecision, ApprovalRequest, ImportResult, ImportSource, LlmProvider,
-    SecretSubmission, StudioAppSandboxTarget, StudioHostActions, StudioImportAppRequest,
-    StudioStartedJobRef,
+    build_provider_for_target, detect_all_local_clis, fetch_provider_models_with_cli_path,
+    import_source_with_options, list_builtin_templates, list_curated_recipes, scan_workspace,
+    touches_dependency_manifest, AgentError, ApprovalDecision, ApprovalRequest, ImportResult,
+    ImportSource, LlmProvider, SecretSubmission, StudioAppSandboxTarget, StudioHostActions,
+    StudioImportAppRequest, StudioStartedJobRef,
 };
 use kiln_core::{
     normalize_download_dir, normalize_skipped_update_version, AiConfig, AiProviderKind, AppKind,
@@ -1965,9 +1965,13 @@ impl DaemonHandler {
             .ok_or_else(|| RpcError::invalid_request("kiln_root is not configured"))?;
 
         let resolved = settings.ai.resolve_active();
-        let api_key = SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
-            .map_err(|e| RpcError::internal(format!("failed to read AI API key: {e}")))?
-            .unwrap_or_default();
+        let api_key = if resolved.protocol.is_local_cli() {
+            String::new()
+        } else {
+            SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
+                .map_err(|e| RpcError::internal(format!("failed to read AI API key: {e}")))?
+                .unwrap_or_default()
+        };
         let provider = build_provider_for_target(&resolved, api_key, settings.inherit_system_proxy)
             .map_err(|err| {
                 RpcError::invalid_request(format!(
@@ -2375,15 +2379,18 @@ impl DaemonHandler {
         let protocol: AiProviderKind = serde_json::from_value(protocol_val)
             .map_err(|e| RpcError::invalid_params(format!("invalid protocol: {e}")))?;
         let base_url = optional_trimmed_str_alias(&params, "base_url", "baseUrl")?;
+        let cli_path = optional_trimmed_str_alias(&params, "cli_path", "cliPath")?;
         let secret_key_name =
             optional_trimmed_str_alias(&params, "secret_key_name", "secretKeyName")?;
         // Never log or persist api_key_override.
         let api_key_override =
             optional_trimmed_str_alias(&params, "api_key_override", "apiKeyOverride")?;
 
-        // Snapshot context and release self.state lock BEFORE performing network I/O.
+        // Snapshot context and release self.state lock BEFORE performing network or subprocess I/O.
         let (root, settings, _, _) = self.snapshot_context().await?;
-        let api_key = if let Some(override_key) = api_key_override {
+        let api_key = if protocol.is_local_cli() {
+            String::new()
+        } else if let Some(override_key) = api_key_override {
             override_key
         } else {
             let key_name = secret_key_name
@@ -2394,9 +2401,10 @@ impl DaemonHandler {
                 .unwrap_or_default()
         };
 
-        let models = fetch_provider_models(
+        let models = fetch_provider_models_with_cli_path(
             protocol,
             base_url.as_deref(),
+            cli_path.as_deref(),
             api_key,
             settings.inherit_system_proxy,
         )
@@ -2406,6 +2414,72 @@ impl DaemonHandler {
             other => RpcError::internal(other.to_string()),
         })?;
         Ok(json!({ "models": models }))
+    }
+
+    async fn handle_detect_local_clis(&self, params: Value) -> Result<Value, RpcError> {
+        let mut custom_paths: HashMap<AiProviderKind, String> = HashMap::new();
+        let inherit_system_proxy = match self.snapshot_context().await {
+            Ok((_, settings, _, _)) => {
+                for profile in &settings.ai.providers {
+                    if profile.protocol.is_local_cli() {
+                        if let Some(ref p) = profile.cli_path {
+                            let trimmed = p.trim();
+                            if !trimmed.is_empty() {
+                                custom_paths
+                                    .entry(profile.protocol)
+                                    .or_insert_with(|| trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+                settings.inherit_system_proxy
+            }
+            Err(_) => true,
+        };
+
+        if let Some(raw_map) = params
+            .get("custom_paths")
+            .or_else(|| params.get("customPaths"))
+        {
+            if let Some(obj) = raw_map.as_object() {
+                for (k, v) in obj {
+                    let protocol: AiProviderKind =
+                        serde_json::from_value(Value::String(k.clone())).map_err(|e| {
+                            RpcError::invalid_params(format!(
+                                "invalid protocol key '{k}' in custom_paths: {e}"
+                            ))
+                        })?;
+                    if !protocol.is_local_cli() {
+                        continue;
+                    }
+                    match v {
+                        Value::Null => {
+                            custom_paths.remove(&protocol);
+                        }
+                        Value::String(s) => {
+                            let trimmed = s.trim();
+                            if trimmed.is_empty() {
+                                custom_paths.remove(&protocol);
+                            } else {
+                                custom_paths.insert(protocol, trimmed.to_string());
+                            }
+                        }
+                        _ => {
+                            return Err(RpcError::invalid_params(format!(
+                                "custom_paths['{k}'] must be a string or null"
+                            )));
+                        }
+                    }
+                }
+            } else if !raw_map.is_null() {
+                return Err(RpcError::invalid_params(
+                    "field 'custom_paths' must be an object",
+                ));
+            }
+        }
+
+        let clis = detect_all_local_clis(&custom_paths, inherit_system_proxy).await;
+        Ok(json!({ "clis": clis }))
     }
 
     async fn handle_install_app(&self, params: Value) -> Result<Value, RpcError> {
@@ -3663,6 +3737,7 @@ impl DaemonHandler {
             "get_app_secret_status" => self.handle_get_app_secret_status(params).await,
             "revoke_byok_proxy" => self.handle_revoke_byok_proxy(params).await,
             "fetch_provider_models" => self.handle_fetch_provider_models(params).await,
+            "detect_local_clis" => self.handle_detect_local_clis(params).await,
             "delete_app" => self.handle_delete_app(params).await,
             "install_app" => self.handle_install_app(params).await,
             "update_app_shortcuts" => self.handle_update_app_shortcuts(params).await,
@@ -3987,10 +4062,14 @@ fn placeholder_manifest(app: &AppRecord) -> KilnManifest {
 
 fn build_optional_provider(root: &KilnRoot, settings: &Settings) -> Option<Arc<dyn LlmProvider>> {
     let resolved = settings.ai.resolve_active();
-    let api_key = SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let api_key = if resolved.protocol.is_local_cli() {
+        String::new()
+    } else {
+        SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
     build_provider_for_target(&resolved, api_key, settings.inherit_system_proxy).ok()
 }
 

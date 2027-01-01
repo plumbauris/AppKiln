@@ -459,7 +459,7 @@
       "enabledBadge": "Proxy active",
       "revoke": "Revoke Proxy",
       "revoking": "Revoking…",
-      "unsupportedProviderNotice": "Note: A native Anthropic/Gemini provider is currently active. The M1 BYOK local proxy currently forwards OpenAI-compatible endpoints only (other providers return 501). Switch to an OpenAI-compatible provider in AI Settings to use the BYOK proxy."
+      "unsupportedProviderNotice": "Note: A native Anthropic/Gemini or local CLI subscription provider is currently active. The BYOK local proxy forwards OpenAI-compatible endpoints only (other protocols return 501). Switch to an OpenAI-compatible provider in AI Settings to use the BYOK proxy."
     },
     "onboardingHint": "Saving delivers these settings to the paused onboarding job and resumes automatically.",
     "errors": {
@@ -518,7 +518,10 @@
     "protocols": {
       "openai_compatible": "OpenAI Chat Completions",
       "anthropic": "Anthropic Messages",
-      "gemini": "Google Gemini"
+      "gemini": "Google Gemini",
+      "claude_cli": "Claude Code CLI (Local Subscription)",
+      "codex_cli": "OpenAI Codex CLI (Local Subscription)",
+      "gemini_cli": "Google Gemini CLI (GCP / API Key)"
     },
     "retryPolicyLabel": "Transient retry policy",
     "retryPolicies": {
@@ -531,9 +534,29 @@
     "catalogCount": "{{count}} model(s)",
     "emptyProvidersTitle": "No AI providers yet",
     "emptyProvidersDesc": "Pick a provider preset or add a custom OpenAI-compatible endpoint. Available models are fetched automatically after you enter an API key.",
-    "emptyProvidersTemplatesLabel": "Quick-add a provider",
+    "emptyProvidersTemplatesLabel": "Quick-add an API provider",
+    "emptyProvidersCliLabel": "Or bridge a signed-in local CLI subscription (no API key required)",
     "emptyModelsHint": "No models yet. Enter an API key to fetch available models automatically, or click “+ Add model” below.",
     "emptyModelsLoopbackHint": "Local loopback endpoint detected. Click “Fetch available models” to discover local models, or add one manually below.",
+    "emptyModelsCliHint": "Local CLI bridge is configured. Click “Fetch available models” to pick a model (or “default” to follow the CLI default), or add one manually below.",
+    "localCli": {
+      "sectionBadge": "Local CLI",
+      "title": "Local CLI Subscription Status",
+      "refresh": "Re-detect",
+      "checking": "Detecting local CLIs…",
+      "statusReady": "Installed & signed in",
+      "statusInstalledUnauth": "Installed, not signed in",
+      "statusInstalledUnknown": "Executable detected",
+      "statusMissing": "CLI not found on this machine",
+      "versionLabel": "Version",
+      "pathLabel": "Resolved path",
+      "loginHint": "Sign in via terminal first: {{command}}",
+      "geminiAuthNote": "Note: Google no longer supports personal free OAuth login in Gemini CLI. Use a Google Cloud / Enterprise account (with GOOGLE_CLOUD_PROJECT) or GEMINI_API_KEY — for a personal Gemini API key, the native Google Gemini protocol is recommended.",
+      "customPathLabel": "Custom CLI executable path (optional)",
+      "customPathPlaceholder": "Leave blank to auto-detect on PATH and standard Windows paths, or enter full path",
+      "customPathHelp": "Supports native .exe binaries and npm/pnpm .cmd wrapper shims.",
+      "securityNote": "Invokes your installed official CLI in headless mode without reading credential files. File edits and commands still go through AppKiln's sandbox and approval gate, and CLI providers are not exposed via the BYOK app proxy."
+    },
     "autoFetchingModels": "Fetching available models…",
     "fetchModels": "Fetch available models",
     "fetchModelsCollapse": "Hide list",

@@ -60,6 +60,7 @@ function cloneProviderProfile(profile: AiProviderProfile): AiProviderProfile {
     displayName: profile.displayName,
     protocol: profile.protocol,
     baseUrl: profile.baseUrl,
+    ...(profile.cliPath ? { cliPath: profile.cliPath } : {}),
     secretKeyName: profile.secretKeyName,
     retryPolicy: profile.retryPolicy,
     templateId: profile.templateId,
@@ -133,6 +134,36 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
   },
 ] as const;
 
+export const AI_LOCAL_CLI_TEMPLATES: readonly AiProviderTemplate[] = [
+  {
+    templateId: "claude-cli",
+    defaultId: "claude-cli",
+    displayName: "Claude Code CLI",
+    protocol: "claude_cli",
+    baseUrl: null,
+    secretKeyName: "CLAUDE_CLI_AUTH",
+    models: [],
+  },
+  {
+    templateId: "codex-cli",
+    defaultId: "codex-cli",
+    displayName: "OpenAI Codex CLI",
+    protocol: "codex_cli",
+    baseUrl: null,
+    secretKeyName: "CODEX_CLI_AUTH",
+    models: [],
+  },
+  {
+    templateId: "gemini-cli",
+    defaultId: "gemini-cli",
+    displayName: "Google Gemini CLI",
+    protocol: "gemini_cli",
+    baseUrl: null,
+    secretKeyName: "GEMINI_CLI_AUTH",
+    models: [],
+  },
+] as const;
+
 const TOKEN_COUNT_RE = /^(\d+(?:\.\d+)?)\s*([KkMm])?$/;
 const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const DELETABLE_PROVIDER_KEY_RE = /^AI_PROVIDER_KEY_[A-Za-z0-9_-]+$/;
@@ -153,6 +184,12 @@ function defaultProviderIdForProtocol(protocol: AiProviderKind): string {
       return "anthropic";
     case "gemini":
       return "gemini";
+    case "claude_cli":
+      return "claude-cli";
+    case "codex_cli":
+      return "codex-cli";
+    case "gemini_cli":
+      return "gemini-cli";
   }
 }
 
@@ -286,7 +323,9 @@ export function isOpenAiLoopbackUrl(
 
 function blankProviderForProtocol(protocol: AiProviderKind): AiProviderProfile {
   const id = defaultProviderIdForProtocol(protocol);
-  const tpl = AI_PROVIDER_TEMPLATES.find((item) => item.templateId === id);
+  const tpl = [...AI_PROVIDER_TEMPLATES, ...AI_LOCAL_CLI_TEMPLATES].find(
+    (item) => item.templateId === id,
+  );
   if (tpl) {
     return templateToProfile(tpl);
   }
@@ -384,6 +423,7 @@ export function normalizeAiConfigForUi(
 
       const displayName = (raw.displayName ?? "").trim() || id;
       const baseUrl = cleanOptionalString(raw.baseUrl);
+      const cliPath = cleanOptionalString(raw.cliPath);
       const templateId = cleanOptionalString(raw.templateId);
       const secretKeyName =
         (raw.secretKeyName ?? "").trim() || AI_PROVIDER_SECRET_KEYS[protocol];
@@ -420,6 +460,7 @@ export function normalizeAiConfigForUi(
         displayName,
         protocol,
         baseUrl,
+        ...(cliPath ? { cliPath } : {}),
         secretKeyName,
         retryPolicy,
         templateId,
@@ -494,7 +535,7 @@ export function createProviderFromTemplate(
   templateId: string,
   existingIds: readonly string[],
 ): AiProviderProfile {
-  const template = AI_PROVIDER_TEMPLATES.find(
+  const template = [...AI_PROVIDER_TEMPLATES, ...AI_LOCAL_CLI_TEMPLATES].find(
     (tpl) => tpl.templateId === templateId,
   );
   if (!template) {

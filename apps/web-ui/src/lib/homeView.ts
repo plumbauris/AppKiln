@@ -1,4 +1,5 @@
 import {
+  isLocalCliProtocol,
   isTerminalOnboardingPhase,
   validateImportSource,
 } from "./kilnApi";
@@ -431,7 +432,10 @@ export function hasConfiguredAiKey(
   if (!provider || !model || !model.id.trim()) {
     return false;
   }
-  if (isOpenAiLoopbackUrl(provider.protocol, provider.baseUrl)) {
+  if (
+    isLocalCliProtocol(provider.protocol) ||
+    isOpenAiLoopbackUrl(provider.protocol, provider.baseUrl)
+  ) {
     return true;
   }
   return configuredKeys.includes(provider.secretKeyName);

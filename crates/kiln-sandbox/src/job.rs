@@ -103,6 +103,23 @@ impl JobObjectGuard {
         Ok(Self { handle: owned })
     }
 
+    /// Assigns an already-running process by PID to this Job Object so it and any
+    /// future descendants are terminated automatically when the job closes or terminates.
+    pub fn assign_pid(&self, pid: u32) -> Result<(), SandboxError> {
+        // SAFETY: Opening a process handle with quota/terminate rights and immediately
+        // wrapping it in `OwnedHandle` ensures deterministic cleanup.
+        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) }
+            .map_err(|e| SandboxError::JobObject(format!("OpenProcess({pid}) failed: {e}")))?;
+        let owned_proc = OwnedHandle(proc_handle);
+        // SAFETY: Both `self.handle.0` and `owned_proc.0` are valid owned Win32 handles.
+        unsafe {
+            AssignProcessToJobObject(self.handle.0, owned_proc.0).map_err(|e| {
+                SandboxError::JobObject(format!("AssignProcessToJobObject({pid}) failed: {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
     /// Spawns a child suspended, assigns it to the job object before any user
     /// code executes (eliminating grandchild spawn races), then resumes it.
     pub fn spawn_child(

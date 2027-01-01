@@ -10,10 +10,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
   deleteSecret,
+  detectLocalClis,
   fetchProviderModels,
+  isLocalCliProtocol,
   listSecretHints,
 } from "../lib/kilnApi";
 import {
+  AI_LOCAL_CLI_TEMPLATES,
   AI_PROVIDER_TEMPLATES,
   AI_RETRY_POLICIES,
   DEFAULT_REASONING_LEVELS,
@@ -797,5 +800,69 @@ describe("shouldAutoFetchModels", () => {
         baseUrl: "http://localhost:8080",
       }),
     ).toBe(false);
+  });
+
+  it("returns true for local CLI subscription bridge protocols without an API key", () => {
+    for (const protocol of ["claude_cli", "codex_cli", "gemini_cli"] as const) {
+      expect(isLocalCliProtocol(protocol)).toBe(true);
+      expect(
+        shouldAutoFetchModels({
+          hasDraftKey: false,
+          hasSavedKey: false,
+          protocol,
+          baseUrl: null,
+        }),
+      ).toBe(true);
+    }
+    expect(isLocalCliProtocol("openai_compatible")).toBe(false);
+    expect(isLocalCliProtocol("anthropic")).toBe(false);
+    expect(isLocalCliProtocol("gemini")).toBe(false);
+  });
+});
+
+describe("Local CLI subscription bridge catalog & IPC", () => {
+  it("exports 3 local CLI templates and preserves cliPath through normalization", () => {
+    expect(AI_LOCAL_CLI_TEMPLATES.map((t) => t.templateId)).toEqual([
+      "claude-cli",
+      "codex-cli",
+      "gemini-cli",
+    ]);
+    expect(AI_LOCAL_CLI_TEMPLATES.every((t) => t.models.length === 0)).toBe(true);
+
+    const claude = createProviderFromTemplate("claude-cli", []);
+    expect(claude.protocol).toBe("claude_cli");
+    expect(claude.secretKeyName).toBe("CLAUDE_CLI_AUTH");
+    claude.cliPath = "  C:\\Users\\demo\\.local\\bin\\claude.exe  ";
+    claude.models = [makeModel("default", "CLI Default")];
+
+    const normalized = normalizeAiConfigForUi(
+      buildAiConfigUpdate([claude], claude.id, "default", null),
+    );
+    expect(normalized.provider).toBe("claude_cli");
+    expect(normalized.providers[0].cliPath).toBe(
+      "C:\\Users\\demo\\.local\\bin\\claude.exe",
+    );
+  });
+
+  it("invokes detect_local_clis and passes cliPath to fetch_provider_models only when set", async () => {
+    invokeMock.mockResolvedValueOnce([]);
+    await detectLocalClis({ claude_cli: " C:\\bin\\claude.exe ", codex_cli: "  " });
+    expect(invokeMock).toHaveBeenCalledWith("detect_local_clis", {
+      customPaths: { claude_cli: "C:\\bin\\claude.exe" },
+    });
+
+    invokeMock.mockResolvedValueOnce([{ id: "default", displayName: "CLI Default" }]);
+    const models = await fetchProviderModels({
+      protocol: "claude_cli",
+      cliPath: "C:\\bin\\claude.exe",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("fetch_provider_models", {
+      protocol: "claude_cli",
+      baseUrl: null,
+      cliPath: "C:\\bin\\claude.exe",
+      secretKeyName: null,
+      apiKeyOverride: null,
+    });
+    expect(models).toEqual([{ id: "default", displayName: "CLI Default" }]);
   });
 });

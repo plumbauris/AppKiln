@@ -671,6 +671,7 @@ mod tests {
             provider_id: "test".into(),
             protocol: AiProviderKind::OpenAiCompatible,
             base_url: base_url.map(str::to_string),
+            cli_path: None,
             secret_key_name: "OPENAI_API_KEY".into(),
             retry_policy: AiRetryPolicy::DefaultTransient,
             model_id: model_id.into(),

@@ -37,9 +37,11 @@ pub use policy::{
     ToolPolicyGate, NON_TRUSTABLE_ACTION_KINDS,
 };
 pub use provider::{
-    build_provider, build_provider_for_target, build_provider_with_proxy, fetch_provider_models,
-    ChatMessage, ContentPart, FetchedModelInfo, LlmProvider, LlmRequest, LlmResponse,
-    LlmStreamEvent, Role, StreamSink, TokenUsage, ToolCall, ToolDefinition, ToolResult,
+    build_provider, build_provider_for_target, build_provider_with_proxy, detect_all_local_clis,
+    detect_local_cli, fetch_provider_models, fetch_provider_models_with_cli_path,
+    suggested_models_for_cli, ChatMessage, CliAuthStatus, ContentPart, FetchedModelInfo,
+    LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, LocalCliStatus, Role, StreamSink,
+    TokenUsage, ToolCall, ToolDefinition, ToolResult,
 };
 pub use recipes::{
     find_curated_recipe, list_curated_recipes, parse_catalog_json, CuratedRecipeInfo,

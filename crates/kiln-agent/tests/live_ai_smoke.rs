@@ -78,6 +78,7 @@ async fn run_provider_live_matrix(
         provider_id: format!("live-{protocol:?}"),
         protocol,
         base_url,
+        cli_path: None,
         secret_key_name: protocol.secret_key_name().into(),
         retry_policy: AiRetryPolicy::DefaultTransient,
         model_id,

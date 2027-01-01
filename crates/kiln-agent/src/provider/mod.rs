@@ -1,10 +1,17 @@
 pub mod anthropic;
+pub mod cli_bridge;
+pub mod cli_detect;
 pub mod gemini;
 pub mod openai;
 pub mod sse;
 
 use crate::error::{redact_error_message, AgentError};
 use crate::provider::anthropic::AnthropicProvider;
+use crate::provider::cli_bridge::CliBridgeProvider;
+pub use crate::provider::cli_detect::{
+    detect_all_local_clis, detect_local_cli, suggested_models_for_cli, CliAuthStatus,
+    LocalCliStatus,
+};
 use crate::provider::gemini::GeminiProvider;
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::sse::{SseEvent, SseParser};
@@ -228,6 +235,12 @@ pub fn build_provider_for_target(
             api_key,
             inherit_system_proxy,
         )?),
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+            Arc::new(CliBridgeProvider::new_from_target(
+                target,
+                inherit_system_proxy,
+            )?)
+        }
     };
     Ok(provider)
 }
@@ -241,6 +254,7 @@ pub(crate) fn default_target_for_legacy(
         provider_id: String::new(),
         protocol,
         base_url: base_url.map(str::to_string),
+        cli_path: None,
         secret_key_name: protocol.secret_key_name().to_string(),
         retry_policy: AiRetryPolicy::DefaultTransient,
         model_id: model.to_string(),
@@ -274,10 +288,35 @@ pub async fn fetch_provider_models(
     api_key: String,
     inherit_system_proxy: bool,
 ) -> Result<Vec<FetchedModelInfo>, AgentError> {
+    fetch_provider_models_with_cli_path(protocol, base_url, None, api_key, inherit_system_proxy)
+        .await
+}
+
+pub async fn fetch_provider_models_with_cli_path(
+    protocol: AiProviderKind,
+    base_url: Option<&str>,
+    cli_path: Option<&str>,
+    api_key: String,
+    inherit_system_proxy: bool,
+) -> Result<Vec<FetchedModelInfo>, AgentError> {
+    if protocol.is_local_cli() {
+        let status = detect_local_cli(protocol, cli_path, inherit_system_proxy).await;
+        if !status.installed {
+            return Err(AgentError::InvalidConfig(format!(
+                "{} (`{}`) was not found. Install it or set a custom CLI path first.",
+                status.display_name, status.command
+            )));
+        }
+        return Ok(status.suggested_models);
+    }
+
     let default_url = match protocol {
         AiProviderKind::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL,
         AiProviderKind::Anthropic => DEFAULT_ANTHROPIC_BASE_URL,
         AiProviderKind::Gemini => DEFAULT_GEMINI_BASE_URL,
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+            unreachable!("handled above")
+        }
     };
     let parsed_base = parse_base_url(base_url, default_url)?;
     let api_key = api_key.trim().to_string();
@@ -305,6 +344,9 @@ pub async fn fetch_provider_models(
                 ));
             }
         }
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+            unreachable!("handled above")
+        }
     }
 
     let base_endpoint = build_models_endpoint(protocol, &parsed_base)?;
@@ -313,6 +355,9 @@ pub async fn fetch_provider_models(
         AiProviderKind::OpenAiCompatible => "openai_compatible",
         AiProviderKind::Anthropic => "anthropic",
         AiProviderKind::Gemini => "gemini",
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+            unreachable!("handled above")
+        }
     };
 
     let mut deduped: BTreeMap<String, String> = BTreeMap::new();
@@ -329,7 +374,10 @@ pub async fn fetch_provider_models(
                 AiProviderKind::Gemini => {
                     page_url.query_pairs_mut().append_pair("pageToken", token);
                 }
-                AiProviderKind::OpenAiCompatible => {}
+                AiProviderKind::OpenAiCompatible
+                | AiProviderKind::ClaudeCli
+                | AiProviderKind::CodexCli
+                | AiProviderKind::GeminiCli => {}
             }
         }
 
@@ -347,6 +395,9 @@ pub async fn fetch_provider_models(
             }
             AiProviderKind::Gemini => {
                 builder = builder.header("x-goog-api-key", &api_key);
+            }
+            AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+                unreachable!("handled above")
             }
         }
 
@@ -395,6 +446,11 @@ fn build_models_endpoint(protocol: AiProviderKind, base: &Url) -> Result<Url, Ag
             } else {
                 format!("{trimmed}/v1beta/models")
             }
+        }
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {
+            return Err(AgentError::InvalidConfig(
+                "local CLI protocols do not use an HTTP models endpoint".into(),
+            ));
         }
     };
     Url::parse(&full).map_err(|err| AgentError::InvalidConfig(format!("invalid models URL: {err}")))
@@ -445,6 +501,7 @@ fn extract_next_models_cursor(protocol: AiProviderKind, val: &Value) -> Option<S
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => None,
     }
 }
 
@@ -539,6 +596,7 @@ fn collect_models_page(
                 insert(stripped, display);
             }
         }
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => {}
     }
 
     Ok(())

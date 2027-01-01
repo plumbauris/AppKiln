@@ -2574,9 +2574,13 @@ fn build_byok_upstream_config(
     settings: &Settings,
 ) -> Result<ByokUpstreamConfig, String> {
     let resolved = settings.ai.resolve_active();
-    let api_key = SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
-        .map_err(|e| format!("failed to read global AI secret: {e}"))?
-        .unwrap_or_default();
+    let api_key = if resolved.protocol.is_local_cli() {
+        String::new()
+    } else {
+        SecretStore::get_secret(&root.secrets_path(), &resolved.secret_key_name)
+            .map_err(|e| format!("failed to read global AI secret: {e}"))?
+            .unwrap_or_default()
+    };
 
     let base_url = resolved
         .base_url
@@ -2599,6 +2603,7 @@ fn default_byok_base_url(provider: AiProviderKind) -> &'static str {
         AiProviderKind::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL,
         AiProviderKind::Anthropic => DEFAULT_ANTHROPIC_BASE_URL,
         AiProviderKind::Gemini => DEFAULT_GEMINI_BASE_URL,
+        AiProviderKind::ClaudeCli | AiProviderKind::CodexCli | AiProviderKind::GeminiCli => "",
     }
 }
 

@@ -617,6 +617,18 @@ describe("hasConfiguredAiKey (Review Focus #5)", () => {
     expect(hasConfiguredAiKey(anthropicLoopback, [])).toBe(false);
     expect(hasConfiguredAiKey(geminiLoopback, [])).toBe(false);
     expect(hasConfiguredAiKey(anthropicLoopback, ["ANTHROPIC_API_KEY"])).toBe(true);
+
+    // Local CLI subscription bridges are keyless-ready once a model is selected.
+    for (const cliProto of ["claude_cli", "codex_cli", "gemini_cli"] as const) {
+      const cliReady = makeSettings({
+        ai: {
+          provider: cliProto,
+          model: "default",
+          baseUrl: null,
+        },
+      });
+      expect(hasConfiguredAiKey(cliReady, [])).toBe(true);
+    }
   });
 
   it("checks the active provider profile secretKeyName when multi-provider catalog is present", () => {

@@ -575,6 +575,7 @@ mod tests {
             provider_id: "gemini".into(),
             protocol: AiProviderKind::Gemini,
             base_url: None,
+            cli_path: None,
             secret_key_name: "GEMINI_API_KEY".into(),
             retry_policy: AiRetryPolicy::DefaultTransient,
             model_id: "gemini-2.5-flash".into(),
