@@ -28,6 +28,21 @@ impl IpcServer {
         })
     }
 
+    /// Binds a Named Pipe server with an explicit SDDL security descriptor.
+    ///
+    /// Used by privileged services (such as `FictilGuard`) that must allow
+    /// connections from the interactive desktop user while still rejecting
+    /// AppContainer (`AC`), `Everyone` (`WD`), and remote SMB clients.
+    pub fn bind_with_sddl(pipe_name: &str, sddl: &str) -> Result<Self, IpcError> {
+        let security = UserOnlySecurity::from_sddl(sddl)?;
+        let first_listener = bind_pipe_instance(pipe_name, &security, true)?;
+        Ok(Self {
+            pipe_name: pipe_name.to_string(),
+            security,
+            first_listener,
+        })
+    }
+
     pub fn pipe_name(&self) -> &str {
         &self.pipe_name
     }

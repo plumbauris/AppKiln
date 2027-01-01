@@ -57,6 +57,13 @@ impl UserOnlySecurity {
     pub(crate) fn for_current_user() -> Result<Self, IpcError> {
         let sid = current_user_sid_string()?;
         let sddl = build_user_only_sddl(&sid);
+        Self::from_sddl(&sddl)
+    }
+
+    pub(crate) fn from_sddl(sddl: &str) -> Result<Self, IpcError> {
+        if sddl.trim().is_empty() {
+            return Err(IpcError::Security("SDDL string must not be empty".into()));
+        }
         let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let mut sd = PSECURITY_DESCRIPTOR::default();
 

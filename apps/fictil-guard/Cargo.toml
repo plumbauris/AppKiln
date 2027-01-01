@@ -1,0 +1,15 @@
+[package]
+name = "fictil-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+fictil-core = { path = "../../crates/fictil-core" }
+fictil-ipc = { path = "../../crates/fictil-ipc" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+windows.workspace = true

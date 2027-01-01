@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod env;
+pub mod guard_client;
 pub mod job;
 pub mod port;
 pub mod registry;
@@ -16,6 +17,10 @@ pub use driver::{
 pub use env::{
     apply_system_proxy_to_reqwest, detect_system_proxy, merge_no_proxy,
     resolve_proxy_env_overrides, EnvBuilder, ProxyEnvOverrides, SystemProxyConfig,
+};
+pub use guard_client::{
+    FictilGuardClient, GuardPolicySpec, GuardStatus, FICTIL_GUARD_PIPE_NAME,
+    FICTIL_GUARD_SERVICE_NAME,
 };
 pub use job::{is_pid_alive, JobObjectGuard, SpawnedChild};
 pub use port::PortBroker;

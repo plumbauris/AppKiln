@@ -17,5 +17,10 @@ fictil_preinstall_skip_shutdown:
   nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\fictil-launcher.exe" --shutdown-all --no-ui'
   Pop $0
 fictil_preuninstall_skip_shutdown:
+  IfFileExists "$INSTDIR\fictil-guard.exe" 0 fictil_preuninstall_skip_guard
+  DetailPrint "Removing optional FictilGuard WFP service (if installed)..."
+  nsExec::ExecToLog /TIMEOUT=15000 '"$INSTDIR\fictil-guard.exe" --uninstall'
+  Pop $0
+fictil_preuninstall_skip_guard:
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Fictil"
 !macroend
