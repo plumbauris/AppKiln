@@ -66,10 +66,16 @@ try {
         "live_recipe_omni_tools",
         "live_recipe_mermaid_live_editor",
         "live_recipe_excalidraw",
+        "live_recipe_regex_vis",
+        "live_recipe_svgomg",
+        "live_recipe_icones",
         "live_recipe_flatnotes",
+        "live_recipe_datasette",
+        "live_recipe_sqlite_web",
         "live_recipe_nextchat",
         "live_recipe_streamlit_llm_examples",
-        "live_recipe_customtkinter_showcase"
+        "live_recipe_customtkinter_showcase",
+        "live_recipe_ttkbootstrap_showcase"
     )
 
     $selected = @(if ([string]::IsNullOrWhiteSpace($Target)) {

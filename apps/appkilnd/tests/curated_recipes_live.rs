@@ -687,3 +687,87 @@ async fn live_recipe_customtkinter_showcase() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_regex_vis() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "regex-vis",
+        kind: AppKind::Web,
+        requires_secrets: false,
+        expects_static_build: true,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_svgomg() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "svgomg",
+        kind: AppKind::Web,
+        requires_secrets: false,
+        expects_static_build: true,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_datasette() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "datasette",
+        kind: AppKind::Web,
+        requires_secrets: false,
+        expects_static_build: false,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_sqlite_web() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "sqlite-web",
+        kind: AppKind::Web,
+        requires_secrets: false,
+        expects_static_build: false,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_icones() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "icones",
+        kind: AppKind::Web,
+        requires_secrets: false,
+        expects_static_build: true,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "live curated recipe verification; run via scripts/verify-recipes-live.ps1"]
+async fn live_recipe_ttkbootstrap_showcase() {
+    verify_live_target(LiveTarget {
+        source_type: "recipe",
+        id: "ttkbootstrap-showcase",
+        kind: AppKind::NativeGui,
+        requires_secrets: false,
+        expects_static_build: false,
+        onboarding_timeout: Duration::from_secs(600),
+    })
+    .await;
+}

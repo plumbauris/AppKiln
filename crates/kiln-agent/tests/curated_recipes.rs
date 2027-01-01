@@ -113,7 +113,7 @@ fn assert_trusted_cmd(recipe_id: &str, label: &str, cmd: &str) {
 #[test]
 fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
     let recipes = list_curated_recipes();
-    assert_eq!(recipes.len(), 7, "expected exactly 7 curated recipes");
+    assert_eq!(recipes.len(), 13, "expected exactly 13 curated recipes");
 
     let mut ids = HashSet::new();
     let mut categories = HashSet::new();
@@ -252,10 +252,16 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
         "omni-tools",
         "mermaid-live-editor",
         "excalidraw",
+        "regex-vis",
+        "svgomg",
+        "icones",
         "flatnotes",
+        "datasette",
+        "sqlite-web",
         "nextchat",
         "streamlit-llm-examples",
         "customtkinter-showcase",
+        "ttkbootstrap-showcase",
     ]
     .into_iter()
     .collect();
@@ -301,18 +307,22 @@ fn all_curated_recipes_have_valid_manifests_permissive_licenses_and_safe_env() {
             .any(|s| s.env == "OPENAI_API_KEY" && s.supports_byok_proxy));
     }
 
-    for static_id in ["omni-tools", "mermaid-live-editor"] {
+    for static_id in ["omni-tools", "mermaid-live-editor", "regex-vis", "svgomg", "icones"] {
         let (info, manifest) = find_curated_recipe(static_id).unwrap();
         assert!(info.supports_static_build);
         assert!(manifest.build.is_some());
     }
 
-    let (ctk_info, _) = find_curated_recipe("customtkinter-showcase").unwrap();
-    assert_eq!(ctk_info.kind, AppKind::NativeGui);
-    assert_eq!(ctk_info.category, "python_gui");
+    for gui_id in ["customtkinter-showcase", "ttkbootstrap-showcase"] {
+        let (gui_info, _) = find_curated_recipe(gui_id).unwrap();
+        assert_eq!(gui_info.kind, AppKind::NativeGui);
+        assert_eq!(gui_info.category, "python_gui");
+    }
 
-    let (st_info, _) = find_curated_recipe("streamlit-llm-examples").unwrap();
-    assert_eq!(st_info.license, "Apache-2.0");
+    for apache_id in ["streamlit-llm-examples", "datasette"] {
+        let (info, _) = find_curated_recipe(apache_id).unwrap();
+        assert_eq!(info.license, "Apache-2.0");
+    }
 }
 
 #[test]

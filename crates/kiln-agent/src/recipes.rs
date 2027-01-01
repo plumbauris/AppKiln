@@ -25,8 +25,28 @@ const EMBEDDED_RECIPE_MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../../recipes/curated/excalidraw/kiln.manifest.json"),
     ),
     (
+        "regex-vis",
+        include_str!("../../../recipes/curated/regex-vis/kiln.manifest.json"),
+    ),
+    (
+        "svgomg",
+        include_str!("../../../recipes/curated/svgomg/kiln.manifest.json"),
+    ),
+    (
+        "icones",
+        include_str!("../../../recipes/curated/icones/kiln.manifest.json"),
+    ),
+    (
         "flatnotes",
         include_str!("../../../recipes/curated/flatnotes/kiln.manifest.json"),
+    ),
+    (
+        "datasette",
+        include_str!("../../../recipes/curated/datasette/kiln.manifest.json"),
+    ),
+    (
+        "sqlite-web",
+        include_str!("../../../recipes/curated/sqlite-web/kiln.manifest.json"),
     ),
     (
         "nextchat",
@@ -39,6 +59,10 @@ const EMBEDDED_RECIPE_MANIFESTS: &[(&str, &str)] = &[
     (
         "customtkinter-showcase",
         include_str!("../../../recipes/curated/customtkinter-showcase/kiln.manifest.json"),
+    ),
+    (
+        "ttkbootstrap-showcase",
+        include_str!("../../../recipes/curated/ttkbootstrap-showcase/kiln.manifest.json"),
     ),
 ];
 

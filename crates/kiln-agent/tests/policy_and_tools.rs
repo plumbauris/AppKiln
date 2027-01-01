@@ -1410,3 +1410,30 @@ async fn high_risk_yellow_approvals_disallow_trust_session_and_reject_bypass() {
         PolicyDecision::Deny { .. }
     ));
 }
+
+#[test]
+fn pnpm_exec_vite_build_is_green_while_other_exec_subcommands_require_approval() {
+    let (_sb, _out, sandbox_dir, _ws) = make_sandbox("demo-app");
+    let prompter = Arc::new(RecordingPrompter::with_decisions(
+        vec![],
+        ApprovalDecision::AllowOnce,
+    ));
+    let gate = ToolPolicyGate::new(sandbox_dir, "demo-app".into(), prompter);
+
+    assert!(matches!(
+        gate.classify_command("pnpm", &args(&["exec", "vite", "build"])),
+        PolicyDecision::Allow
+    ));
+    assert!(matches!(
+        gate.classify_command("pnpm", &args(&["exec", "vite", "--host", "127.0.0.1"])),
+        PolicyDecision::RequireApproval(_)
+    ));
+    assert!(matches!(
+        gate.classify_command("pnpm", &args(&["exec", "tsx", "scripts/prepare.ts"])),
+        PolicyDecision::RequireApproval(_)
+    ));
+    assert!(matches!(
+        gate.classify_command("npm", &args(&["exec", "vite", "build"])),
+        PolicyDecision::RequireApproval(_)
+    ));
+}

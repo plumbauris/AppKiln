@@ -1340,6 +1340,12 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
                     ),
                     _,
                 ) => true,
+                (Some("exec"), Some("vite"))
+                    if exe_stem == "pnpm"
+                        && args.get(2).map(String::as_str) == Some("build") =>
+                {
+                    true
+                }
                 _ => false,
             }
         }
