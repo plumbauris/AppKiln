@@ -15,8 +15,9 @@ pub use manifest::{
 pub use redactor::{SecretRedactor, REDACTED_PLACEHOLDER};
 pub use registry::{AppRecord, AppState, RegistryDb};
 pub use root::KilnRoot;
-pub use secrets::SecretStore;
+pub use secrets::{mask_secret_preview, SecretStore};
 pub use settings::{
-    normalize_download_dir, AiConfig, AiProviderKind, MirrorConfig, MirrorPreset, Settings,
-    ThemeMode, UiLanguage,
+    normalize_download_dir, AiConfig, AiModelEntry, AiModelInputs, AiProviderKind,
+    AiProviderProfile, AiReasoningLevelOption, AiRetryPolicy, MirrorConfig, MirrorPreset,
+    ResolvedAiTarget, Settings, ThemeMode, UiLanguage,
 };

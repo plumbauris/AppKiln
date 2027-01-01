@@ -311,11 +311,11 @@ fn settings_deserializes_legacy_m0_json_and_roundtrips_ai_config() {
     );
 
     let mut s = loaded;
-    s.ai = AiConfig {
-        provider: AiProviderKind::Anthropic,
-        model: "claude-sonnet-4-20250514".into(),
-        base_url: Some("https://proxy.example/anthropic".into()),
-    };
+    s.ai = AiConfig::from_legacy(
+        AiProviderKind::Anthropic,
+        "claude-sonnet-4-20250514",
+        Some("https://proxy.example/anthropic".into()),
+    );
     let roundtrip_path = tmp.path().join("ai_settings.json");
     s.save(&roundtrip_path).unwrap();
     let raw_json: serde_json::Value =
@@ -324,11 +324,11 @@ fn settings_deserializes_legacy_m0_json_and_roundtrips_ai_config() {
     assert_eq!(raw_json["ai"]["baseUrl"], "https://proxy.example/anthropic");
     assert_eq!(Settings::load_or_default(&roundtrip_path).unwrap(), s);
 
-    s.ai = AiConfig {
-        provider: AiProviderKind::Gemini,
-        model: "gemini-2.5-flash".into(),
-        base_url: Some("https://proxy.example/gemini".into()),
-    };
+    s.ai = AiConfig::from_legacy(
+        AiProviderKind::Gemini,
+        "gemini-2.5-flash",
+        Some("https://proxy.example/gemini".into()),
+    );
     s.save(&roundtrip_path).unwrap();
     assert_eq!(Settings::load_or_default(&roundtrip_path).unwrap(), s);
 }

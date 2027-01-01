@@ -25,6 +25,34 @@ impl Drop for LocalBlobGuard {
 
 pub struct SecretStore;
 
+/// Returns a safe, non-reversible preview of a secret value for UI display.
+///
+/// Secrets with trimmed length `<= 8` always collapse to `"••••••••"`. Longer
+/// secrets preserve at most `min(7, len / 4)` printable ASCII prefix characters
+/// followed by 16 bullets, falling back to `"••••••••"` if any prefix char is
+/// non-ASCII or control.
+pub fn mask_secret_preview(value: &str) -> String {
+    const SHORT_MASK: &str = "••••••••";
+    const SUFFIX_MASK: &str = "••••••••••••••••";
+
+    let trimmed = value.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return SHORT_MASK.to_string();
+    }
+
+    let prefix_len = 7.min(chars.len() / 4);
+    if chars[..prefix_len]
+        .iter()
+        .any(|c| !c.is_ascii() || c.is_ascii_control())
+    {
+        return SHORT_MASK.to_string();
+    }
+
+    let prefix: String = chars[..prefix_len].iter().collect();
+    format!("{prefix}{SUFFIX_MASK}")
+}
+
 impl SecretStore {
     pub fn set_secret(path: &Path, key: &str, value: &str) -> Result<(), KilnCoreError> {
         if key.trim().is_empty() {
@@ -54,6 +82,14 @@ impl SecretStore {
 
     pub fn list_keys(path: &Path) -> Result<Vec<String>, KilnCoreError> {
         Ok(Self::load_all(path)?.into_keys().collect())
+    }
+
+    pub fn list_key_hints(path: &Path) -> Result<BTreeMap<String, String>, KilnCoreError> {
+        let all = Self::load_all(path)?;
+        Ok(all
+            .into_iter()
+            .map(|(key, value)| (key, mask_secret_preview(&value)))
+            .collect())
     }
 
     pub fn load_all(path: &Path) -> Result<BTreeMap<String, String>, KilnCoreError> {
@@ -134,4 +170,48 @@ fn dpapi_decrypt(ciphertext: &[u8]) -> Result<Vec<u8>, KilnCoreError> {
     // SAFETY: `CryptUnprotectData` succeeded and returned a valid buffer of `len` bytes.
     let bytes = unsafe { std::slice::from_raw_parts(guard.0.pbData, len) }.to_vec();
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn mask_secret_preview_never_leaks_short_keys_or_suffixes() {
+        assert_eq!(mask_secret_preview(""), "••••••••");
+        assert_eq!(mask_secret_preview("   "), "••••••••");
+        assert_eq!(mask_secret_preview("short123"), "••••••••");
+        assert_eq!(mask_secret_preview("秘钥测试1234567890"), "••••••••");
+
+        let masked_23 = mask_secret_preview("sk-sp-H1234567890abcdef");
+        assert_eq!(masked_23, "sk-sp••••••••••••••••");
+        assert!(!masked_23.contains("abcdef"));
+
+        let masked_24 = mask_secret_preview("sk-sp-H1234567890abcdefg");
+        assert_eq!(masked_24, "sk-sp-••••••••••••••••");
+        assert!(!masked_24.contains("abcdefg"));
+
+        let masked_long = mask_secret_preview("sk-proj-abcdefghijklmnopqrstuvwxyz1234567890");
+        assert_eq!(masked_long, "sk-proj••••••••••••••••");
+        assert!(!masked_long.contains("1234567890"));
+    }
+
+    #[test]
+    fn list_key_hints_returns_masked_previews_from_dpapi_store() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("secrets.dpapi");
+        SecretStore::set_secret(&path, "OPENAI_API_KEY", "sk-proj-secret-tail-12349999").unwrap();
+        SecretStore::set_secret(&path, "AI_PROVIDER_KEY_SHORT", "tinykey").unwrap();
+
+        let hints = SecretStore::list_key_hints(&path).unwrap();
+        assert_eq!(hints.len(), 2);
+        let openai_hint = hints.get("OPENAI_API_KEY").unwrap();
+        assert_eq!(openai_hint, "sk-proj••••••••••••••••");
+        assert!(!openai_hint.contains("9999"));
+        assert_eq!(
+            hints.get("AI_PROVIDER_KEY_SHORT").map(String::as_str),
+            Some("••••••••")
+        );
+    }
 }

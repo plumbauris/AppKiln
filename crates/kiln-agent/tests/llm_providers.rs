@@ -230,11 +230,11 @@ async fn openai_streams_multimodal_utf8_split_tool_calls_and_usage() {
     let base = spawn_server(app).await;
     let secret = "sk-openai-test-secret-123456";
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
-            base_url: Some(format!("{base}/v1")),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some(format!("{base}/v1")),
+        ),
         secret.into(),
     )
     .unwrap();
@@ -314,11 +314,11 @@ async fn openai_loopback_ollama_allows_empty_api_key_and_omits_auth_header() {
 
     let base = spawn_server(app).await;
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "qwen2.5-coder:7b".into(),
-            base_url: Some(format!("{base}/v1")),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "qwen2.5-coder:7b",
+            Some(format!("{base}/v1")),
+        ),
         String::new(),
     )
     .unwrap();
@@ -350,31 +350,23 @@ async fn openai_loopback_ollama_allows_empty_api_key_and_omits_auth_header() {
 #[test]
 fn remote_openai_and_anthropic_and_gemini_require_api_key() {
     let remote_openai = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
-            base_url: Some("https://api.openai.com/v1".into()),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some("https://api.openai.com/v1".into()),
+        ),
         "   ".into(),
     );
     assert!(matches!(remote_openai, Err(AgentError::InvalidConfig(_))));
 
     let anthropic = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::Anthropic,
-            model: "claude-sonnet-4-20250514".into(),
-            base_url: None,
-        },
+        &AiConfig::from_legacy(AiProviderKind::Anthropic, "claude-sonnet-4-20250514", None),
         String::new(),
     );
     assert!(matches!(anthropic, Err(AgentError::InvalidConfig(_))));
 
     let gemini = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::Gemini,
-            model: "gemini-2.5-flash".into(),
-            base_url: None,
-        },
+        &AiConfig::from_legacy(AiProviderKind::Gemini, "gemini-2.5-flash", None),
         String::new(),
     );
     assert!(matches!(gemini, Err(AgentError::InvalidConfig(_))));
@@ -438,11 +430,11 @@ async fn anthropic_streams_cache_control_images_and_input_json_delta_tool_calls(
     let base = spawn_server(app).await;
     let secret = "sk-ant-test-secret-abcdef";
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::Anthropic,
-            model: "claude-sonnet-4-20250514".into(),
-            base_url: Some(base),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::Anthropic,
+            "claude-sonnet-4-20250514",
+            Some(base),
+        ),
         secret.into(),
     )
     .unwrap();
@@ -538,11 +530,7 @@ async fn gemini_uses_header_not_query_and_parses_inline_data_and_function_call()
     let base = spawn_server(app).await;
     let secret = "AIzaSyTestSecretKey987654";
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::Gemini,
-            model: "gemini-2.5-flash".into(),
-            base_url: Some(base),
-        },
+        &AiConfig::from_legacy(AiProviderKind::Gemini, "gemini-2.5-flash", Some(base)),
         secret.into(),
     )
     .unwrap();
@@ -614,14 +602,20 @@ fn gemini_rejects_model_path_traversal_and_unsafe_chars() {
         "gemini-2.5-flash#frag",
         "gemini 2.5 flash",
     ] {
-        let res = build_provider(
-            &AiConfig {
+        let cfg = if bad.is_empty() {
+            AiConfig {
                 provider: AiProviderKind::Gemini,
                 model: bad.into(),
                 base_url: None,
-            },
-            "AIzaSyValidTestKey123".into(),
-        );
+                active_provider_id: String::new(),
+                active_model_id: String::new(),
+                active_reasoning_level: None,
+                providers: Vec::new(),
+            }
+        } else {
+            AiConfig::from_legacy(AiProviderKind::Gemini, bad, None)
+        };
+        let res = build_provider(&cfg, "AIzaSyValidTestKey123".into());
         assert!(
             matches!(res, Err(AgentError::InvalidConfig(_))),
             "expected InvalidConfig for model {bad:?}"
@@ -651,11 +645,11 @@ async fn http_401_and_429_map_to_typed_errors_and_redact_api_key() {
 
         let base = spawn_server(app).await;
         let provider = build_provider(
-            &AiConfig {
-                provider: AiProviderKind::OpenAiCompatible,
-                model: "gpt-4o-mini".into(),
-                base_url: Some(format!("{base}/v1")),
-            },
+            &AiConfig::from_legacy(
+                AiProviderKind::OpenAiCompatible,
+                "gpt-4o-mini",
+                Some(format!("{base}/v1")),
+            ),
             secret.into(),
         )
         .unwrap();
@@ -703,11 +697,11 @@ async fn cancelling_token_mid_stream_aborts_within_500ms() {
 
     let base = spawn_server(app).await;
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
-            base_url: Some(format!("{base}/v1")),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some(format!("{base}/v1")),
+        ),
         "sk-cancel-test-key-0001".into(),
     )
     .unwrap();
@@ -750,11 +744,11 @@ async fn cancelling_in_single_chunk_stops_remaining_events_and_done() {
 
     let base = spawn_server(app).await;
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
-            base_url: Some(format!("{base}/v1")),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some(format!("{base}/v1")),
+        ),
         "sk-cancel-single-chunk-0001".into(),
     )
     .unwrap();
@@ -797,11 +791,11 @@ async fn cancelling_on_eof_flush_returns_cancelled_without_done() {
 
     let base = spawn_server(app).await;
     let provider = build_provider(
-        &AiConfig {
-            provider: AiProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".into(),
-            base_url: Some(format!("{base}/v1")),
-        },
+        &AiConfig::from_legacy(
+            AiProviderKind::OpenAiCompatible,
+            "gpt-4o-mini",
+            Some(format!("{base}/v1")),
+        ),
         "sk-cancel-eof-0001".into(),
     )
     .unwrap();
