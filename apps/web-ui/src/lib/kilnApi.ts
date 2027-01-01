@@ -66,10 +66,69 @@ export interface MirrorConfig {
 
 export type AiProviderKind = "openai_compatible" | "anthropic" | "gemini";
 
+export type AiRetryPolicy = "default_transient" | "none" | "aggressive";
+
+export interface AiModelInputs {
+  text: boolean;
+  image: boolean;
+}
+
+export interface AiReasoningLevelOption {
+  level: string;
+  apiValue: string;
+}
+
+export interface AiModelEntry {
+  id: string;
+  displayName: string;
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  inputs: AiModelInputs;
+  reasoningEnabled: boolean;
+  reasoningLevels: AiReasoningLevelOption[];
+}
+
+export interface AiProviderProfile {
+  id: string;
+  displayName: string;
+  protocol: AiProviderKind;
+  baseUrl: string | null;
+  secretKeyName: string;
+  retryPolicy: AiRetryPolicy;
+  templateId: string | null;
+  models: AiModelEntry[];
+}
+
 export interface AiConfig {
   provider: AiProviderKind;
   model: string;
   baseUrl: string | null;
+  activeProviderId?: string;
+  activeModelId?: string;
+  activeReasoningLevel?: string | null;
+  providers?: AiProviderProfile[];
+}
+
+export interface NormalizedAiConfig {
+  provider: AiProviderKind;
+  model: string;
+  baseUrl: string | null;
+  activeProviderId: string;
+  activeModelId: string;
+  activeReasoningLevel: string | null;
+  providers: AiProviderProfile[];
+}
+
+export interface FetchedModelInfo {
+  id: string;
+  displayName: string;
+}
+
+export interface FetchProviderModelsParams {
+  protocol: AiProviderKind;
+  baseUrl?: string | null;
+  secretKeyName?: string | null;
+  apiKeyOverride?: string | null;
 }
 
 export const AI_PROVIDER_SECRET_KEYS: Record<AiProviderKind, string> = {
@@ -785,6 +844,25 @@ export async function ensureRuntime(
 
 export async function listSecretKeys(): Promise<string[]> {
   return invoke<string[]>("list_secret_keys");
+}
+
+export async function listSecretHints(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("list_secret_hints");
+}
+
+export async function deleteSecret(key: string): Promise<void> {
+  await invoke("delete_secret", { key });
+}
+
+export async function fetchProviderModels(
+  params: FetchProviderModelsParams,
+): Promise<FetchedModelInfo[]> {
+  return invoke<FetchedModelInfo[]>("fetch_provider_models", {
+    protocol: params.protocol,
+    baseUrl: params.baseUrl ?? null,
+    secretKeyName: params.secretKeyName ?? null,
+    apiKeyOverride: params.apiKeyOverride ?? null,
+  });
 }
 
 export async function pickFolder(

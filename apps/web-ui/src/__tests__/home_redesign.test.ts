@@ -573,6 +573,91 @@ describe("hasConfiguredAiKey (Review Focus #5)", () => {
     expect(hasConfiguredAiKey(geminiSettings, ["OPENAI_API_KEY"])).toBe(false);
     expect(hasConfiguredAiKey(geminiSettings, ["GEMINI_API_KEY"])).toBe(true);
   });
+
+  it("treats openai_compatible on loopback URLs as keyless-ready, while anthropic/gemini always require keys (Design Ruling #3)", () => {
+    const ollamaLoopback = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "qwen2.5-coder:7b",
+        baseUrl: "http://127.0.0.1:11434/v1",
+      },
+    });
+    const localhostLoopback = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "llama3.2",
+        baseUrl: "http://localhost:11434/v1",
+      },
+    });
+    const ipv6Loopback = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "llama3.2",
+        baseUrl: "http://[::1]:11434/v1",
+      },
+    });
+    const anthropicLoopback = makeSettings({
+      ai: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        baseUrl: "http://127.0.0.1:8080",
+      },
+    });
+    const geminiLoopback = makeSettings({
+      ai: {
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        baseUrl: "http://localhost:8080",
+      },
+    });
+
+    expect(hasConfiguredAiKey(ollamaLoopback, [])).toBe(true);
+    expect(hasConfiguredAiKey(localhostLoopback, [])).toBe(true);
+    expect(hasConfiguredAiKey(ipv6Loopback, [])).toBe(true);
+    expect(hasConfiguredAiKey(anthropicLoopback, [])).toBe(false);
+    expect(hasConfiguredAiKey(geminiLoopback, [])).toBe(false);
+    expect(hasConfiguredAiKey(anthropicLoopback, ["ANTHROPIC_API_KEY"])).toBe(true);
+  });
+
+  it("checks the active provider profile secretKeyName when multi-provider catalog is present", () => {
+    const deepseekSettings = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "deepseek-chat",
+        baseUrl: "https://api.deepseek.com/v1",
+        activeProviderId: "deepseek",
+        activeModelId: "deepseek-chat",
+        activeReasoningLevel: null,
+        providers: [
+          {
+            id: "deepseek",
+            displayName: "DeepSeek",
+            protocol: "openai_compatible",
+            baseUrl: "https://api.deepseek.com/v1",
+            secretKeyName: "AI_PROVIDER_KEY_DEEPSEEK",
+            retryPolicy: "default_transient",
+            templateId: "deepseek",
+            models: [
+              {
+                id: "deepseek-chat",
+                displayName: "DeepSeek Chat",
+                contextWindow: 65536,
+                maxOutputTokens: 8192,
+                inputs: { text: true, image: false },
+                reasoningEnabled: false,
+                reasoningLevels: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(hasConfiguredAiKey(deepseekSettings, ["OPENAI_API_KEY"])).toBe(false);
+    expect(hasConfiguredAiKey(deepseekSettings, ["AI_PROVIDER_KEY_DEEPSEEK"])).toBe(
+      true,
+    );
+  });
 });
 
 describe("reconcileActiveJobs & reconcileJobTrackingWithSummary", () => {

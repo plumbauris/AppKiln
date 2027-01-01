@@ -1,8 +1,11 @@
 import {
-  AI_PROVIDER_SECRET_KEYS,
   isTerminalOnboardingPhase,
   validateImportSource,
 } from "./kilnApi";
+import {
+  isOpenAiLoopbackUrl,
+  resolveActiveAiSelection,
+} from "./aiCatalog";
 import type {
   AppRecord,
   CuratedRecipeInfo,
@@ -400,18 +403,19 @@ export function reconcileJobTrackingWithSummary(
 }
 
 /**
- * Returns whether the secret store contains the API key required by the currently selected AI provider.
+ * Returns whether the secret store contains the API key required by the currently active AI provider,
+ * or if the active provider is an OpenAI-compatible local loopback endpoint.
  */
 export function hasConfiguredAiKey(
-  settings: Settings | null,
+  settings: Settings | null | undefined,
   configuredKeys: readonly string[],
 ): boolean {
   if (!settings?.ai) {
     return false;
   }
-  const requiredKey = AI_PROVIDER_SECRET_KEYS[settings.ai.provider];
-  if (!requiredKey) {
-    return false;
+  const { provider } = resolveActiveAiSelection(settings.ai);
+  if (isOpenAiLoopbackUrl(provider.protocol, provider.baseUrl)) {
+    return true;
   }
-  return configuredKeys.includes(requiredKey);
+  return configuredKeys.includes(provider.secretKeyName);
 }
