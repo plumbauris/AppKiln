@@ -10,6 +10,7 @@ use kiln_sandbox::WinUserlandSandbox;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -54,6 +55,7 @@ struct JobEntry {
     origin: Option<String>,
     cancel: CancellationToken,
     finished: bool,
+    created_seq: u64,
     done_tx: watch::Sender<bool>,
     done_rx: watch::Receiver<bool>,
 }
@@ -100,6 +102,7 @@ pub struct StartJobParams {
 #[derive(Clone, Default)]
 pub struct OnboardingJobManager {
     jobs: Arc<StdMutex<HashMap<String, JobEntry>>>,
+    next_seq: Arc<AtomicU64>,
 }
 
 impl OnboardingJobManager {
@@ -113,6 +116,24 @@ impl OnboardingJobManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
             .any(|entry| !entry.finished)
+    }
+
+    pub fn has_active_job_for_app(&self, app_id: &str) -> bool {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .any(|entry| !entry.finished && entry.app_id == app_id)
+    }
+
+    pub fn latest_job_for_app(&self, app_id: &str) -> Option<OnboardingJobSnapshot> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter(|entry| entry.app_id == app_id)
+            .max_by_key(|entry| entry.created_seq)
+            .map(JobEntry::snapshot)
     }
 
     pub fn list_active_jobs(&self) -> Vec<OnboardingJobSnapshot> {
@@ -153,6 +174,7 @@ impl OnboardingJobManager {
                 origin: None,
                 cancel: CancellationToken::new(),
                 finished: false,
+                created_seq: self.next_seq.fetch_add(1, Ordering::Relaxed) + 1,
                 done_tx,
                 done_rx,
             },
@@ -229,6 +251,7 @@ impl OnboardingJobManager {
                     origin: None,
                     cancel: cancel.clone(),
                     finished: false,
+                    created_seq: self.next_seq.fetch_add(1, Ordering::Relaxed) + 1,
                     done_tx,
                     done_rx,
                 },
@@ -874,6 +897,7 @@ mod tests {
                     origin: None,
                     cancel: cancel.clone(),
                     finished: false,
+                    created_seq: 1,
                     done_tx: done_tx.clone(),
                     done_rx,
                 },

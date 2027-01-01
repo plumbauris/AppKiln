@@ -2,6 +2,7 @@ mod app_runner;
 mod companion;
 mod daemon;
 mod jobs;
+mod studio_assistant;
 mod window_hub;
 
 use daemon::DaemonConfig;

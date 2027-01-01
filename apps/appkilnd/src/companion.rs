@@ -307,6 +307,31 @@ impl CompanionSessionManager {
             })
     }
 
+    pub fn has_active_turn_for_app(&self, app_id: &str) -> bool {
+        if self
+            .maintenance_apps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(app_id)
+        {
+            return true;
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(app_id)
+            .is_some_and(|entry| {
+                entry.active_turn_id.is_some()
+                    || entry.active_cancel.is_some()
+                    || matches!(
+                        entry.status,
+                        CompanionStatus::Running
+                            | CompanionStatus::AwaitingApproval
+                            | CompanionStatus::Rebuilding
+                    )
+            })
+    }
+
     pub fn has_session(&self, app_id: &str) -> bool {
         self.sessions
             .lock()
