@@ -95,6 +95,73 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function isValidProviderBaseUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd === -1) {
+    return false;
+  }
+  const afterScheme = trimmed.slice(schemeEnd + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority =
+    authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (authority.includes("@")) {
+    return false;
+  }
+  if (trimmed.includes("?") || trimmed.includes("#")) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  if (!parsed.hostname) {
+    return false;
+  }
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+  if (parsed.search || parsed.hash) {
+    return false;
+  }
+  return true;
+}
+
+function serializeAiConfigSnapshot(ai: AiConfig | undefined): string {
+  return JSON.stringify(normalizeAiConfigForUi(ai));
+}
+
+function mergeSyncedUiProviders(
+  prev: readonly UiProviderProfile[],
+  syncedProviders: readonly AiProviderProfile[],
+  makeUid: (prefix?: string) => string,
+): UiProviderProfile[] {
+  const prevById = new Map(prev.map((p) => [p.id, p]));
+  return syncedProviders.map((syncedProfile) => {
+    const oldProfile = prevById.get(syncedProfile.id);
+    const oldByModelId = new Map(
+      (oldProfile?.models ?? []).map((m) => [m.id.trim(), m]),
+    );
+    return {
+      ...syncedProfile,
+      models: syncedProfile.models.map((syncedModel) => ({
+        ...syncedModel,
+        _uid: oldByModelId.get(syncedModel.id)?._uid ?? makeUid("model"),
+        contextDraft: formatTokenCount(syncedModel.contextWindow),
+        maxOutputDraft: formatTokenCount(syncedModel.maxOutputTokens),
+      })),
+    };
+  });
+}
+
 function protocolShortBadge(protocol: AiProviderKind): string {
   switch (protocol) {
     case "openai_compatible":
@@ -332,6 +399,10 @@ export function AiProviderForm({
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const moveBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const lastResetTokenRef = useRef(resetToken);
+  const isDirtyRef = useRef(false);
+  const lastSyncedAiSnapshotRef = useRef<string>(
+    serializeAiConfigSnapshot(settings.ai),
+  );
   const settingsAiRef = useRef(settings.ai);
   settingsAiRef.current = settings.ai;
   const onSavingChangeRef = useRef(onSavingChange);
@@ -422,6 +493,10 @@ export function AiProviderForm({
       return;
     }
     lastResetTokenRef.current = resetToken;
+    isDirtyRef.current = false;
+    lastSyncedAiSnapshotRef.current = serializeAiConfigSnapshot(
+      settingsAiRef.current,
+    );
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
@@ -454,6 +529,33 @@ export function AiProviderForm({
     loadSecretHints();
   }, [resetToken, buildInitialState, loadSecretHints]);
 
+  // Keep form synced with external `settings.ai` updates (e.g. Companion model switcher)
+  // whenever the user does not have unsaved local edits.
+  useEffect(() => {
+    const nextSnapshot = serializeAiConfigSnapshot(settings.ai);
+    if (nextSnapshot === lastSyncedAiSnapshotRef.current) {
+      return;
+    }
+    if (isDirtyRef.current) {
+      return;
+    }
+    lastSyncedAiSnapshotRef.current = nextSnapshot;
+    const synced = normalizeAiConfigForUi(settings.ai);
+    setProviders((prev) => mergeSyncedUiProviders(prev, synced.providers, nextUid));
+    setActiveProviderId(synced.activeProviderId);
+    setActiveModelId(synced.activeModelId);
+    setActiveReasoningLevel(synced.activeReasoningLevel);
+    setSelectedProviderId((prev) =>
+      synced.providers.some((p) => p.id === prev)
+        ? prev
+        : synced.activeProviderId,
+    );
+    setConfirmDeleteProviderId((prev) =>
+      prev && synced.providers.some((p) => p.id === prev) ? prev : null,
+    );
+    setSavedMsg(null);
+  }, [settings.ai, nextUid]);
+
   const selectedProvider =
     providers.find((p) => p.id === selectedProviderId) ?? providers[0];
 
@@ -463,6 +565,9 @@ export function AiProviderForm({
   const selectedKeyHint = secretHints[selectedSecretKey] ?? "";
   const selectedIsLoopback = selectedProvider
     ? isOpenAiLoopbackUrl(selectedProvider.protocol, selectedProvider.baseUrl)
+    : false;
+  const selectedBaseUrlInvalid = selectedProvider
+    ? !isValidProviderBaseUrl(selectedProvider.baseUrl ?? "")
     : false;
   const isCustomOpen = selectedProvider
     ? Boolean(customSettingsOpen[selectedProvider.id])
@@ -505,6 +610,11 @@ export function AiProviderForm({
   function clearFeedback() {
     setError(null);
     setSavedMsg(null);
+  }
+
+  function markDirty() {
+    isDirtyRef.current = true;
+    clearFeedback();
   }
 
   function updateProvider(
@@ -561,7 +671,7 @@ export function AiProviderForm({
     setConfirmDeleteProviderId(null);
     setFetchPanelProviderId(null);
     setFetchError(null);
-    clearFeedback();
+    markDirty();
   }
 
   function handleAddCustomProvider() {
@@ -579,7 +689,7 @@ export function AiProviderForm({
     setConfirmDeleteProviderId(null);
     setFetchPanelProviderId(null);
     setFetchError(null);
-    clearFeedback();
+    markDirty();
   }
 
   function handleSetActiveProvider(provider: UiProviderProfile) {
@@ -587,7 +697,7 @@ export function AiProviderForm({
     const firstModelId = provider.models[0]?.id.trim() ?? "";
     setActiveModelId(firstModelId);
     setActiveReasoningLevel(null);
-    clearFeedback();
+    markDirty();
   }
 
   function handleConfirmDeleteProvider(target: UiProviderProfile) {
@@ -625,7 +735,7 @@ export function AiProviderForm({
       setActiveModelId(fallback.models[0]?.id.trim() ?? "");
       setActiveReasoningLevel(null);
     }
-    clearFeedback();
+    markDirty();
   }
 
   function handleRestoreDefaultModels() {
@@ -653,7 +763,7 @@ export function AiProviderForm({
       }
       return next;
     });
-    clearFeedback();
+    markDirty();
   }
 
   async function handleFetchModels() {
@@ -707,7 +817,7 @@ export function AiProviderForm({
     setFetchPanelProviderId(null);
     setSelectedFetchIds(new Set());
     setFetchSearch("");
-    clearFeedback();
+    markDirty();
   }
 
   function handleAddModel() {
@@ -729,7 +839,7 @@ export function AiProviderForm({
       models: [...p.models, starter],
     }));
     setExpandedModelUids((prev) => ({ ...prev, [starter._uid]: true }));
-    clearFeedback();
+    markDirty();
   }
 
   function handleDeleteModel(model: UiModelEntry) {
@@ -752,7 +862,7 @@ export function AiProviderForm({
       setActiveModelId(remaining[0]?.id.trim() ?? "");
       setActiveReasoningLevel(null);
     }
-    clearFeedback();
+    markDirty();
   }
 
   function handleMoveModel(
@@ -794,7 +904,7 @@ export function AiProviderForm({
         });
       }
     }
-    clearFeedback();
+    markDirty();
   }
 
   function handleRowDragStart(event: DragEvent<HTMLDivElement>, modelUid: string) {
@@ -838,7 +948,7 @@ export function AiProviderForm({
       }
       return model.reasoningLevels[0]?.level.trim() || null;
     });
-    clearFeedback();
+    markDirty();
   }
 
   function handleToggleReasoning(providerId: string, model: UiModelEntry, checked: boolean) {
@@ -850,7 +960,7 @@ export function AiProviderForm({
           ? DEFAULT_REASONING_LEVELS.map((opt) => ({ ...opt }))
           : m.reasoningLevels,
     }));
-    clearFeedback();
+    markDirty();
   }
 
   function handleUpdateReasoningRow(
@@ -865,7 +975,7 @@ export function AiProviderForm({
         idx === rowIndex ? { ...opt, ...patch } : opt,
       ),
     }));
-    clearFeedback();
+    markDirty();
   }
 
   function handleAddReasoningRow(providerId: string, modelUid: string) {
@@ -873,7 +983,7 @@ export function AiProviderForm({
       ...m,
       reasoningLevels: [...m.reasoningLevels, { level: "", apiValue: "" }],
     }));
-    clearFeedback();
+    markDirty();
   }
 
   function handleDeleteReasoningRow(providerId: string, modelUid: string, rowIndex: number) {
@@ -881,7 +991,7 @@ export function AiProviderForm({
       ...m,
       reasoningLevels: m.reasoningLevels.filter((_, idx) => idx !== rowIndex),
     }));
-    clearFeedback();
+    markDirty();
   }
 
   function validateAllProviders(): string | null {
@@ -889,6 +999,12 @@ export function AiProviderForm({
     const outputExceedsMsg = t("aiSettings.validationOutputExceedsContext");
 
     for (const provider of providers) {
+      const rawBaseUrl = provider.baseUrl?.trim() ?? "";
+      if (rawBaseUrl.length > 0 && !isValidProviderBaseUrl(rawBaseUrl)) {
+        setSelectedProviderId(provider.id);
+        setCustomSettingsOpen((prev) => ({ ...prev, [provider.id]: true }));
+        return `${provider.displayName || provider.id}: ${t("aiSettings.validationInvalidBaseUrl")}`;
+      }
       if (provider.models.length === 0) {
         setSelectedProviderId(provider.id);
         return `${provider.displayName || provider.id}: ${t("aiSettings.catalogCount", { count: 0 })}`;
@@ -939,6 +1055,7 @@ export function AiProviderForm({
     setSaving(true);
     onSavingChangeRef.current?.(true);
 
+    const savedDraftKeys: string[] = [];
     try {
       const plainProviders = toPlainProviders(providers);
       const remainingSecretKeys = new Set(
@@ -946,12 +1063,19 @@ export function AiProviderForm({
       );
 
       // 1. Save non-empty draft API keys ONLY for remaining providers.
-      const savedDraftKeys: string[] = [];
       for (const secretKeyName of remainingSecretKeys) {
         const draftVal = (keyDrafts[secretKeyName] ?? "").trim();
         if (draftVal.length > 0) {
           await saveByokSecret(secretKeyName, draftVal);
           savedDraftKeys.push(secretKeyName);
+          if (mountedRef.current) {
+            setKeyDrafts((prev) => {
+              if (!(secretKeyName in prev)) return prev;
+              const next = { ...prev };
+              delete next[secretKeyName];
+              return next;
+            });
+          }
         }
       }
 
@@ -994,6 +1118,11 @@ export function AiProviderForm({
       onConfiguredKeysChange(refreshedKeys);
       loadSecretHints();
 
+      isDirtyRef.current = false;
+      lastSyncedAiSnapshotRef.current = serializeAiConfigSnapshot(
+        nextSettings.ai,
+      );
+
       if (mountedRef.current) {
         setKeyDrafts({});
         setShowKey(false);
@@ -1001,29 +1130,34 @@ export function AiProviderForm({
         setActiveProviderId(savedNormalized.activeProviderId);
         setActiveModelId(savedNormalized.activeModelId);
         setActiveReasoningLevel(savedNormalized.activeReasoningLevel);
-        setProviders((prev) => {
-          const prevById = new Map(prev.map((p) => [p.id, p]));
-          return savedNormalized.providers.map((savedProfile) => {
-            const oldProfile = prevById.get(savedProfile.id);
-            const oldByModelId = new Map(
-              (oldProfile?.models ?? []).map((m) => [m.id.trim(), m]),
-            );
-            return {
-              ...savedProfile,
-              models: savedProfile.models.map((savedModel) => ({
-                ...savedModel,
-                _uid: oldByModelId.get(savedModel.id)?._uid ?? nextUid("model"),
-                contextDraft: formatTokenCount(savedModel.contextWindow),
-                maxOutputDraft: formatTokenCount(savedModel.maxOutputTokens),
-              })),
-            };
-          });
-        });
+        setProviders((prev) =>
+          mergeSyncedUiProviders(prev, savedNormalized.providers, nextUid),
+        );
         setSavedMsg(t("aiSettings.savedToast"));
       }
 
       onSettingsChange(nextSettings);
     } catch (err) {
+      if (savedDraftKeys.length > 0) {
+        if (mountedRef.current) {
+          setKeyDrafts((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const key of savedDraftKeys) {
+              if (key in next) {
+                delete next[key];
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+        const refreshedKeys = await listSecretKeys().catch(() => [
+          ...new Set([...configuredKeys, ...savedDraftKeys]),
+        ]);
+        onConfiguredKeysChange(refreshedKeys);
+        loadSecretHints();
+      }
       if (mountedRef.current) {
         setError(extractErrorMessage(err));
       }
@@ -1381,7 +1515,7 @@ export function AiProviderForm({
                     ...prev,
                     [selectedSecretKey]: val,
                   }));
-                  clearFeedback();
+                  markDirty();
                 }}
                 className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
               />
@@ -1487,7 +1621,7 @@ export function AiProviderForm({
                         ...p,
                         displayName: val,
                       }));
-                      clearFeedback();
+                      markDirty();
                     }}
                     className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
                   />
@@ -1509,7 +1643,7 @@ export function AiProviderForm({
                         ...p,
                         protocol: val,
                       }));
-                      clearFeedback();
+                      markDirty();
                     }}
                     className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
                   >
@@ -1534,6 +1668,7 @@ export function AiProviderForm({
                     value={selectedProvider.baseUrl ?? ""}
                     spellCheck={false}
                     autoComplete="off"
+                    aria-invalid={selectedBaseUrlInvalid || undefined}
                     placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[selectedProvider.protocol]}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -1541,10 +1676,19 @@ export function AiProviderForm({
                         ...p,
                         baseUrl: val || null,
                       }));
-                      clearFeedback();
+                      markDirty();
                     }}
                     className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
                   />
+                  {selectedBaseUrlInvalid && (
+                    <p
+                      role="alert"
+                      className="mt-1 text-[11px]"
+                      style={{ color: "var(--kiln-danger)" }}
+                    >
+                      {t("aiSettings.validationInvalidBaseUrl")}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1563,7 +1707,7 @@ export function AiProviderForm({
                         ...p,
                         retryPolicy: val,
                       }));
-                      clearFeedback();
+                      markDirty();
                     }}
                     className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
                   >
@@ -1908,7 +2052,7 @@ export function AiProviderForm({
                             ) {
                               setActiveModelId(val.trim());
                             }
-                            clearFeedback();
+                            markDirty();
                           }}
                           className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                         />
@@ -1923,7 +2067,7 @@ export function AiProviderForm({
                               ...m,
                               displayName: val,
                             }));
-                            clearFeedback();
+                            markDirty();
                           }}
                           className="kiln-input min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                         />
@@ -2047,7 +2191,7 @@ export function AiProviderForm({
                                   contextDraft: val,
                                   contextWindow: val.trim() ? parseTokenCount(val) : null,
                                 }));
-                                clearFeedback();
+                                markDirty();
                               }}
                               className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
                             />
@@ -2083,7 +2227,7 @@ export function AiProviderForm({
                                   maxOutputDraft: val,
                                   maxOutputTokens: val.trim() ? parseTokenCount(val) : null,
                                 }));
-                                clearFeedback();
+                                markDirty();
                               }}
                               className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
                             />
@@ -2115,7 +2259,7 @@ export function AiProviderForm({
                                     ...m,
                                     inputs: { ...m.inputs, text: checked },
                                   }));
-                                  clearFeedback();
+                                  markDirty();
                                 }}
                                 className="kiln-accent-check h-4 w-4"
                               />
@@ -2132,7 +2276,7 @@ export function AiProviderForm({
                                     ...m,
                                     inputs: { ...m.inputs, image: checked },
                                   }));
-                                  clearFeedback();
+                                  markDirty();
                                 }}
                                 className="kiln-accent-check h-4 w-4"
                               />
@@ -2281,7 +2425,7 @@ export function AiProviderForm({
 
   if (isModal) {
     return (
-      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+      <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
         <div
           ref={bodyRef}
           className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6"
@@ -2325,7 +2469,7 @@ export function AiProviderForm({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
+    <form onSubmit={handleSubmit} noValidate className="space-y-5">
       <div className="space-y-5">{fields}</div>
       <div
         className="flex items-center justify-end gap-2.5 border-t pt-4"

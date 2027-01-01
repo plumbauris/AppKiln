@@ -111,6 +111,7 @@ export function CompanionPanel({
   const mountedRef = useRef(true);
   const switchingModelRef = useRef(false);
   const activeAppIdRef = useRef(appId);
+  const settingsSeqRef = useRef(0);
   const sessionSeqRef = useRef(0);
   const snapshotSeqRef = useRef(0);
   const errorsClearSeqRef = useRef(0);
@@ -143,10 +144,16 @@ export function CompanionPanel({
     if (!isDesktopRuntime()) return;
     let active = true;
     let unlisten: (() => void) | null = null;
+    const seq = ++settingsSeqRef.current;
 
     void getSettings()
       .then((loaded) => {
-        if (active && mountedRef.current && loaded?.ai) {
+        if (
+          active &&
+          mountedRef.current &&
+          settingsSeqRef.current === seq &&
+          loaded?.ai
+        ) {
           setAiSettings(loaded.ai);
         }
       })
@@ -154,6 +161,7 @@ export function CompanionPanel({
 
     void listen<Settings>("kiln://settings-updated", (event) => {
       if (active && mountedRef.current && event.payload?.ai) {
+        settingsSeqRef.current += 1;
         setAiSettings(event.payload.ai);
       }
     })
@@ -529,7 +537,7 @@ export function CompanionPanel({
   }
 
   async function handleModelSelectionChange(rawValue: string) {
-    if (switchingModelRef.current) return;
+    if (switchingModelRef.current || !aiSettings) return;
     const sepIdx = rawValue.indexOf("::");
     if (sepIdx <= 0) return;
     const targetProviderId = rawValue.slice(0, sepIdx);
@@ -566,7 +574,8 @@ export function CompanionPanel({
         nextReasoningLevel,
       );
       const saved = await saveSettings({ ai: payload });
-      if (mountedRef.current) {
+      settingsSeqRef.current += 1;
+      if (mountedRef.current && saved?.ai) {
         setAiSettings(saved.ai);
       }
     } catch (err) {
@@ -582,7 +591,7 @@ export function CompanionPanel({
   }
 
   async function handleReasoningLevelChange(nextLevel: string) {
-    if (switchingModelRef.current) return;
+    if (switchingModelRef.current || !aiSettings) return;
     const currentNormalized = normalizeAiConfigForUi(aiSettings);
     switchingModelRef.current = true;
     setSwitchingModel(true);
@@ -595,7 +604,8 @@ export function CompanionPanel({
         nextLevel || null,
       );
       const saved = await saveSettings({ ai: payload });
-      if (mountedRef.current) {
+      settingsSeqRef.current += 1;
+      if (mountedRef.current && saved?.ai) {
         setAiSettings(saved.ai);
       }
     } catch (err) {
@@ -1533,7 +1543,7 @@ export function CompanionPanel({
           <div className="mb-2 flex min-w-0 items-center gap-1.5">
             <select
               aria-label={t("companion.modelSwitcher.label")}
-              disabled={isBusy || switchingModel}
+              disabled={isBusy || switchingModel || !aiSettings}
               value={`${activeProvider.id}::${activeModel.id}`}
               onChange={(e) => void handleModelSelectionChange(e.target.value)}
               className="kiln-input min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-[11px] font-medium disabled:opacity-60"
@@ -1556,7 +1566,7 @@ export function CompanionPanel({
             {activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0 && (
               <select
                 aria-label={t("companion.modelSwitcher.reasoningLabel")}
-                disabled={isBusy || switchingModel}
+                disabled={isBusy || switchingModel || !aiSettings}
                 value={activeReasoningValue}
                 onChange={(e) => void handleReasoningLevelChange(e.target.value)}
                 className="kiln-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"

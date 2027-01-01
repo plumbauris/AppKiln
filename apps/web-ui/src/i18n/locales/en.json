@@ -532,6 +532,7 @@
     "addReasoningTier": "Add tier",
     "removeReasoningTier": "Remove tier",
     "validationInvalidToken": "Invalid token count. Use a positive integer or K/M suffix (e.g. 128K, 1M).",
+    "validationInvalidBaseUrl": "Invalid base URL. Use an http(s):// URL without embedded credentials, query strings, or fragments.",
     "validationDuplicateModel": "This model ID already exists in the current provider.",
     "validationOutputExceedsContext": "Max output tokens cannot exceed the context window."
   },
