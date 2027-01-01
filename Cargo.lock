@@ -1913,15 +1913,20 @@ dependencies = [
 name = "kiln-host"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "ico",
  "kiln-core",
  "kiln-sandbox",
  "kiln-window",
  "png",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.27",
+ "tokio",
+ "tokio-util",
  "uuid",
  "windows 0.58.0",
 ]

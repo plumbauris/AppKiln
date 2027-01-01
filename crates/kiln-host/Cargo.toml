@@ -10,9 +10,13 @@ kiln-core = { path = "../kiln-core" }
 kiln-sandbox = { path = "../kiln-sandbox" }
 kiln-window = { path = "../kiln-window" }
 png = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 uuid.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
@@ -27,4 +31,5 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+axum = "0.8"
 tempfile.workspace = true

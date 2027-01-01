@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod disk_saver;
 pub mod icon;
 pub mod shortcut;
+pub mod updater;
 
 pub use autostart::{
     format_autostart_command, get_autostart_command_in_subkey, get_autostart_in_subkey,
@@ -15,6 +16,14 @@ pub use icon::{ensure_app_icon, is_generated_fallback_icon, AppIconResult, IconS
 pub use shortcut::{
     create_app_shortcuts, read_shortcut_info, remove_shortcuts, sanitize_shortcut_stem,
     ShortcutMetadata, ShortcutOptions, ShortcutRequest, ShortcutRoots,
+};
+pub use updater::{
+    build_installer_download_urls, check_github_releases, download_and_verify_installer,
+    load_verified_cached_installer, parse_sha256sums_for_asset, updates_root_dir,
+    verify_and_launch_installer, verify_downloaded_installer_on_disk, AppSemVer, ChecksumStatus,
+    DownloadedUpdateRecord, InstallerAssetInfo, ReleaseCandidate, UpdateCheckOutcome,
+    UpdateDownloadProgress, UpdateSourceConfig, DEFAULT_GITHUB_REPO_NAME,
+    DEFAULT_GITHUB_REPO_OWNER, DEFAULT_RELEASES_API_URL,
 };
 
 use std::fs::{self, OpenOptions};
@@ -45,6 +54,8 @@ pub enum HostError {
     PathEscape(PathBuf),
     #[error("disk saver error: {0}")]
     DiskSaver(String),
+    #[error("update error: {0}")]
+    Update(String),
 }
 
 pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
