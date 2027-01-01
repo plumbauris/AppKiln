@@ -1,4 +1,4 @@
-import { AI_PROVIDER_SECRET_KEYS } from "./kilnApi";
+import { AI_PROVIDER_SECRET_KEYS } from "./fictilApi";
 import type {
   AiConfig,
   AiModelEntry,
@@ -8,7 +8,7 @@ import type {
   AiRetryPolicy,
   FetchedModelInfo,
   NormalizedAiConfig,
-} from "./kilnApi";
+} from "./fictilApi";
 
 export const AI_RETRY_POLICIES: readonly AiRetryPolicy[] = [
   "default_transient",
@@ -342,7 +342,7 @@ function blankProviderForProtocol(protocol: AiProviderKind): AiProviderProfile {
 }
 
 /**
- * Mirrors `kiln_core::settings::AiConfig::normalize_in_place` for UI rendering and editing.
+ * Mirrors `fictil_core::settings::AiConfig::normalize_in_place` for UI rendering and editing.
  */
 export function normalizeAiConfigForUi(
   ai: AiConfig | undefined,
@@ -675,7 +675,7 @@ export function reorderModels(
 }
 
 /**
- * Mirrors `kiln_core::settings::AiConfig::is_valid_provider_secret_key_for_delete`.
+ * Mirrors `fictil_core::settings::AiConfig::is_valid_provider_secret_key_for_delete`.
  */
 export function isDeletableProviderSecretKey(key: string): boolean {
   return key.length <= 96 && DELETABLE_PROVIDER_KEY_RE.test(key);

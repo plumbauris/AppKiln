@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { AiProviderForm } from "./AiProviderForm";
 import { CloseIcon } from "./Icons";
 import { StageOverlay } from "./StageOverlay";
-import { listSecretKeys } from "../lib/kilnApi";
-import type { Settings } from "../lib/kilnApi";
+import { listSecretKeys } from "../lib/fictilApi";
+import type { Settings } from "../lib/fictilApi";
 
 export interface AiSettingsModalProps {
   open: boolean;
@@ -85,13 +85,13 @@ export function AiSettingsModal({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div>
           <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("aiSettings.title")}
           </h1>
-          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("aiSettings.subtitle")}
           </p>
         </div>
@@ -102,8 +102,8 @@ export function AiSettingsModal({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />

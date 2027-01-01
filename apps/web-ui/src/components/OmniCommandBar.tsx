@@ -86,15 +86,15 @@ export function OmniCommandBar({
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
         <form onSubmit={handleSubmit} className="min-w-0 flex-1">
           <div
-            className="kiln-omni-shell flex min-h-12 items-center gap-2.5 rounded-2xl px-3.5 py-1.5"
+            className="fictil-omni-shell flex min-h-12 items-center gap-2.5 rounded-2xl px-3.5 py-1.5"
             data-invalid={hasError ? "true" : undefined}
           >
             <LeadingIcon
               className="h-[18px] w-[18px] shrink-0 transition-colors"
               style={{
                 color: isImportAction
-                  ? "var(--kiln-accent)"
-                  : "var(--kiln-ink-muted)",
+                  ? "var(--fictil-accent)"
+                  : "var(--fictil-ink-muted)",
               }}
             />
 
@@ -110,8 +110,8 @@ export function OmniCommandBar({
               placeholder={t("home.omni.placeholder")}
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent py-1.5 text-sm placeholder:text-[var(--kiln-ink-muted)] placeholder:opacity-100"
-              style={{ color: "var(--kiln-ink)" }}
+              className="min-w-0 flex-1 bg-transparent py-1.5 text-sm placeholder:text-[var(--fictil-ink-muted)] placeholder:opacity-100"
+              style={{ color: "var(--fictil-ink)" }}
             />
 
             {value.length > 0 && !submitting && (
@@ -120,7 +120,7 @@ export function OmniCommandBar({
                 onClick={handleClear}
                 aria-label={t("home.omni.clear")}
                 title={t("home.omni.clear")}
-                className="kiln-win-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                className="fictil-win-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
               >
                 <CloseIcon className="h-3.5 w-3.5" />
               </button>
@@ -132,8 +132,8 @@ export function OmniCommandBar({
                 disabled={submitting || Boolean(action.error)}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {submitting && <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />}
@@ -146,10 +146,10 @@ export function OmniCommandBar({
         <button
           type="button"
           onClick={onOpenImportModal}
-          className="kiln-surface-elevated inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 text-sm font-semibold"
-          style={{ color: "var(--kiln-ink)" }}
+          className="fictil-surface-elevated inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 text-sm font-semibold"
+          style={{ color: "var(--fictil-ink)" }}
         >
-          <PlusIcon className="h-4 w-4" style={{ color: "var(--kiln-accent)" }} />
+          <PlusIcon className="h-4 w-4" style={{ color: "var(--fictil-accent)" }} />
           <span>{t("home.omni.moreImportCta")}</span>
         </button>
       </div>
@@ -158,11 +158,11 @@ export function OmniCommandBar({
         <p
           id={messageId}
           className="flex items-center gap-2 px-1 text-xs"
-          style={{ color: "var(--kiln-ink-muted)" }}
+          style={{ color: "var(--fictil-ink-muted)" }}
         >
           <RefreshIcon
             className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
-            style={{ color: "var(--kiln-accent)" }}
+            style={{ color: "var(--fictil-accent)" }}
           />
           <span role="status" aria-live="polite" className="visually-hidden">
             {t("pill.omni.importing")}
@@ -176,7 +176,7 @@ export function OmniCommandBar({
           id={messageId}
           role="alert"
           className="flex items-start gap-1.5 px-1 text-xs"
-          style={{ color: "var(--kiln-danger)" }}
+          style={{ color: "var(--fictil-danger)" }}
         >
           <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-words">{displayError}</span>

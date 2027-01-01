@@ -2,54 +2,54 @@
 
 :root {
   color-scheme: light dark;
-  --kiln-bg: #fbf7f2;
-  --kiln-surface: #ffffff;
-  --kiln-surface-muted: #f3ece3;
-  --kiln-border: #dfd3c6;
-  --kiln-border-strong: #877768;
-  --kiln-ink: #241c17;
-  --kiln-ink-muted: #5f5249;
-  --kiln-accent: #b84a27;
-  --kiln-accent-hover: #993b1d;
-  --kiln-accent-soft: #f8eae3;
-  --kiln-accent-ink: #ffffff;
-  --kiln-glass-tint: rgba(251, 247, 242, 0.80);
-  --kiln-border-tint: #877768;
-  --kiln-sage: #276347;
-  --kiln-sage-soft: #e6f3ec;
-  --kiln-amber: #8a4f0f;
-  --kiln-amber-soft: #fbf0de;
-  --kiln-danger: #a4262c;
-  --kiln-danger-ink: #ffffff;
-  --kiln-danger-soft: #fceceb;
-  --kiln-scrollbar-thumb: color-mix(in oklab, var(--kiln-ink-muted) 42%, transparent);
-  --kiln-scrollbar-thumb-hover: color-mix(in oklab, var(--kiln-ink-muted) 70%, transparent);
-  --kiln-shadow: 0 1px 2px rgb(36 28 23 / 0.05), 0 8px 24px -16px rgb(36 28 23 / 0.14);
+  --fictil-bg: #fbf7f2;
+  --fictil-surface: #ffffff;
+  --fictil-surface-muted: #f3ece3;
+  --fictil-border: #dfd3c6;
+  --fictil-border-strong: #877768;
+  --fictil-ink: #241c17;
+  --fictil-ink-muted: #5f5249;
+  --fictil-accent: #b84a27;
+  --fictil-accent-hover: #993b1d;
+  --fictil-accent-soft: #f8eae3;
+  --fictil-accent-ink: #ffffff;
+  --fictil-glass-tint: rgba(251, 247, 242, 0.80);
+  --fictil-border-tint: #877768;
+  --fictil-sage: #276347;
+  --fictil-sage-soft: #e6f3ec;
+  --fictil-amber: #8a4f0f;
+  --fictil-amber-soft: #fbf0de;
+  --fictil-danger: #a4262c;
+  --fictil-danger-ink: #ffffff;
+  --fictil-danger-soft: #fceceb;
+  --fictil-scrollbar-thumb: color-mix(in oklab, var(--fictil-ink-muted) 42%, transparent);
+  --fictil-scrollbar-thumb-hover: color-mix(in oklab, var(--fictil-ink-muted) 70%, transparent);
+  --fictil-shadow: 0 1px 2px rgb(36 28 23 / 0.05), 0 8px 24px -16px rgb(36 28 23 / 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --kiln-bg: #181411;
-    --kiln-surface: #231d19;
-    --kiln-surface-muted: #2d2520;
-    --kiln-border: #4a3f36;
-    --kiln-border-strong: #8e7e71;
-    --kiln-ink: #f5eee6;
-    --kiln-ink-muted: #c7b9ab;
-    --kiln-accent: #e07a56;
-    --kiln-accent-hover: #ea9172;
-    --kiln-accent-soft: #3d241b;
-    --kiln-accent-ink: #1b120d;
-    --kiln-glass-tint: rgba(29, 23, 20, 0.80);
-    --kiln-border-tint: #8e7e71;
-    --kiln-sage: #73c89e;
-    --kiln-sage-soft: #1b3126;
-    --kiln-amber: #eab363;
-    --kiln-amber-soft: #362918;
-    --kiln-danger: #f28b8f;
-    --kiln-danger-ink: #1e0d0f;
-    --kiln-danger-soft: #3b1e20;
-    --kiln-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 10px 28px -18px rgb(0 0 0 / 0.55);
+    --fictil-bg: #181411;
+    --fictil-surface: #231d19;
+    --fictil-surface-muted: #2d2520;
+    --fictil-border: #4a3f36;
+    --fictil-border-strong: #8e7e71;
+    --fictil-ink: #f5eee6;
+    --fictil-ink-muted: #c7b9ab;
+    --fictil-accent: #e07a56;
+    --fictil-accent-hover: #ea9172;
+    --fictil-accent-soft: #3d241b;
+    --fictil-accent-ink: #1b120d;
+    --fictil-glass-tint: rgba(29, 23, 20, 0.80);
+    --fictil-border-tint: #8e7e71;
+    --fictil-sage: #73c89e;
+    --fictil-sage-soft: #1b3126;
+    --fictil-amber: #eab363;
+    --fictil-amber-soft: #362918;
+    --fictil-danger: #f28b8f;
+    --fictil-danger-ink: #1e0d0f;
+    --fictil-danger-soft: #3b1e20;
+    --fictil-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 10px 28px -18px rgb(0 0 0 / 0.55);
   }
 }
 
@@ -67,9 +67,9 @@
     margin: 0;
   }
 
-  html.kiln-pill-window,
-  body.kiln-pill-window,
-  html.kiln-pill-window #root {
+  html.fictil-pill-window,
+  body.fictil-pill-window,
+  html.fictil-pill-window #root {
     height: 100%;
     min-height: 0;
     background: transparent !important;
@@ -78,11 +78,11 @@
   }
 
   body {
-    background-color: var(--kiln-bg);
+    background-color: var(--fictil-bg);
     background-image:
-      radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--kiln-accent) 7%, transparent) 0%, transparent 42%),
-      radial-gradient(circle at 90% 92%, color-mix(in oklab, var(--kiln-sage) 6%, transparent) 0%, transparent 38%);
-    color: var(--kiln-ink);
+      radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--fictil-accent) 7%, transparent) 0%, transparent 42%),
+      radial-gradient(circle at 90% 92%, color-mix(in oklab, var(--fictil-sage) 6%, transparent) 0%, transparent 38%);
+    color: var(--fictil-ink);
     font-family:
       "Segoe UI Variable Text",
       "Segoe UI",
@@ -107,34 +107,34 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .kiln-card {
-    background-color: var(--kiln-surface);
-    border: 1px solid var(--kiln-border);
-    box-shadow: var(--kiln-shadow);
+  .fictil-card {
+    background-color: var(--fictil-surface);
+    border: 1px solid var(--fictil-border);
+    box-shadow: var(--fictil-shadow);
   }
 
-  .kiln-input {
-    background-color: var(--kiln-surface);
-    border: 1.5px solid var(--kiln-border-strong);
-    color: var(--kiln-ink);
+  .fictil-input {
+    background-color: var(--fictil-surface);
+    border: 1.5px solid var(--fictil-border-strong);
+    color: var(--fictil-ink);
     transition: border-color 140ms ease, box-shadow 140ms ease;
   }
 
-  .kiln-input:focus-visible {
-    outline: 3px solid color-mix(in oklab, var(--kiln-accent) 40%, transparent);
+  .fictil-input:focus-visible {
+    outline: 3px solid color-mix(in oklab, var(--fictil-accent) 40%, transparent);
     outline-offset: 1px;
-    border-color: var(--kiln-accent);
+    border-color: var(--fictil-accent);
   }
 
-  .kiln-input[aria-invalid="true"] {
-    border-color: var(--kiln-danger);
+  .fictil-input[aria-invalid="true"] {
+    border-color: var(--fictil-danger);
   }
 
-  .kiln-accent-check {
-    accent-color: var(--kiln-accent);
+  .fictil-accent-check {
+    accent-color: var(--fictil-accent);
   }
 
-  .kiln-switch {
+  .fictil-switch {
     appearance: none;
     position: relative;
     display: inline-flex;
@@ -142,13 +142,13 @@
     width: 2.35rem;
     height: 1.3rem;
     border-radius: 9999px;
-    border: 1.5px solid var(--kiln-border-strong);
-    background-color: var(--kiln-surface-muted);
+    border: 1.5px solid var(--fictil-border-strong);
+    background-color: var(--fictil-surface-muted);
     cursor: pointer;
     transition: background-color 140ms ease, border-color 140ms ease;
   }
 
-  .kiln-switch::after {
+  .fictil-switch::after {
     content: "";
     position: absolute;
     top: 2px;
@@ -156,38 +156,38 @@
     width: 0.85rem;
     height: 0.85rem;
     border-radius: 9999px;
-    background-color: var(--kiln-ink-muted);
+    background-color: var(--fictil-ink-muted);
     transition: transform 140ms ease, background-color 140ms ease;
   }
 
-  .kiln-switch:checked {
-    background-color: var(--kiln-accent);
-    border-color: var(--kiln-accent);
+  .fictil-switch:checked {
+    background-color: var(--fictil-accent);
+    border-color: var(--fictil-accent);
   }
 
-  .kiln-switch:checked::after {
+  .fictil-switch:checked::after {
     transform: translateX(1.02rem);
-    background-color: var(--kiln-accent-ink);
+    background-color: var(--fictil-accent-ink);
   }
 
-  .kiln-switch:disabled {
+  .fictil-switch:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }
 
-  .kiln-switch:focus-visible {
-    outline: 2.5px solid var(--kiln-accent);
+  .fictil-switch:focus-visible {
+    outline: 2.5px solid var(--fictil-accent);
     outline-offset: 3px;
   }
 
-  .kiln-slider {
+  .fictil-slider {
     --slider-track-size: 0.375rem;
     --slider-thumb-size: 1rem;
     --slider-track-radius: 999px;
     --slider-thumb-radius: 50%;
-    --slider-track-color: var(--kiln-border-strong);
-    --slider-fill-color: var(--kiln-accent);
-    --slider-thumb-color: var(--kiln-accent);
+    --slider-track-color: var(--fictil-border-strong);
+    --slider-fill-color: var(--fictil-accent);
+    --slider-thumb-color: var(--fictil-accent);
     --slider-direction: to right;
     --attr-min: 1;
     --attr-max: 8;
@@ -208,7 +208,7 @@
   }
 
   @supports not (opacity: progress(1, 0, 100)) {
-    .kiln-slider {
+    .fictil-slider {
       --slider-progress: calc(
         (var(--control-value) - var(--attr-min)) /
           (var(--attr-max) - var(--attr-min)) * 100%
@@ -216,11 +216,11 @@
     }
   }
 
-  .kiln-slider:dir(rtl) {
+  .fictil-slider:dir(rtl) {
     --slider-direction: to left;
   }
 
-  .kiln-slider::-webkit-slider-runnable-track {
+  .fictil-slider::-webkit-slider-runnable-track {
     block-size: var(--slider-track-size);
     border: 0;
     border-radius: var(--slider-track-radius);
@@ -231,7 +231,7 @@
     );
   }
 
-  .kiln-slider::-webkit-slider-thumb {
+  .fictil-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
     inline-size: var(--slider-thumb-size);
@@ -239,92 +239,92 @@
     margin-block-start: calc(
       (var(--slider-track-size) - var(--slider-thumb-size)) / 2
     );
-    border: 2px solid var(--kiln-surface);
+    border: 2px solid var(--fictil-surface);
     border-radius: var(--slider-thumb-radius);
     background: var(--slider-thumb-color);
     box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
     transition: transform 120ms ease, box-shadow 120ms ease;
   }
 
-  .kiln-slider:not(:disabled):hover::-webkit-slider-thumb {
+  .fictil-slider:not(:disabled):hover::-webkit-slider-thumb {
     transform: scale(1.08);
   }
 
-  .kiln-slider::-moz-range-track {
+  .fictil-slider::-moz-range-track {
     block-size: var(--slider-track-size);
     border: 0;
     border-radius: var(--slider-track-radius);
     background: var(--slider-track-color);
   }
 
-  .kiln-slider::-moz-range-progress {
+  .fictil-slider::-moz-range-progress {
     block-size: var(--slider-track-size);
     border-radius: var(--slider-track-radius);
     background: var(--slider-fill-color);
   }
 
-  .kiln-slider::-moz-range-thumb {
+  .fictil-slider::-moz-range-thumb {
     inline-size: var(--slider-thumb-size);
     block-size: var(--slider-thumb-size);
-    border: 2px solid var(--kiln-surface);
+    border: 2px solid var(--fictil-surface);
     border-radius: var(--slider-thumb-radius);
     background: var(--slider-thumb-color);
     box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
   }
 
-  .kiln-slider:disabled {
+  .fictil-slider:disabled {
     opacity: 0.45;
     cursor: not-allowed;
   }
 
-  .kiln-slider:focus-visible {
-    outline: 2.5px solid var(--kiln-accent);
+  .fictil-slider:focus-visible {
+    outline: 2.5px solid var(--fictil-accent);
     outline-offset: 2px;
     border-radius: 6px;
   }
 
-  .kiln-stepper-shell {
-    background-color: var(--kiln-bg);
-    border: 1px solid var(--kiln-border-strong);
+  .fictil-stepper-shell {
+    background-color: var(--fictil-bg);
+    border: 1px solid var(--fictil-border-strong);
     transition: border-color 140ms ease, box-shadow 140ms ease;
   }
 
-  .kiln-stepper-shell:focus-within {
-    border-color: var(--kiln-accent);
-    box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--kiln-accent) 26%, transparent);
+  .fictil-stepper-shell:focus-within {
+    border-color: var(--fictil-accent);
+    box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--fictil-accent) 26%, transparent);
   }
 
-  .kiln-drag-strip {
+  .fictil-drag-strip {
     user-select: none;
     -webkit-user-select: none;
   }
 
-  .kiln-win-btn {
-    color: var(--kiln-ink-muted);
+  .fictil-win-btn {
+    color: var(--fictil-ink-muted);
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .kiln-win-btn:hover {
-    background-color: color-mix(in oklab, var(--kiln-ink) 8%, transparent);
-    color: var(--kiln-ink);
+  .fictil-win-btn:hover {
+    background-color: color-mix(in oklab, var(--fictil-ink) 8%, transparent);
+    color: var(--fictil-ink);
   }
 
-  .kiln-win-btn-close {
-    color: var(--kiln-ink-muted);
+  .fictil-win-btn-close {
+    color: var(--fictil-ink-muted);
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .kiln-win-btn-close:hover {
+  .fictil-win-btn-close:hover {
     background-color: #e81123;
     color: #ffffff;
   }
 
-  .kiln-canvas {
+  .fictil-canvas {
     touch-action: none;
     cursor: crosshair;
   }
 
-  .kiln-stage-backdrop {
+  .fictil-stage-backdrop {
     overflow: hidden;
     overscroll-behavior: contain;
     background-color: rgb(24 20 17 / 0.44);
@@ -332,15 +332,15 @@
     -webkit-backdrop-filter: blur(3px);
   }
 
-  .kiln-dialog {
+  .fictil-dialog {
     display: flex;
     flex-direction: column;
     margin: 0;
     padding: 0;
-    border: 1px solid var(--kiln-border);
+    border: 1px solid var(--fictil-border);
     border-radius: 1.25rem;
-    background-color: var(--kiln-surface);
-    color: var(--kiln-ink);
+    background-color: var(--fictil-surface);
+    color: var(--fictil-ink);
     box-shadow: 0 24px 64px -20px rgb(0 0 0 / 0.35);
     max-width: min(640px, 100%);
     width: 100%;
@@ -349,16 +349,16 @@
     overscroll-behavior: contain;
   }
 
-  .kiln-drawer {
+  .fictil-drawer {
     display: flex;
     flex-direction: column;
     margin: 0;
     padding: 0;
     border: 0;
-    border-inline-start: 1px solid var(--kiln-border);
+    border-inline-start: 1px solid var(--fictil-border);
     border-radius: 0;
-    background-color: var(--kiln-surface);
-    color: var(--kiln-ink);
+    background-color: var(--fictil-surface);
+    color: var(--fictil-ink);
     box-shadow: -12px 0 48px -18px rgb(0 0 0 / 0.35);
     width: min(660px, 100%);
     height: 100%;
@@ -368,102 +368,102 @@
     overscroll-behavior: contain;
   }
 
-  .kiln-assistant-pane {
-    background-color: var(--kiln-surface);
-    border-color: var(--kiln-border);
-    color: var(--kiln-ink);
+  .fictil-assistant-pane {
+    background-color: var(--fictil-surface);
+    border-color: var(--fictil-border);
+    color: var(--fictil-ink);
   }
 
-  .kiln-assistant-drawer {
+  .fictil-assistant-drawer {
     width: min(420px, 100%);
   }
 
-  .kiln-assistant-btn-subtle {
+  .fictil-assistant-btn-subtle {
     background-color: transparent;
     border: 1px solid transparent;
-    color: var(--kiln-ink-muted);
+    color: var(--fictil-ink-muted);
     transition:
       background-color 140ms ease,
       color 140ms ease,
       border-color 140ms ease;
   }
 
-  .kiln-assistant-btn-subtle:hover:not(:disabled) {
-    background-color: var(--kiln-surface-muted);
-    border-color: var(--kiln-border);
-    color: var(--kiln-ink);
+  .fictil-assistant-btn-subtle:hover:not(:disabled) {
+    background-color: var(--fictil-surface-muted);
+    border-color: var(--fictil-border);
+    color: var(--fictil-ink);
   }
 
-  .kiln-assistant-chip {
-    background-color: var(--kiln-surface);
-    border: 1px solid var(--kiln-border);
-    color: var(--kiln-ink);
+  .fictil-assistant-chip {
+    background-color: var(--fictil-surface);
+    border: 1px solid var(--fictil-border);
+    color: var(--fictil-ink);
     transition:
       background-color 140ms ease,
       border-color 140ms ease,
       color 140ms ease;
   }
 
-  .kiln-assistant-chip:hover:not(:disabled) {
-    background-color: var(--kiln-accent-soft);
-    border-color: var(--kiln-accent);
-    color: var(--kiln-accent);
+  .fictil-assistant-chip:hover:not(:disabled) {
+    background-color: var(--fictil-accent-soft);
+    border-color: var(--fictil-accent);
+    color: var(--fictil-accent);
   }
 
-  .kiln-assistant-primary-btn {
-    background-color: var(--kiln-accent);
-    color: var(--kiln-accent-ink);
+  .fictil-assistant-primary-btn {
+    background-color: var(--fictil-accent);
+    color: var(--fictil-accent-ink);
     transition:
       background-color 140ms ease,
       opacity 140ms ease;
   }
 
-  .kiln-assistant-primary-btn:hover:not(:disabled) {
-    background-color: var(--kiln-accent-hover);
+  .fictil-assistant-primary-btn:hover:not(:disabled) {
+    background-color: var(--fictil-accent-hover);
   }
 
-  .kiln-tab {
+  .fictil-tab {
     position: relative;
-    color: var(--kiln-ink-muted);
+    color: var(--fictil-ink-muted);
     transition: color 140ms ease;
   }
 
-  .kiln-tab[aria-selected="true"] {
-    color: var(--kiln-accent);
+  .fictil-tab[aria-selected="true"] {
+    color: var(--fictil-accent);
   }
 
-  .kiln-tab[aria-selected="true"]::after {
+  .fictil-tab[aria-selected="true"]::after {
     content: "";
     position: absolute;
     inset: auto 0 0;
-    border-block-end: 2.5px solid var(--kiln-accent);
+    border-block-end: 2.5px solid var(--fictil-accent);
   }
 
-  .kiln-summary {
+  .fictil-summary {
     list-style: none;
     cursor: pointer;
   }
 
-  .kiln-summary::-webkit-details-marker {
+  .fictil-summary::-webkit-details-marker {
     display: none;
   }
 
-  .kiln-chevron {
+  .fictil-chevron {
     transition: rotate 160ms ease;
   }
 
-  details[open] > .kiln-summary .kiln-chevron {
+  details[open] > .fictil-summary .fictil-chevron {
     rotate: 180deg;
   }
 
-  .kiln-soft-badge {
-    background-color: var(--kiln-accent-soft);
-    color: var(--kiln-ink);
+  .fictil-soft-badge {
+    background-color: var(--fictil-accent-soft);
+    color: var(--fictil-ink);
   }
 
-  .kiln-glass {
-    background-color: var(--kiln-glass-tint);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 38%, rgb(255 255 255 / 0.36));
+  .fictil-glass {
+    background-color: var(--fictil-glass-tint);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 38%, rgb(255 255 255 / 0.36));
     backdrop-filter: blur(24px) saturate(165%);
     -webkit-backdrop-filter: blur(24px) saturate(165%);
     box-shadow:
@@ -474,9 +474,9 @@
       border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .kiln-glass-search {
-    background-color: color-mix(in oklab, var(--kiln-surface) 78%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 34%, rgb(255 255 255 / 0.45));
+  .fictil-glass-search {
+    background-color: color-mix(in oklab, var(--fictil-surface) 78%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 34%, rgb(255 255 255 / 0.45));
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
     transition:
       border-color 160ms ease,
@@ -484,22 +484,22 @@
       background-color 160ms ease;
   }
 
-  .kiln-glass-search:focus-within {
-    background-color: color-mix(in oklab, var(--kiln-surface) 92%, transparent);
-    border-color: var(--kiln-accent);
+  .fictil-glass-search:focus-within {
+    background-color: color-mix(in oklab, var(--fictil-surface) 92%, transparent);
+    border-color: var(--fictil-accent);
     box-shadow:
-      0 0 0 2.5px color-mix(in oklab, var(--kiln-accent) 22%, transparent),
+      0 0 0 2.5px color-mix(in oklab, var(--fictil-accent) 22%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.4);
   }
 
-  .kiln-glass-search[data-invalid="true"] {
-    border-color: var(--kiln-danger);
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--kiln-danger) 20%, transparent);
+  .fictil-glass-search[data-invalid="true"] {
+    border-color: var(--fictil-danger);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--fictil-danger) 20%, transparent);
   }
 
-  .kiln-glass-card {
-    background-color: color-mix(in oklab, var(--kiln-surface) 74%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 28%, rgb(255 255 255 / 0.44));
+  .fictil-glass-card {
+    background-color: color-mix(in oklab, var(--fictil-surface) 74%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 28%, rgb(255 255 255 / 0.44));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.42),
       0 2px 8px -4px rgb(0 0 0 / 0.12);
@@ -510,65 +510,65 @@
       transform 160ms ease;
   }
 
-  .kiln-glass-card:hover {
-    background-color: color-mix(in oklab, var(--kiln-surface) 88%, transparent);
-    border-color: color-mix(in oklab, var(--kiln-accent) 36%, var(--kiln-border-tint));
+  .fictil-glass-card:hover {
+    background-color: color-mix(in oklab, var(--fictil-surface) 88%, transparent);
+    border-color: color-mix(in oklab, var(--fictil-accent) 36%, var(--fictil-border-tint));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.5),
       0 6px 16px -8px rgb(0 0 0 / 0.18);
   }
 
-  .kiln-glass-btn {
-    background-color: color-mix(in oklab, var(--kiln-surface) 66%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 30%, rgb(255 255 255 / 0.35));
-    color: var(--kiln-ink);
+  .fictil-glass-btn {
+    background-color: color-mix(in oklab, var(--fictil-surface) 66%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 30%, rgb(255 255 255 / 0.35));
+    color: var(--fictil-ink);
     transition:
       background-color 140ms ease,
       border-color 140ms ease,
       color 140ms ease;
   }
 
-  .kiln-glass-btn:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--kiln-surface) 90%, transparent);
-    border-color: color-mix(in oklab, var(--kiln-accent) 42%, var(--kiln-border-tint));
+  .fictil-glass-btn:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--fictil-surface) 90%, transparent);
+    border-color: color-mix(in oklab, var(--fictil-accent) 42%, var(--fictil-border-tint));
   }
 
-  .kiln-glass-btn-accent {
-    background-color: color-mix(in oklab, var(--kiln-accent) 13%, var(--kiln-surface));
-    border: 1px solid color-mix(in oklab, var(--kiln-accent) 34%, transparent);
-    color: var(--kiln-accent);
+  .fictil-glass-btn-accent {
+    background-color: color-mix(in oklab, var(--fictil-accent) 13%, var(--fictil-surface));
+    border: 1px solid color-mix(in oklab, var(--fictil-accent) 34%, transparent);
+    color: var(--fictil-accent);
     transition:
       background-color 140ms ease,
       border-color 140ms ease,
       color 140ms ease;
   }
 
-  .kiln-glass-btn-accent:hover:not(:disabled) {
-    background-color: var(--kiln-accent);
-    border-color: var(--kiln-accent);
-    color: var(--kiln-accent-ink);
+  .fictil-glass-btn-accent:hover:not(:disabled) {
+    background-color: var(--fictil-accent);
+    border-color: var(--fictil-accent);
+    color: var(--fictil-accent-ink);
   }
 
-  .kiln-pill-edge-bar {
+  .fictil-pill-edge-bar {
     background: linear-gradient(
       90deg,
-      color-mix(in oklab, var(--kiln-accent) 55%, transparent),
-      var(--kiln-accent),
-      color-mix(in oklab, var(--kiln-accent) 55%, transparent)
+      color-mix(in oklab, var(--fictil-accent) 55%, transparent),
+      var(--fictil-accent),
+      color-mix(in oklab, var(--fictil-accent) 55%, transparent)
     );
     border-radius: 0 0 9999px 9999px;
-    box-shadow: 0 1px 8px color-mix(in oklab, var(--kiln-accent) 55%, transparent);
+    box-shadow: 0 1px 8px color-mix(in oklab, var(--fictil-accent) 55%, transparent);
     transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .kiln-pill-edge-bar:hover,
-  .kiln-pill-edge-bar:focus-visible {
+  .fictil-pill-edge-bar:hover,
+  .fictil-pill-edge-bar:focus-visible {
     opacity: 1;
   }
 
-  .kiln-dock-bar {
-    background-color: color-mix(in oklab, var(--kiln-glass-tint) 94%, rgb(255 255 255 / 0.24));
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, rgb(255 255 255 / 0.56));
+  .fictil-dock-bar {
+    background-color: color-mix(in oklab, var(--fictil-glass-tint) 94%, rgb(255 255 255 / 0.24));
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 36%, rgb(255 255 255 / 0.56));
     backdrop-filter: blur(26px) saturate(180%);
     -webkit-backdrop-filter: blur(26px) saturate(180%);
     box-shadow:
@@ -580,9 +580,9 @@
       box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .kiln-dock-tile {
-    background-color: color-mix(in oklab, var(--kiln-surface) 92%, rgb(255 255 255 / 0.85));
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 22%, rgb(255 255 255 / 0.72));
+  .fictil-dock-tile {
+    background-color: color-mix(in oklab, var(--fictil-surface) 92%, rgb(255 255 255 / 0.85));
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 22%, rgb(255 255 255 / 0.72));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.75),
       0 3px 10px -3px rgb(0 0 0 / 0.18);
@@ -594,26 +594,26 @@
     will-change: transform;
   }
 
-  .kiln-dock-tile:hover,
-  .kiln-dock-tile:focus-visible {
-    border-color: color-mix(in oklab, var(--kiln-accent) 55%, rgb(255 255 255 / 0.8));
+  .fictil-dock-tile:hover,
+  .fictil-dock-tile:focus-visible {
+    border-color: color-mix(in oklab, var(--fictil-accent) 55%, rgb(255 255 255 / 0.8));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.88),
       0 8px 18px -5px rgb(0 0 0 / 0.26);
   }
 
-  .kiln-dock-tooltip {
-    background-color: color-mix(in oklab, var(--kiln-surface) 92%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, rgb(255 255 255 / 0.5));
-    color: var(--kiln-ink);
+  .fictil-dock-tooltip {
+    background-color: color-mix(in oklab, var(--fictil-surface) 92%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 36%, rgb(255 255 255 / 0.5));
+    color: var(--fictil-ink);
     backdrop-filter: blur(18px) saturate(160%);
     -webkit-backdrop-filter: blur(18px) saturate(160%);
     box-shadow: 0 6px 18px -6px rgb(0 0 0 / 0.24);
   }
 
-  .kiln-surface-elevated {
-    background-color: color-mix(in oklab, var(--kiln-surface) 88%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 28%, var(--kiln-border));
+  .fictil-surface-elevated {
+    background-color: color-mix(in oklab, var(--fictil-surface) 88%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 28%, var(--fictil-border));
     backdrop-filter: blur(16px) saturate(145%);
     -webkit-backdrop-filter: blur(16px) saturate(145%);
     box-shadow:
@@ -627,18 +627,18 @@
       transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .kiln-surface-elevated:hover {
-    background-color: color-mix(in oklab, var(--kiln-surface) 95%, transparent);
-    border-color: color-mix(in oklab, var(--kiln-accent) 34%, var(--kiln-border));
+  .fictil-surface-elevated:hover {
+    background-color: color-mix(in oklab, var(--fictil-surface) 95%, transparent);
+    border-color: color-mix(in oklab, var(--fictil-accent) 34%, var(--fictil-border));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.65),
       0 8px 20px -10px rgb(36 28 23 / 0.2),
       0 16px 32px -20px rgb(36 28 23 / 0.22);
   }
 
-  .kiln-omni-shell {
-    background-color: color-mix(in oklab, var(--kiln-surface) 84%, transparent);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 30%, var(--kiln-border));
+  .fictil-omni-shell {
+    background-color: color-mix(in oklab, var(--fictil-surface) 84%, transparent);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 30%, var(--fictil-border));
     backdrop-filter: blur(18px) saturate(150%);
     -webkit-backdrop-filter: blur(18px) saturate(150%);
     box-shadow:
@@ -650,99 +650,99 @@
       box-shadow 160ms ease;
   }
 
-  .kiln-omni-shell:focus-within {
-    background-color: color-mix(in oklab, var(--kiln-surface) 96%, transparent);
-    border-color: var(--kiln-accent);
+  .fictil-omni-shell:focus-within {
+    background-color: color-mix(in oklab, var(--fictil-surface) 96%, transparent);
+    border-color: var(--fictil-accent);
     box-shadow:
-      0 0 0 3px color-mix(in oklab, var(--kiln-accent) 22%, transparent),
+      0 0 0 3px color-mix(in oklab, var(--fictil-accent) 22%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.6);
   }
 
-  .kiln-omni-shell[data-invalid="true"] {
-    border-color: var(--kiln-danger);
+  .fictil-omni-shell[data-invalid="true"] {
+    border-color: var(--fictil-danger);
     box-shadow:
-      0 0 0 2.5px color-mix(in oklab, var(--kiln-danger) 22%, transparent),
+      0 0 0 2.5px color-mix(in oklab, var(--fictil-danger) 22%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.45);
   }
 
-  .kiln-app-icon-frame {
+  .fictil-app-icon-frame {
     width: 3rem;
     height: 3rem;
     flex-shrink: 0;
-    background-color: color-mix(in oklab, var(--kiln-surface) 92%, var(--kiln-surface-muted));
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 24%, var(--kiln-border));
+    background-color: color-mix(in oklab, var(--fictil-surface) 92%, var(--fictil-surface-muted));
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 24%, var(--fictil-border));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.6),
       0 2px 8px -4px rgb(36 28 23 / 0.16);
   }
 
-  .kiln-overflow-panel {
-    background-color: var(--kiln-surface);
-    border: 1px solid color-mix(in oklab, var(--kiln-border-tint) 36%, var(--kiln-border));
-    color: var(--kiln-ink);
+  .fictil-overflow-panel {
+    background-color: var(--fictil-surface);
+    border: 1px solid color-mix(in oklab, var(--fictil-border-tint) 36%, var(--fictil-border));
+    color: var(--fictil-ink);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.65),
       0 14px 32px -10px rgb(36 28 23 / 0.28),
       0 4px 12px -4px rgb(36 28 23 / 0.14);
   }
 
-  .kiln-card-pulse {
-    border-color: color-mix(in oklab, var(--kiln-accent) 55%, var(--kiln-border));
+  .fictil-card-pulse {
+    border-color: color-mix(in oklab, var(--fictil-accent) 55%, var(--fictil-border));
     box-shadow:
-      0 0 0 2.5px color-mix(in oklab, var(--kiln-accent) 26%, transparent),
+      0 0 0 2.5px color-mix(in oklab, var(--fictil-accent) 26%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.6);
   }
 
-  .kiln-dock-enter {
+  .fictil-dock-enter {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
 
-  .kiln-pill-enter {
+  .fictil-pill-enter {
     opacity: 1;
     transform: translateY(0);
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .kiln-dock-enter {
-      animation: kiln-dock-slide-down 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    .fictil-dock-enter {
+      animation: fictil-dock-slide-down 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
-    .kiln-pill-enter {
-      animation: kiln-pill-slide-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    .fictil-pill-enter {
+      animation: fictil-pill-slide-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
-    .kiln-status-breathe {
-      animation: kiln-dot-breathe 2.8s ease-in-out infinite;
+    .fictil-status-breathe {
+      animation: fictil-dot-breathe 2.8s ease-in-out infinite;
     }
 
-    .kiln-approval-pulse {
-      animation: kiln-dot-pulse 1.8s ease-in-out infinite;
+    .fictil-approval-pulse {
+      animation: fictil-dot-pulse 1.8s ease-in-out infinite;
     }
 
-    .kiln-stage-backdrop {
-      animation: kiln-overlay-fade-in 140ms ease-out both;
+    .fictil-stage-backdrop {
+      animation: fictil-overlay-fade-in 140ms ease-out both;
     }
 
-    .kiln-stage-panel-dialog {
-      animation: kiln-dialog-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    .fictil-stage-panel-dialog {
+      animation: fictil-dialog-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
-    .kiln-stage-panel-drawer {
-      animation: kiln-drawer-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    .fictil-stage-panel-drawer {
+      animation: fictil-drawer-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
-    .kiln-card-pulse {
-      animation: kiln-card-highlight 1.8s cubic-bezier(0.22, 1, 0.36, 1) 2;
+    .fictil-card-pulse {
+      animation: fictil-card-highlight 1.8s cubic-bezier(0.22, 1, 0.36, 1) 2;
     }
 
-    [popover].kiln-overflow-panel:popover-open {
-      animation: kiln-overflow-enter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    [popover].fictil-overflow-panel:popover-open {
+      animation: fictil-overflow-enter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
   }
 
   @supports (position-area: block-end) {
-    [popover].kiln-overflow-panel {
+    [popover].fictil-overflow-panel {
       inset: auto;
       margin: 0;
       position-area: block-end span-inline-start;
@@ -750,8 +750,8 @@
     }
   }
 
-  .kiln-scroll,
-  .kiln-pill-scroll {
+  .fictil-scroll,
+  .fictil-pill-scroll {
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
   }
@@ -777,30 +777,30 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: var(--kiln-scrollbar-thumb);
+    background-color: var(--fictil-scrollbar-thumb);
     border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: content-box;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: var(--kiln-scrollbar-thumb-hover);
+    background-color: var(--fictil-scrollbar-thumb-hover);
   }
 
   *::-webkit-scrollbar-thumb:active {
-    background-color: var(--kiln-accent);
+    background-color: var(--fictil-accent);
   }
 
   /* Standard scrollbar properties for non-WebKit engines (e.g. Firefox dev preview) */
   @supports (-moz-appearance: none) {
     * {
       scrollbar-width: thin;
-      scrollbar-color: var(--kiln-scrollbar-thumb) transparent;
+      scrollbar-color: var(--fictil-scrollbar-thumb) transparent;
     }
   }
 }
 
-@keyframes kiln-dock-slide-down {
+@keyframes fictil-dock-slide-down {
   from {
     opacity: 0;
     transform: translateY(-10px) scale(0.94);
@@ -811,7 +811,7 @@
   }
 }
 
-@keyframes kiln-pill-slide-in {
+@keyframes fictil-pill-slide-in {
   from {
     opacity: 0;
     transform: translateY(-4px) scale(0.985);
@@ -822,7 +822,7 @@
   }
 }
 
-@keyframes kiln-dot-breathe {
+@keyframes fictil-dot-breathe {
   0%,
   100% {
     opacity: 0.72;
@@ -832,7 +832,7 @@
   }
 }
 
-@keyframes kiln-dot-pulse {
+@keyframes fictil-dot-pulse {
   0%,
   100% {
     opacity: 0.78;
@@ -844,7 +844,7 @@
   }
 }
 
-@keyframes kiln-overlay-fade-in {
+@keyframes fictil-overlay-fade-in {
   from {
     opacity: 0;
   }
@@ -853,7 +853,7 @@
   }
 }
 
-@keyframes kiln-dialog-enter {
+@keyframes fictil-dialog-enter {
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.985);
@@ -864,7 +864,7 @@
   }
 }
 
-@keyframes kiln-drawer-enter {
+@keyframes fictil-drawer-enter {
   from {
     opacity: 0;
     transform: translateX(20px);
@@ -875,21 +875,21 @@
   }
 }
 
-@keyframes kiln-card-highlight {
+@keyframes fictil-card-highlight {
   0%,
   100% {
     box-shadow:
-      0 0 0 0 color-mix(in oklab, var(--kiln-accent) 0%, transparent),
+      0 0 0 0 color-mix(in oklab, var(--fictil-accent) 0%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.55);
   }
   40% {
     box-shadow:
-      0 0 0 4px color-mix(in oklab, var(--kiln-accent) 34%, transparent),
+      0 0 0 4px color-mix(in oklab, var(--fictil-accent) 34%, transparent),
       inset 0 1px 0 rgb(255 255 255 / 0.65);
   }
 }
 
-@keyframes kiln-overflow-enter {
+@keyframes fictil-overflow-enter {
   from {
     opacity: 0;
     transform: translateY(-4px) scale(0.97);
@@ -912,7 +912,7 @@ dialog::backdrop {
 }
 
 :focus-visible {
-  outline: 2.5px solid var(--kiln-accent);
+  outline: 2.5px solid var(--fictil-accent);
   outline-offset: 2px;
 }
 
@@ -921,12 +921,12 @@ dialog::backdrop {
   outline: none;
 }
 
-.kiln-omni-shell input:focus,
-.kiln-omni-shell input:focus-visible,
-.kiln-glass-search input:focus,
-.kiln-glass-search input:focus-visible,
-.kiln-stepper-shell input:focus,
-.kiln-stepper-shell input:focus-visible {
+.fictil-omni-shell input:focus,
+.fictil-omni-shell input:focus-visible,
+.fictil-glass-search input:focus,
+.fictil-glass-search input:focus-visible,
+.fictil-stepper-shell input:focus,
+.fictil-stepper-shell input:focus-visible {
   outline: none;
 }
 
@@ -943,86 +943,86 @@ dialog::backdrop {
 }
 
 @media (forced-colors: active) {
-  .kiln-card,
-  .kiln-dialog,
-  .kiln-drawer {
+  .fictil-card,
+  .fictil-dialog,
+  .fictil-drawer {
     border: 1px solid CanvasText;
     box-shadow: none;
   }
-  .kiln-assistant-pane {
+  .fictil-assistant-pane {
     background-color: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
-  .kiln-assistant-drawer {
+  .fictil-assistant-drawer {
     border-inline-start: 1px solid CanvasText;
     box-shadow: none;
   }
-  .kiln-assistant-btn-subtle,
-  .kiln-assistant-chip {
+  .fictil-assistant-btn-subtle,
+  .fictil-assistant-chip {
     background-color: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
-  .kiln-assistant-primary-btn {
+  .fictil-assistant-primary-btn {
     background-color: Highlight;
     color: HighlightText;
     border: 1px solid Highlight;
   }
-  .kiln-stage-backdrop {
+  .fictil-stage-backdrop {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-  .kiln-input {
+  .fictil-input {
     border: 1px solid CanvasText;
   }
-  .kiln-switch {
+  .fictil-switch {
     border: 1px solid CanvasText;
   }
-  .kiln-switch::after {
+  .fictil-switch::after {
     background-color: CanvasText;
   }
-  .kiln-switch:checked {
+  .fictil-switch:checked {
     background-color: Highlight;
     border-color: Highlight;
   }
-  .kiln-switch:checked::after {
+  .fictil-switch:checked::after {
     background-color: HighlightText;
   }
-  .kiln-slider {
+  .fictil-slider {
     --slider-track-color: CanvasText;
     --slider-fill-color: Highlight;
     --slider-thumb-color: Highlight;
   }
-  .kiln-slider::-webkit-slider-thumb {
+  .fictil-slider::-webkit-slider-thumb {
     border-color: Canvas;
     box-shadow: none;
   }
-  .kiln-slider::-moz-range-thumb {
+  .fictil-slider::-moz-range-thumb {
     border-color: Canvas;
     box-shadow: none;
   }
-  .kiln-stepper-shell {
+  .fictil-stepper-shell {
     background-color: Canvas;
     border: 1px solid CanvasText;
   }
-  .kiln-stepper-shell:focus-within {
+  .fictil-stepper-shell:focus-within {
     border-color: Highlight;
     outline: 2px solid Highlight;
     box-shadow: none;
   }
-  .kiln-glass,
-  .kiln-dock-bar,
-  .kiln-dock-tile,
-  .kiln-dock-tooltip,
-  .kiln-glass-search,
-  .kiln-glass-card,
-  .kiln-glass-btn,
-  .kiln-glass-btn-accent,
-  .kiln-surface-elevated,
-  .kiln-omni-shell,
-  .kiln-app-icon-frame,
-  .kiln-overflow-panel {
+  .fictil-glass,
+  .fictil-dock-bar,
+  .fictil-dock-tile,
+  .fictil-dock-tooltip,
+  .fictil-glass-search,
+  .fictil-glass-card,
+  .fictil-glass-btn,
+  .fictil-glass-btn-accent,
+  .fictil-surface-elevated,
+  .fictil-omni-shell,
+  .fictil-app-icon-frame,
+  .fictil-overflow-panel {
     background-color: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
@@ -1030,14 +1030,14 @@ dialog::backdrop {
     -webkit-backdrop-filter: none;
     box-shadow: none;
   }
-  .kiln-omni-shell:focus-within,
-  .kiln-omni-shell[data-invalid="true"],
-  .kiln-card-pulse {
+  .fictil-omni-shell:focus-within,
+  .fictil-omni-shell[data-invalid="true"],
+  .fictil-card-pulse {
     border-color: Highlight;
     box-shadow: none;
     animation: none;
   }
-  .kiln-pill-edge-bar {
+  .fictil-pill-edge-bar {
     background: Highlight;
     box-shadow: none;
   }

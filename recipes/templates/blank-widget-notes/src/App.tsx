@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-const STORAGE_KEY = "appkiln.widget-notes.v1";
+const STORAGE_KEY = "fictil.widget-notes.v1";
 
 interface NoteState {
   title: string;
@@ -57,9 +57,9 @@ export default function App() {
         height: "100%",
         padding: "30px 14px 12px",
         borderRadius: 16,
-        background: "var(--kiln-glass-tint, rgba(250, 245, 240, 0.82))",
-        color: "var(--kiln-ink, #231814)",
-        border: "1px solid var(--kiln-border, rgba(184, 74, 39, 0.22))",
+        background: "var(--fictil-glass-tint, rgba(250, 245, 240, 0.82))",
+        color: "var(--fictil-ink, #231814)",
+        border: "1px solid var(--fictil-border, rgba(184, 74, 39, 0.22))",
         backdropFilter: "blur(18px) saturate(140%)",
         WebkitBackdropFilter: "blur(18px) saturate(140%)",
         boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.35)",
@@ -73,7 +73,7 @@ export default function App() {
           gap: 8,
           marginBottom: 8,
           paddingBottom: 6,
-          borderBottom: "1px solid var(--kiln-border, rgba(184, 74, 39, 0.16))",
+          borderBottom: "1px solid var(--fictil-border, rgba(184, 74, 39, 0.16))",
         }}
       >
         <input
@@ -141,7 +141,7 @@ export default function App() {
             style={{
               border: "none",
               background: "transparent",
-              color: "var(--kiln-accent, #b84a27)",
+              color: "var(--fictil-accent, #b84a27)",
               fontSize: 11,
               fontWeight: 600,
               cursor: "pointer",

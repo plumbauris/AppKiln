@@ -14,7 +14,7 @@ import {
   fetchProviderModels,
   isLocalCliProtocol,
   listSecretHints,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import {
   AI_LOCAL_CLI_TEMPLATES,
   AI_PROVIDER_TEMPLATES,
@@ -34,7 +34,7 @@ import {
   toggleFetchedModelInCatalog,
 } from "../lib/aiCatalog";
 import { shouldAutoFetchModels } from "../components/AiProviderForm";
-import type { AiConfig, AiModelEntry, AiProviderProfile } from "../lib/kilnApi";
+import type { AiConfig, AiModelEntry, AiProviderProfile } from "../lib/fictilApi";
 
 function makeModel(id: string, displayName = id): AiModelEntry {
   return {
@@ -486,7 +486,7 @@ describe("provider creation, toggle, merge, reorder, secret validation & update"
   });
 });
 
-describe("kilnApi Task 4 RPC wrappers", () => {
+describe("fictilApi Task 4 RPC wrappers", () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });

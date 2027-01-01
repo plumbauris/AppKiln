@@ -18,8 +18,8 @@ import {
   getOnboardingJob,
   isTerminalOnboardingPhase,
   launchApp,
-} from "../lib/kilnApi";
-import type { OnboardingJobSnapshot, OnboardingPhase } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { OnboardingJobSnapshot, OnboardingPhase } from "../lib/fictilApi";
 import { canTroubleshootFromPhase } from "../lib/studioAssistant";
 
 const STEP_SEQUENCE = [
@@ -285,7 +285,7 @@ export function OnboardingDrawer({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -297,22 +297,22 @@ export function OnboardingDrawer({
               style={
                 phaseKey === "ready"
                   ? {
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      color: "var(--fictil-sage)",
                     }
                   : phaseKey === "failed" || phaseKey === "unsupported"
                     ? {
-                        backgroundColor: "var(--kiln-danger-soft)",
-                        color: "var(--kiln-danger)",
+                        backgroundColor: "var(--fictil-danger-soft)",
+                        color: "var(--fictil-danger)",
                       }
                     : phaseKey === "cancelled"
                       ? {
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
                         }
                       : {
-                          backgroundColor: "var(--kiln-accent-soft)",
-                          color: "var(--kiln-accent)",
+                          backgroundColor: "var(--fictil-accent-soft)",
+                          color: "var(--fictil-accent)",
                         }
               }
             >
@@ -321,7 +321,7 @@ export function OnboardingDrawer({
               <span>{phaseLabel}</span>
             </span>
           </div>
-          <p className="font-mono-tech mt-1 truncate text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="font-mono-tech mt-1 truncate text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("onboarding.appLabel")}: {snapshot?.app_id ?? appId ?? "—"} ·{" "}
             {t("onboarding.jobLabel")}: {jobId ? jobId.slice(0, 8) : "—"}
           </p>
@@ -333,15 +333,15 @@ export function OnboardingDrawer({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
         </button>
       </div>
 
-      <div ref={bodyRef} className="kiln-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
+      <div ref={bodyRef} className="fictil-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
         <div className="shrink-0 space-y-4">
         {/* Step Progress Indicator */}
         <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
@@ -361,31 +361,31 @@ export function OnboardingDrawer({
                 className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-center"
                 style={{
                   backgroundColor: isErrorStep
-                    ? "var(--kiln-danger-soft)"
+                    ? "var(--fictil-danger-soft)"
                     : current
-                      ? "var(--kiln-accent-soft)"
+                      ? "var(--fictil-accent-soft)"
                       : done
-                        ? "var(--kiln-sage-soft)"
-                        : "var(--kiln-surface-muted)",
+                        ? "var(--fictil-sage-soft)"
+                        : "var(--fictil-surface-muted)",
                 }}
               >
                 <span
                   className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold"
                   style={{
                     backgroundColor: isErrorStep
-                      ? "var(--kiln-danger)"
+                      ? "var(--fictil-danger)"
                       : current
-                        ? "var(--kiln-accent)"
+                        ? "var(--fictil-accent)"
                         : done
-                          ? "var(--kiln-sage)"
-                          : "var(--kiln-surface)",
+                          ? "var(--fictil-sage)"
+                          : "var(--fictil-surface)",
                     color: isErrorStep
-                      ? "var(--kiln-danger-ink)"
+                      ? "var(--fictil-danger-ink)"
                       : current
-                        ? "var(--kiln-accent-ink)"
+                        ? "var(--fictil-accent-ink)"
                         : done
-                          ? "var(--kiln-surface)"
-                          : "var(--kiln-ink-muted)",
+                          ? "var(--fictil-surface)"
+                          : "var(--fictil-ink-muted)",
                   }}
                 >
                   {done ? <CheckIcon className="h-3 w-3" /> : idx + 1}
@@ -394,12 +394,12 @@ export function OnboardingDrawer({
                   className="text-[10px] font-medium leading-tight"
                   style={{
                     color: isErrorStep
-                      ? "var(--kiln-danger)"
+                      ? "var(--fictil-danger)"
                       : current
-                        ? "var(--kiln-accent)"
+                        ? "var(--fictil-accent)"
                         : done
-                          ? "var(--kiln-sage)"
-                          : "var(--kiln-ink-muted)",
+                          ? "var(--fictil-sage)"
+                          : "var(--fictil-ink-muted)",
                   }}
                 >
                   {t(`onboarding.phases.${step}`)}
@@ -414,9 +414,9 @@ export function OnboardingDrawer({
             role="alert"
             className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
             style={{
-              backgroundColor: "var(--kiln-danger-soft)",
-              borderColor: "var(--kiln-danger)",
-              color: "var(--kiln-danger)",
+              backgroundColor: "var(--fictil-danger-soft)",
+              borderColor: "var(--fictil-danger)",
+              color: "var(--fictil-danger)",
             }}
           >
             <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -429,22 +429,22 @@ export function OnboardingDrawer({
           <section
             className="rounded-2xl border p-4 sm:p-5"
             style={{
-              backgroundColor: "var(--kiln-danger-soft)",
-              borderColor: "var(--kiln-danger)",
+              backgroundColor: "var(--fictil-danger-soft)",
+              borderColor: "var(--fictil-danger)",
             }}
           >
             <div className="flex items-start gap-2.5">
-              <AlertIcon className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--kiln-danger)" }} />
+              <AlertIcon className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--fictil-danger)" }} />
               <div className="min-w-0 flex-1 space-y-2">
-                <h2 className="text-sm font-bold" style={{ color: "var(--kiln-danger)" }}>
+                <h2 className="text-sm font-bold" style={{ color: "var(--fictil-danger)" }}>
                   {t("onboarding.unsupported.title")}
                 </h2>
-                <p className="text-sm leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+                <p className="text-sm leading-relaxed" style={{ color: "var(--fictil-ink)" }}>
                   {isEn ? unsupportedVerdict.reason_en : unsupportedVerdict.reason_zh}
                 </p>
                 {unsupportedVerdict.detected_blockers.length > 0 && (
                   <div className="space-y-1">
-                    <p className="text-[11px] font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("onboarding.unsupported.blockersLabel")}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -453,8 +453,8 @@ export function OnboardingDrawer({
                           key={blocker}
                           className="font-mono-tech rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-surface)",
-                            color: "var(--kiln-danger)",
+                            backgroundColor: "var(--fictil-surface)",
+                            color: "var(--fictil-danger)",
                           }}
                         >
                           {blocker}
@@ -463,7 +463,7 @@ export function OnboardingDrawer({
                     </div>
                   </div>
                 )}
-                <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("onboarding.unsupported.hint")}
                 </p>
               </div>
@@ -487,19 +487,19 @@ export function OnboardingDrawer({
           <section
             className="rounded-2xl border p-4 sm:p-5"
             style={{
-              backgroundColor: "var(--kiln-accent-soft)",
-              borderColor: "var(--kiln-accent)",
+              backgroundColor: "var(--fictil-accent-soft)",
+              borderColor: "var(--fictil-accent)",
             }}
           >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-2.5">
                 <ShieldKeyIcon
                   className="mt-0.5 h-5 w-5 shrink-0"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 />
                 <div>
                   <h2 className="text-sm font-bold">{t("onboarding.secretsPrompt.title")}</h2>
-                  <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("onboarding.secretsPrompt.description", {
                       count: snapshot.pending_secrets.length,
                     })}
@@ -513,8 +513,8 @@ export function OnboardingDrawer({
                 }
                 className="min-h-10 shrink-0 rounded-xl px-4 py-2 text-xs font-semibold"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {t("onboarding.secretsPrompt.action")}
@@ -529,16 +529,16 @@ export function OnboardingDrawer({
             role="status"
             className="rounded-2xl border p-4"
             style={{
-              backgroundColor: "var(--kiln-sage-soft)",
-              borderColor: "var(--kiln-sage)",
+              backgroundColor: "var(--fictil-sage-soft)",
+              borderColor: "var(--fictil-sage)",
             }}
           >
-            <div className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--kiln-sage)" }}>
+            <div className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--fictil-sage)" }}>
               <CheckIcon className="h-4 w-4" />
               <span>{t("onboarding.ready.title")}</span>
             </div>
             {snapshot?.origin && (
-              <p className="font-mono-tech mt-2 text-xs" style={{ color: "var(--kiln-ink)" }}>
+              <p className="font-mono-tech mt-2 text-xs" style={{ color: "var(--fictil-ink)" }}>
                 {t("onboarding.ready.originLabel")}: {snapshot.origin}
               </p>
             )}
@@ -554,18 +554,18 @@ export function OnboardingDrawer({
               className="rounded-2xl border p-4 sm:p-5"
               style={{
                 backgroundColor: needsAiProvider
-                  ? "var(--kiln-amber-soft)"
-                  : "var(--kiln-danger-soft)",
-                borderColor: needsAiProvider ? "var(--kiln-amber)" : "var(--kiln-danger)",
+                  ? "var(--fictil-amber-soft)"
+                  : "var(--fictil-danger-soft)",
+                borderColor: needsAiProvider ? "var(--fictil-amber)" : "var(--fictil-danger)",
               }}
             >
               {needsAiProvider ? (
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 space-y-1">
-                    <h2 className="text-sm font-bold" style={{ color: "var(--kiln-amber)" }}>
+                    <h2 className="text-sm font-bold" style={{ color: "var(--fictil-amber)" }}>
                       {t("onboarding.aiProviderRequired.title")}
                     </h2>
-                    <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink)" }}>
                       {t("onboarding.aiProviderRequired.description")}
                     </p>
                   </div>
@@ -575,8 +575,8 @@ export function OnboardingDrawer({
                       onClick={onOpenAiSettings}
                       className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition"
                       style={{
-                        backgroundColor: "var(--kiln-accent)",
-                        color: "var(--kiln-accent-ink)",
+                        backgroundColor: "var(--fictil-accent)",
+                        color: "var(--fictil-accent-ink)",
                       }}
                     >
                       <SettingsIcon className="h-4 w-4" />
@@ -586,7 +586,7 @@ export function OnboardingDrawer({
                 </div>
               ) : (
                 <>
-                  <h2 className="text-sm font-bold" style={{ color: "var(--kiln-danger)" }}>
+                  <h2 className="text-sm font-bold" style={{ color: "var(--fictil-danger)" }}>
                     {t("onboarding.failedTitle")}
                   </h2>
                   <p className="font-mono-tech mt-1.5 whitespace-pre-wrap break-words text-xs">
@@ -603,9 +603,9 @@ export function OnboardingDrawer({
           <section
             className="rounded-2xl border p-4 text-sm font-medium"
             style={{
-              backgroundColor: "var(--kiln-surface-muted)",
-              borderColor: "var(--kiln-border)",
-              color: "var(--kiln-ink-muted)",
+              backgroundColor: "var(--fictil-surface-muted)",
+              borderColor: "var(--fictil-border)",
+              color: "var(--fictil-ink-muted)",
             }}
           >
             {t("onboarding.cancelledTitle")}
@@ -639,12 +639,12 @@ export function OnboardingDrawer({
             <section
               className="space-y-3 rounded-2xl border p-4"
               style={{
-                backgroundColor: "var(--kiln-surface)",
+                backgroundColor: "var(--fictil-surface)",
                 borderColor: isDepFailed
-                  ? "color-mix(in oklab, var(--kiln-danger) 55%, var(--kiln-border))"
+                  ? "color-mix(in oklab, var(--fictil-danger) 55%, var(--fictil-border))"
                   : isInstallingNow
-                    ? "color-mix(in oklab, var(--kiln-accent) 42%, var(--kiln-border))"
-                    : "var(--kiln-border)",
+                    ? "color-mix(in oklab, var(--fictil-accent) 42%, var(--fictil-border))"
+                    : "var(--fictil-border)",
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -652,30 +652,30 @@ export function OnboardingDrawer({
                   {isInstallingNow ? (
                     <RefreshIcon
                       className="h-4 w-4 shrink-0 motion-safe:animate-spin"
-                      style={{ color: "var(--kiln-accent)" }}
+                      style={{ color: "var(--fictil-accent)" }}
                     />
                   ) : isDepDone ? (
                     <CheckIcon
                       className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--kiln-sage)" }}
+                      style={{ color: "var(--fictil-sage)" }}
                     />
                   ) : isDepFailed ? (
                     <AlertIcon
                       className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--kiln-danger)" }}
+                      style={{ color: "var(--fictil-danger)" }}
                     />
                   ) : (
                     <AlertIcon
                       className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     />
                   )}
                   <h2 className="text-xs font-bold">{t("onboarding.deps.title")}</h2>
                   <code
                     className="font-mono-tech truncate rounded-md px-2 py-0.5 text-[11px]"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {dp.active_command}
@@ -686,22 +686,22 @@ export function OnboardingDrawer({
                   style={
                     isDepDone
                       ? {
-                          backgroundColor: "var(--kiln-sage-soft)",
-                          color: "var(--kiln-sage)",
+                          backgroundColor: "var(--fictil-sage-soft)",
+                          color: "var(--fictil-sage)",
                         }
                       : isDepFailed
                         ? {
-                            backgroundColor: "var(--kiln-danger-soft)",
-                            color: "var(--kiln-danger)",
+                            backgroundColor: "var(--fictil-danger-soft)",
+                            color: "var(--fictil-danger)",
                           }
                         : isDepCancelled
                           ? {
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
+                              backgroundColor: "var(--fictil-surface-muted)",
+                              color: "var(--fictil-ink-muted)",
                             }
                           : {
-                              backgroundColor: "var(--kiln-accent-soft)",
-                              color: "var(--kiln-accent)",
+                              backgroundColor: "var(--fictil-accent-soft)",
+                              color: "var(--fictil-accent)",
                             }
                   }
                 >
@@ -720,7 +720,7 @@ export function OnboardingDrawer({
               {/* Progress bar */}
               <div
                 className="h-2 w-full overflow-hidden rounded-full"
-                style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+                style={{ backgroundColor: "var(--fictil-surface-muted)" }}
               >
                 <div
                   className={`h-full rounded-full transition-all duration-200 ${
@@ -734,12 +734,12 @@ export function OnboardingDrawer({
                           ? "100%"
                           : "35%",
                     backgroundColor: isDepDone
-                      ? "var(--kiln-sage)"
+                      ? "var(--fictil-sage)"
                       : isDepFailed
-                        ? "var(--kiln-danger)"
+                        ? "var(--fictil-danger)"
                         : isDepCancelled
-                          ? "var(--kiln-ink-muted)"
-                          : "var(--kiln-accent)",
+                          ? "var(--fictil-ink-muted)"
+                          : "var(--fictil-accent)",
                   }}
                 />
               </div>
@@ -750,8 +750,8 @@ export function OnboardingDrawer({
                   <span
                     className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {t("onboarding.deps.declared", { count: dp.declared_total })}
@@ -761,8 +761,8 @@ export function OnboardingDrawer({
                   <span
                     className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-accent-soft)",
-                      color: "var(--kiln-accent)",
+                      backgroundColor: "var(--fictil-accent-soft)",
+                      color: "var(--fictil-accent)",
                     }}
                   >
                     {t("onboarding.deps.resolved", { count: dp.resolved })}
@@ -772,8 +772,8 @@ export function OnboardingDrawer({
                   <span
                     className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      color: "var(--fictil-sage)",
                     }}
                   >
                     {t("onboarding.deps.reused", { count: dp.reused })}
@@ -783,8 +783,8 @@ export function OnboardingDrawer({
                   <span
                     className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-amber-soft)",
-                      color: "var(--kiln-amber)",
+                      backgroundColor: "var(--fictil-amber-soft)",
+                      color: "var(--fictil-amber)",
                     }}
                   >
                     {t("onboarding.deps.downloaded", { count: dp.downloaded })}
@@ -794,8 +794,8 @@ export function OnboardingDrawer({
                   <span
                     className="font-mono-tech rounded-full px-2 py-0.5 font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      color: "var(--fictil-sage)",
                     }}
                   >
                     {t("onboarding.deps.added", { count: dp.added })}
@@ -806,7 +806,7 @@ export function OnboardingDrawer({
               {dp.active_item && !dp.done && (
                 <p
                   className="font-mono-tech truncate text-[11px]"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {dp.active_item}
                 </p>
@@ -816,8 +816,8 @@ export function OnboardingDrawer({
               {sortedPackages.length > 0 && (
                 <details open={isInstallingNow}>
                   <summary
-                    className="kiln-summary flex items-center justify-between text-[11px] font-semibold"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    className="fictil-summary flex items-center justify-between text-[11px] font-semibold"
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     <span>
                       {t("onboarding.deps.packageListTitle", {
@@ -826,7 +826,7 @@ export function OnboardingDrawer({
                       })}
                     </span>
                   </summary>
-                  <ul className="kiln-pill-scroll mt-2 grid max-h-[clamp(10rem,24dvh,20rem)] grid-cols-1 gap-1.5 overflow-y-auto pe-1 sm:grid-cols-2">
+                  <ul className="fictil-pill-scroll mt-2 grid max-h-[clamp(10rem,24dvh,20rem)] grid-cols-1 gap-1.5 overflow-y-auto pe-1 sm:grid-cols-2">
                     {sortedPackages.map((pkg) => (
                       <li
                         key={pkg.name}
@@ -834,32 +834,32 @@ export function OnboardingDrawer({
                         style={{
                           borderColor:
                             pkg.state === "downloading"
-                              ? "color-mix(in oklab, var(--kiln-accent) 45%, transparent)"
-                              : "var(--kiln-border)",
+                              ? "color-mix(in oklab, var(--fictil-accent) 45%, transparent)"
+                              : "var(--fictil-border)",
                           backgroundColor:
                             pkg.state === "installed"
-                              ? "color-mix(in oklab, var(--kiln-sage-soft) 55%, var(--kiln-surface))"
+                              ? "color-mix(in oklab, var(--fictil-sage-soft) 55%, var(--fictil-surface))"
                               : pkg.state === "downloading"
-                                ? "var(--kiln-accent-soft)"
-                                : "var(--kiln-surface-muted)",
+                                ? "var(--fictil-accent-soft)"
+                                : "var(--fictil-surface-muted)",
                         }}
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           {pkg.state === "installed" ? (
                             <CheckIcon
                               className="h-3 w-3 shrink-0"
-                              style={{ color: "var(--kiln-sage)" }}
+                              style={{ color: "var(--fictil-sage)" }}
                             />
                           ) : pkg.state === "downloading" ? (
                             <RefreshIcon
                               className="h-3 w-3 shrink-0 motion-safe:animate-spin"
-                              style={{ color: "var(--kiln-accent)" }}
+                              style={{ color: "var(--fictil-accent)" }}
                             />
                           ) : (
                             <span
                               aria-hidden="true"
                               className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: "var(--kiln-ink-muted)", opacity: 0.45 }}
+                              style={{ backgroundColor: "var(--fictil-ink-muted)", opacity: 0.45 }}
                             />
                           )}
                           <span className="font-mono-tech truncate font-medium">
@@ -869,7 +869,7 @@ export function OnboardingDrawer({
                         {pkg.version && (
                           <span
                             className="font-mono-tech shrink-0 text-[10px]"
-                            style={{ color: "var(--kiln-ink-muted)" }}
+                            style={{ color: "var(--fictil-ink-muted)" }}
                           >
                             {pkg.version}
                           </span>
@@ -886,7 +886,7 @@ export function OnboardingDrawer({
 
         {/* Redacted Log Stream */}
         <section className="flex min-h-56 flex-1 flex-col gap-2">
-          <h2 className="shrink-0 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>
+          <h2 className="shrink-0 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("onboarding.logsTitle")}
           </h2>
           <div
@@ -896,14 +896,14 @@ export function OnboardingDrawer({
               stickToBottomRef.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
             }}
-            className="kiln-scroll font-mono-tech min-h-44 flex-1 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
+            className="fictil-scroll font-mono-tech min-h-44 flex-1 overflow-y-auto rounded-2xl border p-3.5 text-[11px] leading-relaxed"
             style={{
-              backgroundColor: "var(--kiln-surface-muted)",
-              borderColor: "var(--kiln-border)",
+              backgroundColor: "var(--fictil-surface-muted)",
+              borderColor: "var(--fictil-border)",
             }}
           >
             {!snapshot || snapshot.logs.length === 0 ? (
-              <p style={{ color: "var(--kiln-ink-muted)" }}>{t("onboarding.logsEmpty")}</p>
+              <p style={{ color: "var(--fictil-ink-muted)" }}>{t("onboarding.logsEmpty")}</p>
             ) : (
               snapshot.logs.map((line, i) => (
                 <div key={i} className="whitespace-pre-wrap break-words">
@@ -915,7 +915,7 @@ export function OnboardingDrawer({
         </section>
 
         {!isTerminal && (
-          <p className="shrink-0 text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="shrink-0 text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("onboarding.keepRunningHint")}
           </p>
         )}
@@ -924,8 +924,8 @@ export function OnboardingDrawer({
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5"
         style={{
-          borderColor: "var(--kiln-border)",
-          backgroundColor: "var(--kiln-surface-muted)",
+          borderColor: "var(--fictil-border)",
+          backgroundColor: "var(--fictil-surface-muted)",
         }}
       >
         <div>
@@ -936,9 +936,9 @@ export function OnboardingDrawer({
               onClick={() => void handleCancel()}
               className="min-h-10 rounded-xl border px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-danger)",
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-danger)",
+                borderColor: "var(--fictil-danger)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-danger)",
               }}
             >
               {cancelling ? t("onboarding.cancelling") : t("onboarding.cancelJob")}
@@ -952,8 +952,8 @@ export function OnboardingDrawer({
             onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             {isTerminal ? t("common.done") : t("onboarding.closeDrawer")}
@@ -969,7 +969,7 @@ export function OnboardingDrawer({
                     onTroubleshootWithAi(targetAppId, phaseKey);
                   }
                 }}
-                className="kiln-glass-btn-accent inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
+                className="fictil-glass-btn-accent inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
               >
                 <SparkIcon className="h-4 w-4 shrink-0" />
                 <span>{t("studioAssistant.troubleshoot.drawerAction")}</span>
@@ -982,8 +982,8 @@ export function OnboardingDrawer({
               onClick={() => void handleRetry()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:opacity-60"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <RefreshIcon className={`h-4 w-4 ${retrying ? "motion-safe:animate-spin" : ""}`} />
@@ -997,8 +997,8 @@ export function OnboardingDrawer({
               onClick={() => void handleOpenApp()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:opacity-60"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <LaunchIcon className="h-4 w-4" />

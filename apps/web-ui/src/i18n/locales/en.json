@@ -1,6 +1,6 @@
 {
   "brand": {
-    "name": "AppKiln",
+    "name": "Fictil",
     "subtitle": "软陶",
     "tagline": "Local malleable software sandbox"
   },
@@ -32,25 +32,25 @@
     "cancel": "Cancel",
     "done": "Done",
     "browserPreviewTitle": "Running in browser preview mode",
-    "browserPreviewBody": "Launch appkiln-studio.exe to connect to the appkilnd Named Pipe, DPAPI secret store, and WebView2 sandbox.",
+    "browserPreviewBody": "Launch fictil-studio.exe to connect to the fictild Named Pipe, DPAPI secret store, and WebView2 sandbox.",
     "errorPrefix": "Action failed"
   },
   "wizard": {
     "badge": "First-run setup",
-    "title": "Prepare your Kiln workspace",
+    "title": "Prepare your Fictil workspace",
     "subtitle": "Configure your sandbox root, network preset, and optional BYOK key in three quick steps. Everything stays on your machine.",
     "progressLabel": "Setup steps",
     "stepCompleted": "completed",
     "steps": {
       "root": {
-        "short": "KilnRoot",
-        "title": "Choose a short ASCII KilnRoot",
+        "short": "FictilRoot",
+        "title": "Choose a short ASCII FictilRoot",
         "description": "Keeping runtimes, caches, and sandboxes inside a short ASCII path prevents Windows non-ASCII usernames, spaces, and MAX_PATH limits from breaking Python/Node projects."
       },
       "network": {
         "short": "Network",
         "title": "Pick a mirror preset and proxy mode",
-        "description": "Switch package registry mirrors with one click. When system proxy inheritance is enabled, sandboxed tools follow Windows proxy settings while .kiln.local always stays direct."
+        "description": "Switch package registry mirrors with one click. When system proxy inheritance is enabled, sandboxed tools follow Windows proxy settings while .fictil.local always stays direct."
       },
       "byok": {
         "short": "BYOK Key",
@@ -59,17 +59,17 @@
       }
     },
     "root": {
-      "label": "KilnRoot directory path",
-      "hint": "Use printable ASCII characters only, no spaces or control characters, up to 120 characters. Example: D:\\AppKiln.",
-      "noSuggestionHint": "No writable ASCII default folder was detected automatically. Enter a short absolute drive path such as D:\\AppKiln or C:\\AppKiln.",
+      "label": "FictilRoot directory path",
+      "hint": "Use printable ASCII characters only, no spaces or control characters, up to 120 characters. Example: D:\\Fictil.",
+      "noSuggestionHint": "No writable ASCII default folder was detected automatically. Enter a short absolute drive path such as D:\\Fictil or C:\\Fictil.",
       "useSuggested": "Use suggested path",
       "submit": "Confirm root & continue",
       "errors": {
-        "empty": "Enter a valid absolute path such as D:\\AppKiln.",
+        "empty": "Enter a valid absolute path such as D:\\Fictil.",
         "non_ascii": "Path contains non-ASCII characters. Use a plain ASCII directory path.",
         "whitespace": "Path must not contain spaces, tabs, or control characters.",
         "too_long": "Path exceeds 120 characters. Choose a shorter directory to preserve MAX_PATH headroom.",
-        "not_absolute": "Path must be an absolute Windows drive path such as D:\\AppKiln.",
+        "not_absolute": "Path must be an absolute Windows drive path such as D:\\Fictil.",
         "invalid_chars": "Path must not contain '..', '<', '>', ':', '\"', '|', '?', or '*'."
       },
       "validBadge": "Path looks good"
@@ -81,7 +81,7 @@
       "chinaTitle": "China Mirrors",
       "chinaDesc": "Use Tsinghua PyPI, npmmirror, and NJU uv Python mirrors for faster, steadier downloads in mainland China.",
       "proxyLabel": "Inherit Windows system proxy",
-      "proxyHint": "Reads WinHTTP/WinINET system proxy settings while forcing NO_PROXY=127.0.0.1,localhost,.kiln.local.",
+      "proxyHint": "Reads WinHTTP/WinINET system proxy settings while forcing NO_PROXY=127.0.0.1,localhost,.fictil.local.",
       "submit": "Save network settings & continue"
     },
     "byok": {
@@ -111,19 +111,19 @@
     "diagnosticsToggle": "M0 diagnostics, runtimes, storage & preferences",
     "diagnosticsSubtitle": "Daemon health, virtual-origin gateway, portable runtimes, Disk Saver cleanup, and mirror/proxy settings",
     "statusRunning": "Running",
-    "daemonCardTitle": "Daemon (appkilnd)",
+    "daemonCardTitle": "Daemon (fictild)",
     "pidLabel": "PID",
     "clientsLabel": "Active clients",
     "runningAppsLabel": "Running apps",
-    "gatewayCardTitle": "Gateway (kiln-gateway)",
+    "gatewayCardTitle": "Gateway (fictil-gateway)",
     "portLabel": "Port",
     "pacLabel": "PAC URL",
-    "rootCardTitle": "Sandbox root (KilnRoot)",
+    "rootCardTitle": "Sandbox root (FictilRoot)",
     "rootHint": "Runtimes, package stores, registry.db, and app sandboxes live under this directory.",
     "verifyCard": {
       "badge": "Self-Check",
       "title": "Sandbox Self-Check Window",
-      "description": "Writes a self-contained HTML demo page, registers the http://m0demo.kiln.local/ static route on appkilnd, and spawns appkiln-runner to verify virtual origin routing and cross-restart localStorage persistence.",
+      "description": "Writes a self-contained HTML demo page, registers the http://m0demo.fictil.local/ static route on fictild, and spawns fictil-runner to verify virtual origin routing and cross-restart localStorage persistence.",
       "action": "Launch Self-Check Window",
       "launching": "Launching window…",
       "launchedTitle": "Verification window launched",
@@ -134,7 +134,7 @@
     },
     "runtimes": {
       "title": "Portable runtimes",
-      "subtitle": "Downloaded on demand with SHA-256 verification under KilnRoot\\runtimes.",
+      "subtitle": "Downloaded on demand with SHA-256 verification under FictilRoot\\runtimes.",
       "installed": "Installed",
       "notInstalled": "Not installed",
       "install": "Install",
@@ -171,14 +171,14 @@
     "downloads": {
       "title": "App download folder",
       "description": "Choose where files exported from standalone app windows are saved (applies live; leave blank for the Windows Downloads folder). Download status and an open-folder toast appear in-window.",
-      "placeholder": "Default: Windows Downloads folder (e.g. D:\\Downloads\\AppKiln)",
+      "placeholder": "Default: Windows Downloads folder (e.g. D:\\Downloads\\Fictil)",
       "browse": "Browse…",
       "save": "Save path",
       "resetDefault": "Reset to default"
     },
     "desktop": {
       "title": "Malleable Desktop & Appearance",
-      "description": "Configure wallpaper dynamic glass colors, the floating Kiln Pill, silent startup, and global hotkeys.",
+      "description": "Configure wallpaper dynamic glass colors, the floating Fictil Pill, silent startup, and global hotkeys.",
       "themeModeLabel": "Theme mode",
       "themeDynamic": "Wallpaper dynamic glass",
       "themeWarmClay": "Classic warm clay",
@@ -191,7 +191,7 @@
         "dwm_accent": "Source: Windows accent color",
         "warm_clay_fallback": "Source: Classic warm clay fallback"
       },
-      "pillEnabledLabel": "Enable Kiln Pill",
+      "pillEnabledLabel": "Enable Fictil Pill",
       "pillEnabledHint": "Show a lightweight glass capsule centered at the top edge for instant search and launch.",
       "pillAutoHideLabel": "Auto-hide to top edge strip",
       "pillAutoHideHint": "Collapse to a 120×6 px glow strip when idle; hover or focus to reveal.",
@@ -200,7 +200,7 @@
       "autoTileLabel": "Auto-tile Companion when space is tight",
       "autoTileHint": "When enabled, temporarily tiles the app and Companion side-by-side if the app is maximized or screen space is tight, and safely restores the original layout on close.",
       "hotkeyLabel": "Global open hotkey",
-      "hotkeyHint": "Press from anywhere on Windows to open or focus the AppKiln home window.",
+      "hotkeyHint": "Press from anywhere on Windows to open or focus the Fictil home window.",
       "hotkeyRecordCta": "Record",
       "hotkeyRecordAria": "Record global open hotkey, currently {{hotkey}}",
       "hotkeyRecordingPrompt": "Press shortcut…",
@@ -278,7 +278,7 @@
   },
   "import": {
     "title": "Import Source",
-    "subtitle": "Pick a source and AppKiln will scan compatibility and assemble dependencies inside an isolated sandbox.",
+    "subtitle": "Pick a source and Fictil will scan compatibility and assemble dependencies inside an isolated sandbox.",
     "tablistLabel": "Import source mode",
     "tabs": {
       "recipe": "Curated Recipes",
@@ -382,7 +382,7 @@
     },
     "aiProviderRequired": {
       "title": "Configure an AI model to auto-assemble this repository",
-      "description": "This repository does not include a kiln.manifest.json manifest. Arbitrary GitHub repos rely on an AI model to infer setup and launch commands (curated recipes and blank templates work without an AI key). Configure your AI API key, then click Retry Setup below.",
+      "description": "This repository does not include a fictil.manifest.json manifest. Arbitrary GitHub repos rely on an AI model to infer setup and launch commands (curated recipes and blank templates work without an AI key). Configure your AI API key, then click Retry Setup below.",
       "action": "Configure AI Model"
     },
     "failedTitle": "Onboarding failed",
@@ -556,7 +556,7 @@
       "customPathLabel": "Custom CLI executable path (optional)",
       "customPathPlaceholder": "Leave blank to auto-detect on PATH and standard Windows paths, or enter full path",
       "customPathHelp": "Supports native .exe binaries and npm/pnpm .cmd wrapper shims.",
-      "securityNote": "Invokes your installed official CLI in headless mode without reading credential files. File edits and commands still go through AppKiln's sandbox and approval gate, and CLI providers are not exposed via the BYOK app proxy."
+      "securityNote": "Invokes your installed official CLI in headless mode without reading credential files. File edits and commands still go through Fictil's sandbox and approval gate, and CLI providers are not exposed via the BYOK app proxy."
     },
     "autoFetchingModels": "Fetching available models…",
     "fetchModels": "Fetch available models",
@@ -678,7 +678,7 @@
       "emptyTitle": "What would you like to change?",
       "emptyBody": "Describe your tweak in plain language, or capture a screenshot, draw a red box, or pick an element first.",
       "roleUser": "You",
-      "roleAssistant": "Kiln AI",
+      "roleAssistant": "Fictil AI",
       "roleSystem": "System",
       "attachedScreenshot": "Screenshot attached",
       "toolsToggle": "Tool activity ({{count}})",
@@ -765,9 +765,9 @@
     "nativeNotice": "Installing tags a v1 milestone snapshot, prepares an app icon, and creates zero-admin per-user shortcuts.",
     "shortcutsLegend": "Shortcut locations",
     "desktopLabel": "Create Desktop shortcut",
-    "desktopHint": "Places a standalone launcher shortcut for appkiln-launcher.exe on your Desktop.",
+    "desktopHint": "Places a standalone launcher shortcut for fictil-launcher.exe on your Desktop.",
     "startMenuLabel": "Create Start Menu shortcut",
-    "startMenuHint": "Adds an entry under Start Menu → AppKiln for quick launch via Windows Search.",
+    "startMenuHint": "Adds an entry under Start Menu → Fictil for quick launch via Windows Search.",
     "noShortcutsHint": "If both options are unchecked, the v1 milestone and icon are still finalized; you can add shortcuts anytime later.",
     "removeAllShortcutsHint": "Unchecking both options removes existing shortcuts while keeping the app and its data intact.",
     "perUserHint": "All shortcuts are written to per-user folders only — no admin elevation or HKLM registry entries.",
@@ -843,17 +843,17 @@
     }
   },
   "pill": {
-    "brandLabel": "AppKiln",
-    "edgeRevealAria": "Reveal Kiln Pill",
-    "expandAria": "Expand Kiln Pill",
-    "collapseAria": "Collapse Kiln Pill",
+    "brandLabel": "Fictil",
+    "edgeRevealAria": "Reveal Fictil Pill",
+    "expandAria": "Expand Fictil Pill",
+    "collapseAria": "Collapse Fictil Pill",
     "runningBadge": "{{count}} running",
     "readyBadge": "{{count}} ready",
     "incompleteBadge": "{{count}} incomplete",
     "pendingApprovalsAria": "{{count}} pending approval(s), click to review",
     "dock": {
-      "openHomeAria": "Open AppKiln Home",
-      "openHomeTooltip": "Open AppKiln Home · {{hotkey}}",
+      "openHomeAria": "Open Fictil Home",
+      "openHomeTooltip": "Open Fictil Home · {{hotkey}}",
       "launchAppAria": "Launch {{name}}",
       "focusAppAria": "Focus {{name}}",
       "moreAppsAria": "Expand search & import launcher",
@@ -881,7 +881,7 @@
       "emptyTitle": "No matching or installed apps",
       "emptyBody": "Try a different keyword, or pick Curated Recipes or Import Source below.",
       "unconfiguredTitle": "First-run setup incomplete",
-      "unconfiguredBody": "Open Studio to configure your KilnRoot directory before launching apps.",
+      "unconfiguredBody": "Open Studio to configure your FictilRoot directory before launching apps.",
       "openWizard": "Open setup",
       "running": "Running",
       "incomplete": "Incomplete",
@@ -986,8 +986,8 @@
       },
       "appearance": {
         "label": "Appearance & Pill",
-        "title": "Appearance, Desktop & Kiln Pill",
-        "subtitle": "Wallpaper dynamic glass palette, floating Kiln Pill, global hotkey, sandbox micro-border, and silent sign-in startup."
+        "title": "Appearance, Desktop & Fictil Pill",
+        "subtitle": "Wallpaper dynamic glass palette, floating Fictil Pill, global hotkey, sandbox micro-border, and silent sign-in startup."
       },
       "runtimes": {
         "label": "Runtimes & Storage",
@@ -1001,7 +1001,7 @@
       },
       "about": {
         "label": "About",
-        "title": "About AppKiln",
+        "title": "About Fictil",
         "subtitle": "Version and environment details, dual-channel updates, diagnostics summary, and project links."
       }
     },
@@ -1015,9 +1015,9 @@
     }
   },
   "studioAssistant": {
-    "title": "Kiln Home Assistant",
-    "panelAria": "Kiln Home AI Assistant panel",
-    "toggleAria": "Toggle Kiln Home AI Assistant (Ctrl+J)",
+    "title": "Fictil Home Assistant",
+    "panelAria": "Fictil Home AI Assistant panel",
+    "toggleAria": "Toggle Fictil Home AI Assistant (Ctrl+J)",
     "toggleLabel": "AI Assistant",
     "close": "Close",
     "reset": "Clear chat",
@@ -1053,7 +1053,7 @@
     },
     "messages": {
       "roleUser": "You",
-      "roleAssistant": "Kiln Assistant",
+      "roleAssistant": "Fictil Assistant",
       "thinking": "Analyzing and running tools…",
       "streaming": "Responding…"
     },
@@ -1066,7 +1066,7 @@
       "saved": "{{count}} safety snapshot(s) saved"
     },
     "composer": {
-      "label": "Ask Kiln Home Assistant",
+      "label": "Ask Fictil Home Assistant",
       "placeholderGlobal": "Ask about runtimes, storage, or importing apps (Enter to send, Shift+Enter for newline)",
       "placeholderFocused": "Ask about “{{name}}” or diagnose issues (Enter to send, Shift+Enter for newline)",
       "send": "Send",
@@ -1142,8 +1142,8 @@
       "installNow": "Install and restart",
       "installing": "Launching installer…",
       "revealInstaller": "Show installer in folder",
-      "runningAppsConfirm": "{{count}} managed app(s) are currently running ({{names}}). Installing the update will stop them and close AppKiln to launch the setup wizard.",
-      "runningAppsConfirmNoNames": "{{count}} managed app(s) are currently running. Installing the update will stop them and close AppKiln to launch the setup wizard.",
+      "runningAppsConfirm": "{{count}} managed app(s) are currently running ({{names}}). Installing the update will stop them and close Fictil to launch the setup wizard.",
+      "runningAppsConfirmNoNames": "{{count}} managed app(s) are currently running. Installing the update will stop them and close Fictil to launch the setup wizard.",
       "confirmStopAndInstall": "Stop apps & install",
       "errorTitle": "Update check or download failed",
       "errorFallback": "Could not reach GitHub Releases. Check your network or proxy settings and try again.",
@@ -1157,7 +1157,7 @@
       "releases": "Changelog / Releases",
       "issues": "Report an issue / Issues",
       "license": "Open-source license ({{license}})",
-      "dataDirLabel": "Local data directory (KilnRoot)",
+      "dataDirLabel": "Local data directory (FictilRoot)",
       "dataDirUnconfigured": "Not configured",
       "openDataDir": "Open data folder"
     }

@@ -43,9 +43,9 @@ export interface StageOverlayProps {
 }
 
 /**
- * Renders modals and right-docked drawers inside `#kiln-stage-overlay` strictly
+ * Renders modals and right-docked drawers inside `#fictil-stage-overlay` strictly
  * below the frameless window titlebar (`<header>`), keeping the top bar always
- * crisp, draggable, and responsive while marking `#kiln-main-content` (and any
+ * crisp, draggable, and responsive while marking `#fictil-main-content` (and any
  * lower stacked overlay) `inert`.
  */
 export function StageOverlay({
@@ -210,8 +210,8 @@ export function StageOverlay({
   const overlayNode = (
     <div
       ref={backdropRef}
-      data-kiln-stage-overlay={variant}
-      className={`kiln-stage-backdrop pointer-events-auto ${positionClass} ${layoutClass}`}
+      data-fictil-stage-overlay={variant}
+      className={`fictil-stage-backdrop pointer-events-auto ${positionClass} ${layoutClass}`}
       style={{ zIndex }}
       onPointerDown={handleBackdropPointerDown}
       onPointerUp={handleBackdropPointerUp}
@@ -228,8 +228,8 @@ export function StageOverlay({
         tabIndex={-1}
         className={`${
           variant === "drawer"
-            ? "kiln-drawer kiln-stage-panel-drawer"
-            : "kiln-dialog kiln-stage-panel-dialog"
+            ? "fictil-drawer fictil-stage-panel-drawer"
+            : "fictil-dialog fictil-stage-panel-dialog"
         }${panelClassName ? ` ${panelClassName}` : ""}`}
         style={panelStyle}
       >

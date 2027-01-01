@@ -59,7 +59,7 @@ jobs:
           if ($cargo -notmatch "(?m)^version\s*=\s*`"$([regex]::Escape($expected))`"") {
             throw "Cargo.toml workspace version does not match tag version $expected"
           }
-          foreach ($jsonPath in @("package.json", "apps/web-ui/package.json", "apps/appkiln-studio/tauri.conf.json")) {
+          foreach ($jsonPath in @("package.json", "apps/web-ui/package.json", "apps/fictil-studio/tauri.conf.json")) {
             $obj = (Get-Content -Raw $jsonPath) | ConvertFrom-Json
             if ($obj.version -ne $expected) {
               throw "$jsonPath version ($($obj.version)) does not match tag version $expected"
@@ -93,8 +93,8 @@ jobs:
 
       - name: Run Rust sanity tests
         run: |
-          cargo test --locked -p kiln-core -p kiln-gateway -p kiln-agent -p kiln-host --lib
-          cargo test --locked -p appkiln-studio --bin appkiln-studio
+          cargo test --locked -p fictil-core -p fictil-gateway -p fictil-agent -p fictil-host --lib
+          cargo test --locked -p fictil-studio --bin fictil-studio
 
       - name: Build NSIS installer & SHA256SUMS.txt
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-nsis.ps1
@@ -120,7 +120,7 @@ jobs:
           $body = if ($m.Success) {
             $m.Groups[1].Value.Trim()
           } else {
-            "AppKiln v$version release. See CHANGELOG.md for full details."
+            "Fictil v$version release. See CHANGELOG.md for full details."
           }
 
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes-$version.md"
@@ -137,7 +137,7 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $isPre = "${{ steps.meta.outputs.is_prerelease }}" -eq "true"
-          $title = if ($isPre) { "AppKiln $tag (Preview)" } else { "AppKiln $tag" }
+          $title = if ($isPre) { "Fictil $tag (Preview)" } else { "Fictil $tag" }
           $notesFile = "${{ steps.notes.outputs.notes_path }}"
           $installer = "${{ steps.notes.outputs.installer_path }}"
           $sums = "${{ steps.notes.outputs.sums_path }}"

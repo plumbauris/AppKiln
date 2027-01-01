@@ -1,0 +1,42 @@
+{
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "customtkinter-showcase",
+  "name": "CustomTkinter Showcase",
+  "kind": "native_gui",
+  "runtimes": {
+    "node": null,
+    "python": "3.12"
+  },
+  "requiredSecrets": [],
+  "setup": [
+    {
+      "cmd": "uv",
+      "args": ["venv"]
+    },
+    {
+      "cmd": "uv",
+      "args": ["pip", "install", "-e", "."]
+    }
+  ],
+  "start": {
+    "cmd": "uv",
+    "args": ["run", "python", "examples/complex_example.py"],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "window",
+    "timeoutSec": 30
+  },
+  "window": {
+    "width": 1100,
+    "height": 680,
+    "title": "CustomTkinter Showcase"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "recipe",
+    "url": "https://github.com/TomSchimansky/CustomTkinter",
+    "importedAt": "2026-12-31T00:00:00Z"
+  }
+}

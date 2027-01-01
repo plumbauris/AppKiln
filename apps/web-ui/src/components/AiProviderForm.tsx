@@ -42,7 +42,7 @@ import {
   listSecretKeys,
   saveByokSecret,
   saveSettings,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AiConfig,
   AiModelEntry,
@@ -53,7 +53,7 @@ import type {
   FetchedModelInfo,
   LocalCliStatus,
   Settings,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 export interface AiProviderFormProps {
   settings: Settings;
@@ -1659,9 +1659,9 @@ export function AiProviderForm({
           role="alert"
           className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
           style={{
-            backgroundColor: "var(--kiln-danger-soft)",
-            borderColor: "var(--kiln-danger)",
-            color: "var(--kiln-danger)",
+            backgroundColor: "var(--fictil-danger-soft)",
+            borderColor: "var(--fictil-danger)",
+            color: "var(--fictil-danger)",
           }}
         >
           <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1674,9 +1674,9 @@ export function AiProviderForm({
           role="status"
           className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
           style={{
-            backgroundColor: "var(--kiln-sage-soft)",
-            borderColor: "var(--kiln-sage)",
-            color: "var(--kiln-sage)",
+            backgroundColor: "var(--fictil-sage-soft)",
+            borderColor: "var(--fictil-sage)",
+            color: "var(--fictil-sage)",
           }}
         >
           <CheckIcon className="h-4 w-4 shrink-0" />
@@ -1689,21 +1689,21 @@ export function AiProviderForm({
         <div
           className="space-y-4 rounded-2xl border border-dashed p-5 text-center sm:p-6"
           style={{
-            borderColor: "var(--kiln-border-strong)",
-            backgroundColor: "var(--kiln-bg)",
+            borderColor: "var(--fictil-border-strong)",
+            backgroundColor: "var(--fictil-bg)",
           }}
         >
           <div className="mx-auto max-w-md space-y-1.5">
             <h2 className="text-base font-bold tracking-tight">
               {t("aiSettings.emptyProvidersTitle")}
             </h2>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("aiSettings.emptyProvidersDesc")}
             </p>
           </div>
 
           <div className="space-y-2.5">
-            <p className="text-[11px] font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("aiSettings.emptyProvidersTemplatesLabel")}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1712,19 +1712,19 @@ export function AiProviderForm({
                   key={tpl.templateId}
                   type="button"
                   onClick={() => handleAddFromTemplate(tpl.templateId)}
-                  className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                  className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   <span>{tpl.displayName}</span>
                   <span
                     className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {protocolShortBadge(tpl.protocol)}
@@ -1734,11 +1734,11 @@ export function AiProviderForm({
               <button
                 type="button"
                 onClick={handleAddCustomProvider}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
                 style={{
-                  borderColor: "var(--kiln-accent)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-accent)",
+                  borderColor: "var(--fictil-accent)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-accent)",
                 }}
               >
                 <PlusIcon className="h-3.5 w-3.5" />
@@ -1749,9 +1749,9 @@ export function AiProviderForm({
 
           <div
             className="space-y-2.5 border-t pt-4"
-            style={{ borderColor: "var(--kiln-border)" }}
+            style={{ borderColor: "var(--fictil-border)" }}
           >
-            <p className="text-[11px] font-semibold" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("aiSettings.emptyProvidersCliLabel")}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1765,13 +1765,13 @@ export function AiProviderForm({
                     key={tpl.templateId}
                     type="button"
                     onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                    className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
                     style={{
                       borderColor: cliReady
-                        ? "var(--kiln-sage)"
-                        : "var(--kiln-border-strong)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink)",
+                        ? "var(--fictil-sage)"
+                        : "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink)",
                     }}
                   >
                     {detected && (
@@ -1780,8 +1780,8 @@ export function AiProviderForm({
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{
                           backgroundColor: cliReady
-                            ? "var(--kiln-sage)"
-                            : "var(--kiln-amber)",
+                            ? "var(--fictil-sage)"
+                            : "var(--fictil-amber)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -1790,8 +1790,8 @@ export function AiProviderForm({
                     <span
                       className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
                       style={{
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {t("aiSettings.localCli.sectionBadge")}
@@ -1824,19 +1824,19 @@ export function AiProviderForm({
                 aria-pressed={isSelected}
                 onClick={() => handleSelectProvider(p.id)}
                 className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                  isSelected ? "" : "hover:bg-[var(--kiln-surface-muted)]"
+                  isSelected ? "" : "hover:bg-[var(--fictil-surface-muted)]"
                 }`}
                 style={
                   isSelected
                     ? {
-                        borderColor: "var(--kiln-accent)",
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        color: "var(--kiln-accent)",
+                        borderColor: "var(--fictil-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-accent)",
                       }
                     : {
-                        borderColor: "var(--kiln-border)",
-                        backgroundColor: "var(--kiln-surface)",
-                        color: "var(--kiln-ink)",
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink)",
                       }
                 }
               >
@@ -1850,8 +1850,8 @@ export function AiProviderForm({
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{
                     backgroundColor: isReady
-                      ? "var(--kiln-sage)"
-                      : "var(--kiln-amber)",
+                      ? "var(--fictil-sage)"
+                      : "var(--fictil-amber)",
                     forcedColorAdjust: "none",
                   }}
                 />
@@ -1860,8 +1860,8 @@ export function AiProviderForm({
                   <span
                     className="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }}
                   >
                     {t("aiSettings.activeBadge")}
@@ -1879,11 +1879,11 @@ export function AiProviderForm({
               aria-expanded={addMenuOpen}
               aria-haspopup="menu"
               onClick={() => setAddMenuOpen((prev) => !prev)}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
               style={{
-                borderColor: "var(--kiln-border-strong)",
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-ink)",
+                borderColor: "var(--fictil-border-strong)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-ink)",
               }}
             >
               <PlusIcon className="h-3.5 w-3.5" />
@@ -1894,7 +1894,7 @@ export function AiProviderForm({
               <div
                 role="menu"
                 aria-label={t("aiSettings.addProvider")}
-                className={`kiln-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
+                className={`fictil-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
                   addMenuAlignEnd ? "end-0" : "start-0"
                 }`}
               >
@@ -1904,14 +1904,14 @@ export function AiProviderForm({
                     type="button"
                     role="menuitem"
                     onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)]"
                   >
                     <span className="truncate">{tpl.displayName}</span>
                     <span
                       className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
                       style={{
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {protocolShortBadge(tpl.protocol)}
@@ -1920,11 +1920,11 @@ export function AiProviderForm({
                 ))}
                 <div
                   className="my-1 border-t"
-                  style={{ borderColor: "var(--kiln-border)" }}
+                  style={{ borderColor: "var(--fictil-border)" }}
                 />
                 <div
                   className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("aiSettings.localCli.sectionBadge")}
                 </div>
@@ -1934,14 +1934,14 @@ export function AiProviderForm({
                     type="button"
                     role="menuitem"
                     onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)]"
                   >
                     <span className="truncate">{tpl.displayName}</span>
                     <span
                       className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
                       style={{
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {protocolShortBadge(tpl.protocol)}
@@ -1950,14 +1950,14 @@ export function AiProviderForm({
                 ))}
                 <div
                   className="my-1 border-t"
-                  style={{ borderColor: "var(--kiln-border)" }}
+                  style={{ borderColor: "var(--fictil-border)" }}
                 />
                 <button
                   type="button"
                   role="menuitem"
                   onClick={handleAddCustomProvider}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
-                  style={{ color: "var(--kiln-accent)" }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                  style={{ color: "var(--fictil-accent)" }}
                 >
                   <PlusIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("aiSettings.customProvider")}</span>
@@ -1972,8 +1972,8 @@ export function AiProviderForm({
         <div
           className="space-y-4 rounded-2xl border p-4 sm:p-5"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-bg)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-bg)",
           }}
         >
           {/* 2. Selected Provider Header */}
@@ -1985,8 +1985,8 @@ export function AiProviderForm({
               <span
                 className="font-mono-tech rounded-md px-2 py-0.5 text-[11px]"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 {selectedProvider.id}
@@ -1998,11 +1998,11 @@ export function AiProviderForm({
                 <button
                   type="button"
                   onClick={() => handleSetActiveProvider(selectedProvider)}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
                   style={{
-                    borderColor: "var(--kiln-accent)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-accent)",
+                    borderColor: "var(--fictil-accent)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-accent)",
                   }}
                 >
                   <CheckIcon className="h-3.5 w-3.5" />
@@ -2012,8 +2012,8 @@ export function AiProviderForm({
                 <span
                   className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
                   style={{
-                    backgroundColor: "var(--kiln-accent-soft)",
-                    color: "var(--kiln-accent)",
+                    backgroundColor: "var(--fictil-accent-soft)",
+                    color: "var(--fictil-accent)",
                   }}
                 >
                   <CheckIcon className="h-3.5 w-3.5" />
@@ -2029,11 +2029,11 @@ export function AiProviderForm({
                     prev === selectedProvider.id ? null : selectedProvider.id,
                   )
                 }
-                className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-danger-soft)]"
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-danger-soft)]"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-danger)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-danger)",
                 }}
               >
                 <TrashIcon className="h-3.5 w-3.5" />
@@ -2048,11 +2048,11 @@ export function AiProviderForm({
               role="alert"
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                borderColor: "var(--kiln-danger)",
-                backgroundColor: "var(--kiln-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
               }}
             >
-              <span className="min-w-0 flex-1" style={{ color: "var(--kiln-danger)" }}>
+              <span className="min-w-0 flex-1" style={{ color: "var(--fictil-danger)" }}>
                 {t("aiSettings.deleteProviderConfirm", {
                   name: selectedProvider.displayName || selectedProvider.id,
                 })}
@@ -2063,9 +2063,9 @@ export function AiProviderForm({
                   onClick={() => setConfirmDeleteProviderId(null)}
                   className="min-h-8 rounded-lg border px-3 py-1 text-xs font-medium"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   {t("common.cancel")}
@@ -2075,8 +2075,8 @@ export function AiProviderForm({
                   onClick={() => handleConfirmDeleteProvider(selectedProvider)}
                   className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold"
                   style={{
-                    backgroundColor: "var(--kiln-danger)",
-                    color: "var(--kiln-danger-ink)",
+                    backgroundColor: "var(--fictil-danger)",
+                    color: "var(--fictil-danger-ink)",
                   }}
                 >
                   {t("apps.actions.confirmDelete")}
@@ -2090,8 +2090,8 @@ export function AiProviderForm({
             <div
               className="space-y-3 rounded-xl border p-3.5"
               style={{
-                borderColor: "var(--kiln-border-strong)",
-                backgroundColor: "var(--kiln-surface)",
+                borderColor: "var(--fictil-border-strong)",
+                backgroundColor: "var(--fictil-surface)",
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2106,18 +2106,18 @@ export function AiProviderForm({
                       selectedCliStatus?.installed &&
                       selectedCliStatus.authStatus === "authenticated"
                         ? {
-                            backgroundColor: "var(--kiln-sage-soft)",
-                            color: "var(--kiln-sage)",
+                            backgroundColor: "var(--fictil-sage-soft)",
+                            color: "var(--fictil-sage)",
                           }
                         : selectedCliStatus?.installed &&
                             selectedCliStatus.authStatus === "unknown"
                           ? {
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink)",
+                              backgroundColor: "var(--fictil-surface-muted)",
+                              color: "var(--fictil-ink)",
                             }
                           : {
-                              backgroundColor: "var(--kiln-amber-soft)",
-                              color: "var(--kiln-amber)",
+                              backgroundColor: "var(--fictil-amber-soft)",
+                              color: "var(--fictil-amber)",
                             }
                     }
                   >
@@ -2152,11 +2152,11 @@ export function AiProviderForm({
                         : undefined,
                     );
                   }}
-                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--fictil-surface-muted)] disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-bg)",
-                    color: "var(--kiln-ink)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-bg)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   <RefreshIcon
@@ -2169,7 +2169,7 @@ export function AiProviderForm({
               {selectedCliStatus?.installed && (
                 <div
                   className="space-y-1 text-[11px]"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {selectedCliStatus.version && (
                     <p>
@@ -2202,8 +2202,8 @@ export function AiProviderForm({
                 <p
                   className="rounded-lg px-2.5 py-1.5 font-mono-tech text-[11px]"
                   style={{
-                    backgroundColor: "var(--kiln-amber-soft)",
-                    color: "var(--kiln-amber)",
+                    backgroundColor: "var(--fictil-amber-soft)",
+                    color: "var(--fictil-amber)",
                   }}
                 >
                   {t("aiSettings.localCli.loginHint", {
@@ -2221,7 +2221,7 @@ export function AiProviderForm({
               {selectedProvider.protocol === "gemini_cli" && (
                 <p
                   className="text-[11px] leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("aiSettings.localCli.geminiAuthNote")}
                 </p>
@@ -2250,12 +2250,12 @@ export function AiProviderForm({
                     }));
                     markDirty();
                   }}
-                  className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
+                  className="fictil-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
                 />
                 <p
                   id={cliPathHelpId}
                   className="text-[11px]"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("aiSettings.localCli.customPathHelp")}
                 </p>
@@ -2263,7 +2263,7 @@ export function AiProviderForm({
 
               <p
                 className="flex items-start gap-1.5 text-[11px] leading-relaxed"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 <ShieldKeyIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{t("aiSettings.localCli.securityNote")}</span>
@@ -2280,17 +2280,17 @@ export function AiProviderForm({
                   style={
                     selectedKeyConfigured
                       ? {
-                          backgroundColor: "var(--kiln-sage-soft)",
-                          color: "var(--kiln-sage)",
+                          backgroundColor: "var(--fictil-sage-soft)",
+                          color: "var(--fictil-sage)",
                         }
                       : selectedIsLoopback
                         ? {
-                            backgroundColor: "var(--kiln-surface-muted)",
-                            color: "var(--kiln-ink-muted)",
+                            backgroundColor: "var(--fictil-surface-muted)",
+                            color: "var(--fictil-ink-muted)",
                           }
                         : {
-                            backgroundColor: "var(--kiln-amber-soft)",
-                            color: "var(--kiln-amber)",
+                            backgroundColor: "var(--fictil-amber-soft)",
+                            color: "var(--fictil-amber)",
                           }
                   }
                 >
@@ -2322,7 +2322,7 @@ export function AiProviderForm({
                     }));
                     markDirty();
                   }}
-                  className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
+                  className="fictil-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-xs sm:text-sm"
                 />
                 <button
                   type="button"
@@ -2333,10 +2333,10 @@ export function AiProviderForm({
                       : t("aiSettings.showDraftKey")
                   }
                   onClick={() => setShowKey((prev) => !prev)}
-                  className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5 transition hover:bg-[var(--kiln-surface)]"
+                  className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5 transition hover:bg-[var(--fictil-surface)]"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface-muted)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface-muted)",
                   }}
                 >
                   <EyeIcon off={showKey} className="h-4 w-4" />
@@ -2346,7 +2346,7 @@ export function AiProviderForm({
               {selectedKeyConfigured ? (
                 <p
                   className="flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: "var(--kiln-sage)" }}
+                  style={{ color: "var(--fictil-sage)" }}
                 >
                   <CheckIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>
@@ -2358,7 +2358,7 @@ export function AiProviderForm({
               ) : selectedIsLoopback ? (
                 <p
                   className="flex items-center gap-1.5 text-xs"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("aiSettings.loopbackNoKeyHint")}</span>
@@ -2366,7 +2366,7 @@ export function AiProviderForm({
               ) : (
                 <p
                   className="flex items-center gap-1.5 text-xs"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>
@@ -2381,7 +2381,7 @@ export function AiProviderForm({
           {/* 3. Collapsible Custom & Protocol Settings */}
           <div
             className="border-t pt-3"
-            style={{ borderColor: "var(--kiln-border)" }}
+            style={{ borderColor: "var(--fictil-border)" }}
           >
             <button
               type="button"
@@ -2393,8 +2393,8 @@ export function AiProviderForm({
                   [selectedProvider.id]: !isCustomOpen,
                 }))
               }
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
-              style={{ color: "var(--kiln-ink)" }}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+              style={{ color: "var(--fictil-ink)" }}
             >
               {isCustomOpen ? (
                 <ChevronDownIcon className="h-4 w-4 shrink-0" />
@@ -2429,7 +2429,7 @@ export function AiProviderForm({
                       }));
                       markDirty();
                     }}
-                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                    className="fictil-input w-full rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
 
@@ -2452,7 +2452,7 @@ export function AiProviderForm({
                       }));
                       markDirty();
                     }}
-                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                    className="fictil-input w-full rounded-xl px-3 py-2 text-xs"
                   >
                     {PROTOCOLS.map((proto) => (
                       <option key={proto} value={proto}>
@@ -2487,13 +2487,13 @@ export function AiProviderForm({
                         }));
                         markDirty();
                       }}
-                      className="kiln-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
+                      className="fictil-input font-mono-tech w-full rounded-xl px-3 py-2 text-xs"
                     />
                     {selectedBaseUrlInvalid && (
                       <p
                         role="alert"
                         className="mt-1 text-[11px]"
-                        style={{ color: "var(--kiln-danger)" }}
+                        style={{ color: "var(--fictil-danger)" }}
                       >
                         {t("aiSettings.validationInvalidBaseUrl")}
                       </p>
@@ -2519,7 +2519,7 @@ export function AiProviderForm({
                       }));
                       markDirty();
                     }}
-                    className="kiln-input w-full rounded-xl px-3 py-2 text-xs"
+                    className="fictil-input w-full rounded-xl px-3 py-2 text-xs"
                   >
                     {AI_RETRY_POLICIES.map((policy) => (
                       <option key={policy} value={policy}>
@@ -2535,14 +2535,14 @@ export function AiProviderForm({
           {/* 4. Model Catalog Section */}
           <div
             className="space-y-3 border-t pt-4"
-            style={{ borderColor: "var(--kiln-border)" }}
+            style={{ borderColor: "var(--fictil-border)" }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold">{t("aiSettings.catalogTitle")}</h3>
                 <span
                   className="text-xs"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("aiSettings.catalogCount", {
                     count: selectedProvider.models.length,
@@ -2554,11 +2554,11 @@ export function AiProviderForm({
                 type="button"
                 disabled={fetchingModels}
                 onClick={() => void handleFetchModels()}
-                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)] disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-ink)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-ink)",
                 }}
               >
                 <RefreshIcon
@@ -2577,8 +2577,8 @@ export function AiProviderForm({
               <div
                 className="space-y-2.5 rounded-xl border p-3"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
                 }}
               >
                 <div className="flex items-center gap-2">
@@ -2589,7 +2589,7 @@ export function AiProviderForm({
                     aria-label={t("aiSettings.fetchModelsSearchPlaceholder")}
                     placeholder={t("aiSettings.fetchModelsSearchPlaceholder")}
                     onChange={(e) => setFetchSearch(e.target.value)}
-                    className="kiln-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs"
+                    className="fictil-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs"
                   />
                   <button
                     type="button"
@@ -2601,10 +2601,10 @@ export function AiProviderForm({
                       setFetchPanelProviderId(null);
                       setFetchError(null);
                     }}
-                    className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)]"
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)]"
                     style={{
-                      borderColor: "var(--kiln-border)",
-                      color: "var(--kiln-ink)",
+                      borderColor: "var(--fictil-border)",
+                      color: "var(--fictil-ink)",
                     }}
                   >
                     <CloseIcon className="h-3.5 w-3.5" />
@@ -2616,7 +2616,7 @@ export function AiProviderForm({
                   <p
                     role="status"
                     className="flex items-center justify-center gap-2 py-3 text-xs"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
                     <span>{t("aiSettings.autoFetchingModels")}</span>
@@ -2626,7 +2626,7 @@ export function AiProviderForm({
                     <p
                       role="alert"
                       className="flex min-w-0 flex-1 items-start gap-1.5 text-xs"
-                      style={{ color: "var(--kiln-danger)" }}
+                      style={{ color: "var(--fictil-danger)" }}
                     >
                       <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span className="break-words">{fetchError}</span>
@@ -2634,11 +2634,11 @@ export function AiProviderForm({
                     <button
                       type="button"
                       onClick={() => void handleFetchModels()}
-                      className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-surface-muted)]"
+                      className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
                       style={{
-                        borderColor: "var(--kiln-border-strong)",
-                        backgroundColor: "var(--kiln-bg)",
-                        color: "var(--kiln-ink)",
+                        borderColor: "var(--fictil-border-strong)",
+                        backgroundColor: "var(--fictil-bg)",
+                        color: "var(--fictil-ink)",
                       }}
                     >
                       <RefreshIcon className="h-3 w-3" />
@@ -2646,33 +2646,33 @@ export function AiProviderForm({
                     </button>
                   </div>
                 ) : filteredFetchedModels.length === 0 ? (
-                  <p className="py-2 text-center text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <p className="py-2 text-center text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("aiSettings.fetchModelsEmpty")}
                   </p>
                 ) : (
                   <>
                     <p
                       className="text-[11px] font-medium"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("aiSettings.fetchModelsCount", {
                         count: filteredFetchedModels.length,
                       })}
                     </p>
-                    <div className="kiln-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
+                    <div className="fictil-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
                       {filteredFetchedModels.map((item) => {
                         const checked = existingModelIdSet.has(item.id.trim());
                         return (
                           <label
                             key={item.id}
-                            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-[var(--kiln-surface-muted)]"
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-[var(--fictil-surface-muted)]"
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
                                 onChange={() => handleToggleFetchedModel(item)}
-                                className="kiln-accent-check h-3.5 w-3.5 shrink-0"
+                                className="fictil-accent-check h-3.5 w-3.5 shrink-0"
                               />
                               <span className="min-w-0">
                                 <span className="block truncate font-medium">
@@ -2681,7 +2681,7 @@ export function AiProviderForm({
                                 {item.displayName && item.displayName !== item.id && (
                                   <span
                                     className="font-mono-tech block truncate text-[10px]"
-                                    style={{ color: "var(--kiln-ink-muted)" }}
+                                    style={{ color: "var(--fictil-ink-muted)" }}
                                   >
                                     {item.id}
                                   </span>
@@ -2692,8 +2692,8 @@ export function AiProviderForm({
                               <span
                                 className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
-                                  backgroundColor: "var(--kiln-accent-soft)",
-                                  color: "var(--kiln-accent)",
+                                  backgroundColor: "var(--fictil-accent-soft)",
+                                  color: "var(--fictil-accent)",
                                 }}
                               >
                                 {t("aiSettings.fetchModelsAlreadyAdded")}
@@ -2713,8 +2713,8 @@ export function AiProviderForm({
               <div
                 className="rounded-xl border border-dashed px-4 py-5 text-center text-xs"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  color: "var(--kiln-ink-muted)",
+                  borderColor: "var(--fictil-border-strong)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 <p>
@@ -2755,13 +2755,13 @@ export function AiProviderForm({
                     style={{
                       borderColor:
                         isDragging || isActiveModel
-                          ? "var(--kiln-accent)"
-                          : "var(--kiln-border)",
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-border)",
                       backgroundColor: isDragging
-                        ? "var(--kiln-accent-soft)"
-                        : "var(--kiln-surface)",
+                        ? "var(--fictil-accent-soft)"
+                        : "var(--fictil-surface)",
                       boxShadow: isDragging
-                        ? "0 8px 20px color-mix(in oklab, var(--kiln-ink) 14%, transparent)"
+                        ? "0 8px 20px color-mix(in oklab, var(--fictil-ink) 14%, transparent)"
                         : undefined,
                     }}
                   >
@@ -2774,17 +2774,17 @@ export function AiProviderForm({
                         aria-label={t("aiSettings.setActiveModel")}
                         title={t("aiSettings.setActiveModel")}
                         onClick={() => handleSetActiveModel(selectedProvider, model)}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition hover:bg-[var(--kiln-accent-soft)]"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition hover:bg-[var(--fictil-accent-soft)]"
                         style={
                           isActiveModel
                             ? {
-                                borderColor: "var(--kiln-accent)",
-                                backgroundColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent-ink)",
+                                borderColor: "var(--fictil-accent)",
+                                backgroundColor: "var(--fictil-accent)",
+                                color: "var(--fictil-accent-ink)",
                               }
                             : {
-                                borderColor: "var(--kiln-border-strong)",
-                                backgroundColor: "var(--kiln-surface)",
+                                borderColor: "var(--fictil-border-strong)",
+                                backgroundColor: "var(--fictil-surface)",
                               }
                         }
                       >
@@ -2813,11 +2813,11 @@ export function AiProviderForm({
                             handleMoveModel(index, index + 1, true);
                           }
                         }}
-                        className="inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-35"
+                        className="inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg transition hover:bg-[var(--fictil-surface-muted)] active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-35"
                         style={{
                           color: isDragging
-                            ? "var(--kiln-accent)"
-                            : "var(--kiln-ink-muted)",
+                            ? "var(--fictil-accent)"
+                            : "var(--fictil-ink-muted)",
                           touchAction: "none",
                           userSelect: "none",
                           WebkitUserSelect: "none",
@@ -2850,7 +2850,7 @@ export function AiProviderForm({
                             }
                             markDirty();
                           }}
-                          className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                          className="fictil-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                         />
                         <input
                           type="text"
@@ -2865,7 +2865,7 @@ export function AiProviderForm({
                             }));
                             markDirty();
                           }}
-                          className="kiln-input min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                          className="fictil-input min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                         />
                       </div>
 
@@ -2890,8 +2890,8 @@ export function AiProviderForm({
                               [model._uid]: !isExpanded,
                             }))
                           }
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)]"
-                          style={{ color: "var(--kiln-ink)" }}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--fictil-surface-muted)]"
+                          style={{ color: "var(--fictil-ink)" }}
                         >
                           {isExpanded ? (
                             <ChevronDownIcon className="h-4 w-4" />
@@ -2904,8 +2904,8 @@ export function AiProviderForm({
                           aria-label={t("aiSettings.deleteModel")}
                           title={t("aiSettings.deleteModel")}
                           onClick={() => handleDeleteModel(model)}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)]"
-                          style={{ color: "var(--kiln-danger)" }}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--fictil-danger-soft)]"
+                          style={{ color: "var(--fictil-danger)" }}
                         >
                           <TrashIcon className="h-3.5 w-3.5" />
                         </button>
@@ -2916,7 +2916,7 @@ export function AiProviderForm({
                       <p
                         role="alert"
                         className="px-3 pb-2 text-[11px]"
-                        style={{ color: "var(--kiln-danger)" }}
+                        style={{ color: "var(--fictil-danger)" }}
                       >
                         {t("aiSettings.validationDuplicateModel")}
                       </p>
@@ -2927,8 +2927,8 @@ export function AiProviderForm({
                       <div
                         className="space-y-4 border-t px-3.5 py-3.5"
                         style={{
-                          borderColor: "var(--kiln-border)",
-                          backgroundColor: "var(--kiln-surface-muted)",
+                          borderColor: "var(--fictil-border)",
+                          backgroundColor: "var(--fictil-surface-muted)",
                         }}
                       >
                         {/* Context Window & Max Output Tokens */}
@@ -2956,13 +2956,13 @@ export function AiProviderForm({
                                 }));
                                 markDirty();
                               }}
-                              className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
+                              className="fictil-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
                             />
                             {tokenValidation.contextError && (
                               <p
                                 role="alert"
                                 className="text-[11px]"
-                                style={{ color: "var(--kiln-danger)" }}
+                                style={{ color: "var(--fictil-danger)" }}
                               >
                                 {tokenValidation.contextError}
                               </p>
@@ -2992,13 +2992,13 @@ export function AiProviderForm({
                                 }));
                                 markDirty();
                               }}
-                              className="kiln-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
+                              className="fictil-input font-mono-tech w-full rounded-lg px-2.5 py-1.5 text-xs"
                             />
                             {tokenValidation.maxOutputError && (
                               <p
                                 role="alert"
                                 className="text-[11px]"
-                                style={{ color: "var(--kiln-danger)" }}
+                                style={{ color: "var(--fictil-danger)" }}
                               >
                                 {tokenValidation.maxOutputError}
                               </p>
@@ -3024,7 +3024,7 @@ export function AiProviderForm({
                                   }));
                                   markDirty();
                                 }}
-                                className="kiln-accent-check h-4 w-4"
+                                className="fictil-accent-check h-4 w-4"
                               />
                               <span>{t("aiSettings.inputText")}</span>
                             </label>
@@ -3041,7 +3041,7 @@ export function AiProviderForm({
                                   }));
                                   markDirty();
                                 }}
-                                className="kiln-accent-check h-4 w-4"
+                                className="fictil-accent-check h-4 w-4"
                               />
                               <span>{t("aiSettings.inputImage")}</span>
                             </label>
@@ -3051,7 +3051,7 @@ export function AiProviderForm({
                         {/* Reasoning Tiers */}
                         <div
                           className="space-y-2.5 border-t pt-3"
-                          style={{ borderColor: "var(--kiln-border)" }}
+                          style={{ borderColor: "var(--fictil-border)" }}
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
@@ -3060,7 +3060,7 @@ export function AiProviderForm({
                               </span>
                               <p
                                 className="mt-0.5 text-[11px]"
-                                style={{ color: "var(--kiln-ink-muted)" }}
+                                style={{ color: "var(--fictil-ink-muted)" }}
                               >
                                 {t("aiSettings.reasoningHint")}
                               </p>
@@ -3076,7 +3076,7 @@ export function AiProviderForm({
                                   e.target.checked,
                                 )
                               }
-                              className="kiln-switch mt-0.5"
+                              className="fictil-switch mt-0.5"
                               {...SWITCH_ATTRS}
                             />
                           </div>
@@ -3085,7 +3085,7 @@ export function AiProviderForm({
                             <div className="space-y-2">
                               <div
                                 className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] gap-2 px-0.5 text-[11px] font-semibold"
-                                style={{ color: "var(--kiln-ink-muted)" }}
+                                style={{ color: "var(--fictil-ink-muted)" }}
                               >
                                 <span>{t("aiSettings.reasoningTierCol")}</span>
                                 <span>{t("aiSettings.reasoningApiValueCol")}</span>
@@ -3115,7 +3115,7 @@ export function AiProviderForm({
                                           { level: e.target.value },
                                         )
                                       }
-                                      className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                                      className="fictil-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                                     />
                                     <input
                                       type="text"
@@ -3135,7 +3135,7 @@ export function AiProviderForm({
                                           { apiValue: e.target.value },
                                         )
                                       }
-                                      className="kiln-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
+                                      className="fictil-input font-mono-tech min-w-0 w-full rounded-lg px-2.5 py-1.5 text-xs"
                                     />
                                     <button
                                       type="button"
@@ -3148,8 +3148,8 @@ export function AiProviderForm({
                                           rowIdx,
                                         )
                                       }
-                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-danger-soft)]"
-                                      style={{ color: "var(--kiln-danger)" }}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--fictil-danger-soft)]"
+                                      style={{ color: "var(--fictil-danger)" }}
                                     >
                                       <TrashIcon className="h-3.5 w-3.5" />
                                     </button>
@@ -3162,10 +3162,10 @@ export function AiProviderForm({
                                 onClick={() =>
                                   handleAddReasoningRow(selectedProvider.id, model._uid)
                                 }
-                                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-dashed px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--kiln-surface)]"
+                                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-dashed px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-surface)]"
                                 style={{
-                                  borderColor: "var(--kiln-border-strong)",
-                                  color: "var(--kiln-ink)",
+                                  borderColor: "var(--fictil-border-strong)",
+                                  color: "var(--fictil-ink)",
                                 }}
                               >
                                 <PlusIcon className="h-3.5 w-3.5" />
@@ -3185,11 +3185,11 @@ export function AiProviderForm({
             <button
               type="button"
               onClick={handleAddModel}
-              className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--kiln-accent-soft)]"
+              className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
               style={{
-                borderColor: "var(--kiln-accent)",
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-accent)",
+                borderColor: "var(--fictil-accent)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-accent)",
               }}
             >
               <PlusIcon className="h-3.5 w-3.5" />
@@ -3206,7 +3206,7 @@ export function AiProviderForm({
       <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
         <div
           ref={bodyRef}
-          className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6"
+          className="fictil-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6"
         >
           {fields}
         </div>
@@ -3214,8 +3214,8 @@ export function AiProviderForm({
         <div
           className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <button
@@ -3224,8 +3224,8 @@ export function AiProviderForm({
             onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             {t("common.close")}
@@ -3235,8 +3235,8 @@ export function AiProviderForm({
             disabled={saving}
             className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {saving ? t("aiSettings.saving") : t("aiSettings.save")}
@@ -3251,15 +3251,15 @@ export function AiProviderForm({
       <div className="space-y-5">{fields}</div>
       <div
         className="flex items-center justify-end gap-2.5 border-t pt-4"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <button
           type="submit"
           disabled={saving}
           className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
           style={{
-            backgroundColor: "var(--kiln-accent)",
-            color: "var(--kiln-accent-ink)",
+            backgroundColor: "var(--fictil-accent)",
+            color: "var(--fictil-accent-ink)",
           }}
         >
           {saving ? t("aiSettings.saving") : t("aiSettings.save")}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-const STORAGE_KEY = "appkiln.blank-web-vite.notes";
+const STORAGE_KEY = "fictil.blank-web-vite.notes";
 
 export default function App() {
   const [text, setText] = useState(() => {
@@ -31,7 +31,7 @@ export default function App() {
     >
       <h1>Blank Web App</h1>
       <p>
-        Ready to customize with AppKiln. Notes typed below persist locally in
+        Ready to customize with Fictil. Notes typed below persist locally in
         your app sandbox.
       </p>
       <textarea

@@ -70,7 +70,7 @@ export function createOverlayStack(): OverlayStack {
 }
 
 /**
- * Synchronizes the `inert` state of `#kiln-main-content` and any lower stacked
+ * Synchronizes the `inert` state of `#fictil-main-content` and any lower stacked
  * overlays so the topmost overlay captures page interaction while keeping the
  * frameless desktop `<header>` chrome permanently draggable and clickable.
  */
@@ -88,7 +88,7 @@ export function syncOverlayInert(
   }
 }
 
-export const STAGE_MAIN_CONTENT_ID = "kiln-main-content";
-export const STAGE_OVERLAY_ROOT_ID = "kiln-stage-overlay";
+export const STAGE_MAIN_CONTENT_ID = "fictil-main-content";
+export const STAGE_OVERLAY_ROOT_ID = "fictil-stage-overlay";
 
 export const stageOverlayStack = createOverlayStack();

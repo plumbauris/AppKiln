@@ -58,6 +58,7 @@ jobs:
 
       - name: Run Rust workspace tests
         run: |
-          cargo test --locked --workspace --exclude appkiln-runner
-          cargo test --locked -p appkiln-runner --bin appkiln-runner
-          cargo test --locked -p appkiln-runner --tests --no-run
+          cargo build --locked -p fictil-runner --bin fictil-runner
+          cargo test --locked --workspace --exclude fictil-runner
+          cargo test --locked -p fictil-runner --bin fictil-runner
+          cargo test --locked -p fictil-runner --tests --no-run

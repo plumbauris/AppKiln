@@ -19,14 +19,14 @@ import {
   listRecipes,
   listTemplates,
   validateImportSource,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   BuiltinTemplateInfo,
   CuratedRecipeInfo,
   ImportSourceType,
   ImportValidationError,
   RecipeCategory,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 const TAB_ORDER: readonly ImportSourceType[] = [
   "recipe",
@@ -342,13 +342,13 @@ export function ImportModal({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div>
           <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("import.title")}
           </h1>
-          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("import.subtitle")}
           </p>
         </div>
@@ -359,8 +359,8 @@ export function ImportModal({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
@@ -371,7 +371,7 @@ export function ImportModal({
         role="tablist"
         aria-label={t("import.tablistLabel")}
         className="flex shrink-0 overflow-x-auto border-b px-3 sm:px-5"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         {TAB_ORDER.map((item) => {
           const active = tab === item;
@@ -390,7 +390,7 @@ export function ImportModal({
               tabIndex={active ? 0 : -1}
               onClick={() => selectTab(item)}
               onKeyDown={(e) => handleTabKeyDown(e, item)}
-              className="kiln-tab inline-flex shrink-0 items-center gap-1.5 px-3.5 py-3 text-xs font-semibold disabled:opacity-60 sm:text-sm"
+              className="fictil-tab inline-flex shrink-0 items-center gap-1.5 px-3.5 py-3 text-xs font-semibold disabled:opacity-60 sm:text-sm"
             >
               <Icon className="h-4 w-4 shrink-0" />
               <span>{tabMeta[item].label}</span>
@@ -400,15 +400,15 @@ export function ImportModal({
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-        <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        <div ref={bodyRef} className="fictil-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
           {submitError && (
             <div
               role="alert"
               className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -430,7 +430,7 @@ export function ImportModal({
               <p
                 id={recipeHintId}
                 className="text-xs leading-relaxed"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("import.fields.recipeHint")}
               </p>
@@ -450,11 +450,11 @@ export function ImportModal({
                       onClick={() => selectCategory(cat)}
                       className="rounded-full border px-3 py-1 text-xs font-medium transition"
                       style={{
-                        borderColor: active ? "var(--kiln-accent)" : "var(--kiln-border)",
+                        borderColor: active ? "var(--fictil-accent)" : "var(--fictil-border)",
                         backgroundColor: active
-                          ? "var(--kiln-accent)"
-                          : "var(--kiln-surface-muted)",
-                        color: active ? "var(--kiln-accent-ink)" : "var(--kiln-ink-muted)",
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-surface-muted)",
+                        color: active ? "var(--fictil-accent-ink)" : "var(--fictil-ink-muted)",
                       }}
                     >
                       {t(`import.categories.${cat}`)}
@@ -467,8 +467,8 @@ export function ImportModal({
                 <div
                   className="flex items-center gap-2 rounded-xl px-3.5 py-5 text-xs"
                   style={{
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    color: "var(--kiln-ink-muted)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: "var(--fictil-ink-muted)",
                   }}
                 >
                   <RefreshIcon className="h-4 w-4 animate-spin" />
@@ -479,9 +479,9 @@ export function ImportModal({
                   role="alert"
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs"
                   style={{
-                    backgroundColor: "var(--kiln-danger-soft)",
-                    borderColor: "var(--kiln-danger)",
-                    color: "var(--kiln-danger)",
+                    backgroundColor: "var(--fictil-danger-soft)",
+                    borderColor: "var(--fictil-danger)",
+                    color: "var(--fictil-danger)",
                   }}
                 >
                   <div className="flex items-start gap-2">
@@ -493,9 +493,9 @@ export function ImportModal({
                     onClick={loadRecipes}
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
                     style={{
-                      borderColor: "var(--kiln-danger)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-danger)",
+                      borderColor: "var(--fictil-danger)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-danger)",
                     }}
                   >
                     <RefreshIcon className="h-3.5 w-3.5" />
@@ -503,11 +503,11 @@ export function ImportModal({
                   </button>
                 </div>
               ) : recipes.length === 0 ? (
-                <p className="py-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="py-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("import.fields.recipeEmpty")}
                 </p>
               ) : filteredRecipes.length === 0 ? (
-                <p className="py-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="py-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("import.fields.recipeEmptyCategory")}
                 </p>
               ) : (
@@ -519,10 +519,10 @@ export function ImportModal({
                         key={recipe.id}
                         className="flex cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition"
                         style={{
-                          borderColor: selected ? "var(--kiln-accent)" : "var(--kiln-border)",
+                          borderColor: selected ? "var(--fictil-accent)" : "var(--fictil-border)",
                           backgroundColor: selected
-                            ? "var(--kiln-accent-soft)"
-                            : "var(--kiln-surface)",
+                            ? "var(--fictil-accent-soft)"
+                            : "var(--fictil-surface)",
                         }}
                       >
                         <div className="space-y-1.5">
@@ -537,7 +537,7 @@ export function ImportModal({
                                   setRecipeId(recipe.id);
                                   if (fieldError) setFieldError(null);
                                 }}
-                                className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                                className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                               />
                               <span>{isEn ? recipe.name_en : recipe.name_zh}</span>
                             </span>
@@ -545,9 +545,9 @@ export function ImportModal({
                               className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
                               style={{
                                 backgroundColor: selected
-                                  ? "var(--kiln-surface)"
-                                  : "var(--kiln-surface-muted)",
-                                color: "var(--kiln-ink-muted)",
+                                  ? "var(--fictil-surface)"
+                                  : "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
                               }}
                             >
                               {t(`apps.kind.${recipe.kind}`)}
@@ -555,7 +555,7 @@ export function ImportModal({
                           </div>
                           <p
                             className="text-xs leading-relaxed"
-                            style={{ color: "var(--kiln-ink-muted)" }}
+                            style={{ color: "var(--fictil-ink-muted)" }}
                           >
                             {isEn ? recipe.description_en : recipe.description_zh}
                           </p>
@@ -569,9 +569,9 @@ export function ImportModal({
                                 className="font-mono-tech rounded-md px-1.5 py-0.5 text-[10px] font-medium"
                                 style={{
                                   backgroundColor: selected
-                                    ? "var(--kiln-surface)"
-                                    : "var(--kiln-surface-muted)",
-                                  color: "var(--kiln-ink-muted)",
+                                    ? "var(--fictil-surface)"
+                                    : "var(--fictil-surface-muted)",
+                                  color: "var(--fictil-ink-muted)",
                                 }}
                               >
                                 {tech}
@@ -582,8 +582,8 @@ export function ImportModal({
                             <span
                               className="font-mono-tech rounded-full border px-2 py-0.5 text-[10px] font-semibold"
                               style={{
-                                borderColor: "var(--kiln-border)",
-                                color: "var(--kiln-ink-muted)",
+                                borderColor: "var(--fictil-border)",
+                                color: "var(--fictil-ink-muted)",
                               }}
                             >
                               {recipe.license}
@@ -592,9 +592,9 @@ export function ImportModal({
                               <span
                                 className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
-                                  borderColor: "color-mix(in oklab, var(--kiln-sage) 35%, transparent)",
-                                  backgroundColor: "var(--kiln-sage-soft)",
-                                  color: "var(--kiln-sage)",
+                                  borderColor: "color-mix(in oklab, var(--fictil-sage) 35%, transparent)",
+                                  backgroundColor: "var(--fictil-sage-soft)",
+                                  color: "var(--fictil-sage)",
                                 }}
                               >
                                 {t("import.badges.staticBuild")}
@@ -604,9 +604,9 @@ export function ImportModal({
                               <span
                                 className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
-                                  borderColor: "color-mix(in oklab, var(--kiln-amber) 35%, transparent)",
-                                  backgroundColor: "var(--kiln-amber-soft)",
-                                  color: "var(--kiln-amber)",
+                                  borderColor: "color-mix(in oklab, var(--fictil-amber) 35%, transparent)",
+                                  backgroundColor: "var(--fictil-amber-soft)",
+                                  color: "var(--fictil-amber)",
                                 }}
                               >
                                 {t("import.badges.apiKeyRequired")}
@@ -616,11 +616,11 @@ export function ImportModal({
                               <span
                                 className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
-                                  borderColor: "var(--kiln-accent)",
+                                  borderColor: "var(--fictil-accent)",
                                   backgroundColor: selected
-                                    ? "var(--kiln-surface)"
-                                    : "var(--kiln-accent-soft)",
-                                  color: "var(--kiln-accent)",
+                                    ? "var(--fictil-surface)"
+                                    : "var(--fictil-accent-soft)",
+                                  color: "var(--fictil-accent)",
                                 }}
                               >
                                 {t("import.badges.byok")}
@@ -639,7 +639,7 @@ export function ImportModal({
                   <p
                     id={recipeErrId}
                     className="flex items-center gap-1.5 text-xs font-medium"
-                    style={{ color: "var(--kiln-danger)" }}
+                    style={{ color: "var(--fictil-danger)" }}
                   >
                     <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t(`import.errors.${fieldError}`)}</span>
@@ -654,7 +654,7 @@ export function ImportModal({
             <label htmlFor={gitInputId} className="mb-1.5 block text-sm font-medium">
               {t("import.fields.gitUrlLabel")}
             </label>
-            <p id={gitHintId} className="mb-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p id={gitHintId} className="mb-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("import.fields.gitUrlHint")}
             </p>
             <input
@@ -677,14 +677,14 @@ export function ImportModal({
                   setFieldError(validateImportSource("git", gitUrl));
                 }
               }}
-              className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
+              className="fictil-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
             />
             <div className="mt-1.5 min-h-5">
               {tab === "git" && fieldError && (
                 <p
                   id={gitErrId}
                   className="flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 >
                   <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t(`import.errors.${fieldError}`)}</span>
@@ -698,7 +698,7 @@ export function ImportModal({
             <label htmlFor={dirInputId} className="mb-1.5 block text-sm font-medium">
               {t("import.fields.localDirLabel")}
             </label>
-            <p id={dirHintId} className="mb-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p id={dirHintId} className="mb-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("import.fields.localDirHint")}
             </p>
             <input
@@ -723,14 +723,14 @@ export function ImportModal({
                   setFieldError(validateImportSource("local_dir", localDir));
                 }
               }}
-              className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
+              className="fictil-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
             />
             <div className="mt-1.5 min-h-5">
               {tab === "local_dir" && fieldError && (
                 <p
                   id={dirErrId}
                   className="flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 >
                   <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t(`import.errors.${fieldError}`)}</span>
@@ -744,7 +744,7 @@ export function ImportModal({
             <label htmlFor={zipInputId} className="mb-1.5 block text-sm font-medium">
               {t("import.fields.zipPathLabel")}
             </label>
-            <p id={zipHintId} className="mb-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p id={zipHintId} className="mb-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("import.fields.zipPathHint")}
             </p>
             <input
@@ -767,14 +767,14 @@ export function ImportModal({
                   setFieldError(validateImportSource("zip", zipPath));
                 }
               }}
-              className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
+              className="fictil-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
             />
             <div className="mt-1.5 min-h-5">
               {tab === "zip" && fieldError && (
                 <p
                   id={zipErrId}
                   className="flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 >
                   <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t(`import.errors.${fieldError}`)}</span>
@@ -793,15 +793,15 @@ export function ImportModal({
                 <div
                   className="flex items-center gap-2 rounded-xl px-3.5 py-4 text-xs"
                   style={{
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    color: "var(--kiln-ink-muted)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: "var(--fictil-ink-muted)",
                   }}
                 >
                   <RefreshIcon className="h-4 w-4 animate-spin" />
                   <span>{t("import.fields.templateLoading")}</span>
                 </div>
               ) : templates.length === 0 ? (
-                <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("import.fields.templateEmpty")}
                 </p>
               ) : (
@@ -813,10 +813,10 @@ export function ImportModal({
                         key={tpl.id}
                         className="flex cursor-pointer flex-col justify-between gap-2 rounded-xl border p-3.5 transition"
                         style={{
-                          borderColor: selected ? "var(--kiln-accent)" : "var(--kiln-border)",
+                          borderColor: selected ? "var(--fictil-accent)" : "var(--fictil-border)",
                           backgroundColor: selected
-                            ? "var(--kiln-accent-soft)"
-                            : "var(--kiln-surface)",
+                            ? "var(--fictil-accent-soft)"
+                            : "var(--fictil-surface)",
                         }}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -830,7 +830,7 @@ export function ImportModal({
                                 setTemplateId(tpl.id);
                                 if (fieldError) setFieldError(null);
                               }}
-                              className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                              className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                             />
                             <span>{isEn ? tpl.name_en : tpl.name_zh}</span>
                           </span>
@@ -840,9 +840,9 @@ export function ImportModal({
                                 className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                                 style={{
                                   backgroundColor: selected
-                                    ? "var(--kiln-surface)"
-                                    : "var(--kiln-accent-soft)",
-                                  color: "var(--kiln-accent)",
+                                    ? "var(--fictil-surface)"
+                                    : "var(--fictil-accent-soft)",
+                                  color: "var(--fictil-accent)",
                                 }}
                               >
                                 {t("import.badges.desktopWidget")}
@@ -851,15 +851,15 @@ export function ImportModal({
                             <span
                               className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                               style={{
-                                backgroundColor: "var(--kiln-surface-muted)",
-                                color: "var(--kiln-ink-muted)",
+                                backgroundColor: "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
                               }}
                             >
                               {t(`apps.kind.${tpl.kind}`)}
                             </span>
                           </div>
                         </div>
-                        <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+                        <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
                           {isEn ? tpl.description_en : tpl.description_zh}
                         </p>
                       </label>
@@ -871,7 +871,7 @@ export function ImportModal({
                 {tab === "template" && fieldError && (
                   <p
                     className="flex items-center gap-1.5 text-xs font-medium"
-                    style={{ color: "var(--kiln-danger)" }}
+                    style={{ color: "var(--fictil-danger)" }}
                   >
                     <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t(`import.errors.${fieldError}`)}</span>
@@ -881,7 +881,7 @@ export function ImportModal({
             </fieldset>
           </div>
 
-          <div className="border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
+          <div className="border-t pt-4" style={{ borderColor: "var(--fictil-border)" }}>
             <label htmlFor={nameInputId} className="mb-1.5 block text-sm font-medium">
               {t("import.fields.customNameLabel")}
             </label>
@@ -891,7 +891,7 @@ export function ImportModal({
               value={customName}
               placeholder={t("import.fields.customNamePlaceholder")}
               onChange={(e) => setCustomName(e.target.value)}
-              className="kiln-input w-full rounded-xl px-3.5 py-2 text-sm"
+              className="fictil-input w-full rounded-xl px-3.5 py-2 text-sm"
             />
           </div>
         </div>
@@ -902,14 +902,14 @@ export function ImportModal({
             aria-live="polite"
             className="flex shrink-0 items-center gap-2.5 border-t px-5 py-2.5 text-xs sm:px-6"
             style={{
-              borderColor: "var(--kiln-border)",
-              backgroundColor: "var(--kiln-accent-soft)",
-              color: "var(--kiln-ink)",
+              borderColor: "var(--fictil-border)",
+              backgroundColor: "var(--fictil-accent-soft)",
+              color: "var(--fictil-ink)",
             }}
           >
             <RefreshIcon
               className="h-4 w-4 shrink-0 animate-spin"
-              style={{ color: "var(--kiln-accent)" }}
+              style={{ color: "var(--fictil-accent)" }}
             />
             <span className="leading-relaxed">
               {t(isRemoteImport ? "import.submittingGitStatus" : "import.submittingLocalStatus", {
@@ -922,8 +922,8 @@ export function ImportModal({
         <div
           className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <button
@@ -932,8 +932,8 @@ export function ImportModal({
             onClick={onClose}
             className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             {t("common.cancel")}
@@ -943,8 +943,8 @@ export function ImportModal({
             disabled={submitting}
             className="inline-flex min-h-10 items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {submitting && <RefreshIcon className="h-4 w-4 animate-spin" />}

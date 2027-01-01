@@ -9,7 +9,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**", "**/appkiln-studio/**"],
+      ignored: ["**/src-tauri/**", "**/fictil-studio/**"],
     },
   },
   build: {

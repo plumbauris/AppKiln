@@ -1,40 +1,24 @@
-import type { SVGProps } from "react";
+import type { ImgHTMLAttributes, SVGProps } from "react";
+import fictilMarkSrc from "../assets/fictil-mark.png";
 
 type IconProps = SVGProps<SVGSVGElement>;
+type MarkProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src">;
 
-export function KilnMark({ className = "h-7 w-7", ...props }: IconProps) {
+export function FictilMark({
+  className = "h-7 w-7",
+  alt = "",
+  draggable = false,
+  ...props
+}: MarkProps) {
   return (
-    <svg
-      viewBox="0 0 36 36"
-      fill="none"
-      aria-hidden="true"
-      className={className}
+    <img
+      src={fictilMarkSrc}
+      alt={alt}
+      aria-hidden={alt === "" ? true : undefined}
+      draggable={draggable}
+      className={`object-contain select-none ${className}`}
       {...props}
-    >
-      <rect width="36" height="36" rx="10" fill="var(--kiln-accent)" />
-      <path
-        d="M9 26V18.5C9 13.253 13.029 9 18 9C22.971 9 27 13.253 27 18.5V26"
-        stroke="var(--kiln-accent-ink)"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-      />
-      <path
-        d="M13.5 26V20.5C13.5 17.8 15.515 15.7 18 15.7C20.485 15.7 22.5 17.8 22.5 20.5V26"
-        stroke="var(--kiln-accent-ink)"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        opacity="0.82"
-      />
-      <line
-        x1="8"
-        y1="26"
-        x2="28"
-        y2="26"
-        stroke="var(--kiln-accent-ink)"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-      />
-    </svg>
+    />
   );
 }
 
@@ -535,8 +519,8 @@ export function SlidersIcon({ className = "h-4 w-4", ...props }: IconProps) {
   return (
     <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className} {...props}>
       <path d="M3.5 6h13M3.5 14h13" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-      <circle cx="7.2" cy="6" r="2" fill="var(--kiln-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
-      <circle cx="12.8" cy="14" r="2" fill="var(--kiln-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="7.2" cy="6" r="2" fill="var(--fictil-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="12.8" cy="14" r="2" fill="var(--fictil-surface, #ffffff)" stroke="currentColor" strokeWidth="1.7" />
     </svg>
   );
 }

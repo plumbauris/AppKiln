@@ -341,7 +341,7 @@ describe("border width helpers", () => {
 });
 
 describe("applyThemeToDocument", () => {
-  it("injects light wallpaper_dynamic CSS vars and data-kiln-theme attribute", () => {
+  it("injects light wallpaper_dynamic CSS vars and data-fictil-theme attribute", () => {
     const fake = makeFakeTarget();
     const res: ThemeTokensResponse = {
       mode: "wallpaper_dynamic",
@@ -349,15 +349,15 @@ describe("applyThemeToDocument", () => {
     };
     applyThemeToDocument(res, false, fake.target);
 
-    expect(fake.attrs.get("data-kiln-theme")).toBe("wallpaper_dynamic");
-    expect(fake.props.get("--kiln-accent")).toBe("#1f5e7a");
-    expect(fake.props.get("--kiln-accent-hover")).toBe("#164b63");
-    expect(fake.props.get("--kiln-accent-soft")).toBe("#e3eef2");
-    expect(fake.props.get("--kiln-accent-ink")).toBe("#ffffff");
-    expect(fake.props.get("--kiln-glass-tint")).toBe(
+    expect(fake.attrs.get("data-fictil-theme")).toBe("wallpaper_dynamic");
+    expect(fake.props.get("--fictil-accent")).toBe("#1f5e7a");
+    expect(fake.props.get("--fictil-accent-hover")).toBe("#164b63");
+    expect(fake.props.get("--fictil-accent-soft")).toBe("#e3eef2");
+    expect(fake.props.get("--fictil-accent-ink")).toBe("#ffffff");
+    expect(fake.props.get("--fictil-glass-tint")).toBe(
       "rgba(230, 238, 240, 0.72)",
     );
-    expect(fake.props.get("--kiln-border-tint")).toBe("#557d8f");
+    expect(fake.props.get("--fictil-border-tint")).toBe("#557d8f");
   });
 
   it("injects dark wallpaper_dynamic CSS vars when isDark is true", () => {
@@ -368,15 +368,15 @@ describe("applyThemeToDocument", () => {
     };
     applyThemeToDocument(res, true, fake.target);
 
-    expect(fake.attrs.get("data-kiln-theme")).toBe("wallpaper_dynamic");
-    expect(fake.props.get("--kiln-accent")).toBe("#7fd0f2");
-    expect(fake.props.get("--kiln-accent-hover")).toBe("#9be0fc");
-    expect(fake.props.get("--kiln-accent-soft")).toBe("#1d323b");
-    expect(fake.props.get("--kiln-accent-ink")).toBe("#1b120d");
-    expect(fake.props.get("--kiln-glass-tint")).toBe(
+    expect(fake.attrs.get("data-fictil-theme")).toBe("wallpaper_dynamic");
+    expect(fake.props.get("--fictil-accent")).toBe("#7fd0f2");
+    expect(fake.props.get("--fictil-accent-hover")).toBe("#9be0fc");
+    expect(fake.props.get("--fictil-accent-soft")).toBe("#1d323b");
+    expect(fake.props.get("--fictil-accent-ink")).toBe("#1b120d");
+    expect(fake.props.get("--fictil-glass-tint")).toBe(
       "rgba(32, 42, 46, 0.74)",
     );
-    expect(fake.props.get("--kiln-border-tint")).toBe("#7ea9bc");
+    expect(fake.props.get("--fictil-border-tint")).toBe("#7ea9bc");
   });
 
   it("clears dynamic overrides and sets warm_clay even when tokens carries wallpaper colors", () => {
@@ -393,7 +393,7 @@ describe("applyThemeToDocument", () => {
       true,
       fake.target,
     );
-    expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
+    expect(fake.attrs.get("data-fictil-theme")).toBe("warm_clay");
     expect(fake.props.size).toBe(0);
   });
 });
@@ -428,7 +428,7 @@ describe("startThemeSubscription", () => {
       tokens: SAMPLE_WALLPAPER_TOKENS,
     };
     emitEvent(newerEvent);
-    expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
+    expect(fake.attrs.get("data-fictil-theme")).toBe("warm_clay");
     expect(fake.props.size).toBe(0);
     expect(updates).toEqual([newerEvent]);
 
@@ -439,7 +439,7 @@ describe("startThemeSubscription", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(fake.attrs.get("data-kiln-theme")).toBe("warm_clay");
+    expect(fake.attrs.get("data-fictil-theme")).toBe("warm_clay");
     expect(fake.props.size).toBe(0);
     expect(updates).toEqual([newerEvent]);
 

@@ -3,14 +3,14 @@ import {
   getThemeTokens,
   isDesktopRuntime,
   validateImportSource,
-} from "./kilnApi";
+} from "./fictilApi";
 import type {
   ImportValidationError,
   ThemeMode,
   ThemeTokenSource,
   ThemeTokensResponse,
   WallpaperThemeTokens,
-} from "./kilnApi";
+} from "./fictilApi";
 
 export type {
   ThemeMode,
@@ -26,15 +26,15 @@ export interface ThemeStyleTarget {
 }
 
 const DYNAMIC_CSS_VARS = [
-  "--kiln-accent",
-  "--kiln-accent-hover",
-  "--kiln-accent-soft",
-  "--kiln-accent-ink",
-  "--kiln-glass-tint",
-  "--kiln-border-tint",
+  "--fictil-accent",
+  "--fictil-accent-hover",
+  "--fictil-accent-soft",
+  "--fictil-accent-ink",
+  "--fictil-glass-tint",
+  "--fictil-border-tint",
 ] as const;
 
-export const EVENT_THEME_UPDATED = "kiln://theme-updated";
+export const EVENT_THEME_UPDATED = "fictil://theme-updated";
 
 export const DEFAULT_PILL_HOTKEY = "Alt+Shift+K";
 
@@ -104,34 +104,34 @@ export function applyThemeToDocument(
     for (const cssVar of DYNAMIC_CSS_VARS) {
       dest.removeProperty(cssVar);
     }
-    dest.setAttribute("data-kiln-theme", "warm_clay");
+    dest.setAttribute("data-fictil-theme", "warm_clay");
     return;
   }
 
   const { tokens } = response;
-  dest.setAttribute("data-kiln-theme", "wallpaper_dynamic");
+  dest.setAttribute("data-fictil-theme", "wallpaper_dynamic");
   dest.setProperty(
-    "--kiln-accent",
+    "--fictil-accent",
     isDark ? tokens.accentDark : tokens.accentLight,
   );
   dest.setProperty(
-    "--kiln-accent-hover",
+    "--fictil-accent-hover",
     isDark ? tokens.accentHoverDark : tokens.accentHoverLight,
   );
   dest.setProperty(
-    "--kiln-accent-soft",
+    "--fictil-accent-soft",
     isDark ? tokens.accentSoftDark : tokens.accentSoftLight,
   );
   dest.setProperty(
-    "--kiln-accent-ink",
+    "--fictil-accent-ink",
     isDark ? tokens.accentInkDark : tokens.accentInkLight,
   );
   dest.setProperty(
-    "--kiln-glass-tint",
+    "--fictil-glass-tint",
     isDark ? tokens.glassTintDark : tokens.glassTintLight,
   );
   dest.setProperty(
-    "--kiln-border-tint",
+    "--fictil-border-tint",
     isDark ? tokens.borderTintDark : tokens.borderTintLight,
   );
 }
@@ -273,7 +273,7 @@ function isValidTriggerKey(lower: string): boolean {
 }
 
 /**
- * Mirrors `appkiln-studio::pill::parse_hotkey` so invalid hotkey strings are caught
+ * Mirrors `fictil-studio::pill::parse_hotkey` so invalid hotkey strings are caught
  * before saving settings.
  */
 export function validatePillHotkeyInput(raw: string): PillHotkeyValidationError {
@@ -438,7 +438,7 @@ function mapFallbackKeyToTriggerKey(key: string): string | null {
 
 /**
  * Converts a browser `KeyboardEvent` into a canonical Win32 hotkey string
- * compatible with `validatePillHotkeyInput` and `appkiln-studio::pill::parse_hotkey`.
+ * compatible with `validatePillHotkeyInput` and `fictil-studio::pill::parse_hotkey`.
  */
 export function formatHotkeyFromKeyboardEvent(
   event: HotkeyKeyboardEventLike,
@@ -490,7 +490,7 @@ export interface ThemeSubscriptionDeps {
 
 /**
  * Starts a theme subscription that ignores the initial `fetchTokens()` result if a
- * newer `kiln://theme-updated` event arrived before the fetch resolved.
+ * newer `fictil://theme-updated` event arrived before the fetch resolved.
  */
 export function startThemeSubscription(deps: ThemeSubscriptionDeps): () => void {
   let active = true;
@@ -555,7 +555,7 @@ export function startThemeSubscription(deps: ThemeSubscriptionDeps): () => void 
 }
 
 /**
- * Fetches active theme tokens, listens to `kiln://theme-updated`, and re-applies
+ * Fetches active theme tokens, listens to `fictil://theme-updated`, and re-applies
  * tokens whenever the OS `prefers-color-scheme` media query changes.
  */
 export function subscribeDesktopTheme(

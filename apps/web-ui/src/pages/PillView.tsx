@@ -6,7 +6,7 @@ import { ApprovalCard } from "../components/ApprovalCard";
 import {
   AlertIcon,
   CloseIcon,
-  KilnMark,
+  FictilMark,
   LaunchIcon,
   PinIcon,
   PlayIcon,
@@ -33,7 +33,7 @@ import {
   setPillHoverReveal,
   showStudioWindow,
   stopApp,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   ApprovalDecision,
   OnboardingJobSnapshot,
@@ -41,10 +41,10 @@ import type {
   PillPendingApproval,
   PillStateSnapshot,
   PillSummary,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import { classifyOmniInput } from "../lib/theme";
 
-const EVENT_PILL_STATE = "kiln://pill-state";
+const EVENT_PILL_STATE = "fictil://pill-state";
 const SAFE_ICON_DATA_URL_RE =
   /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon);base64,/i;
 
@@ -135,11 +135,11 @@ export function PillView() {
   useEffect(() => {
     const html = document.documentElement;
     const body = document.body;
-    html.classList.add("kiln-pill-window");
-    body.classList.add("kiln-pill-window");
+    html.classList.add("fictil-pill-window");
+    body.classList.add("fictil-pill-window");
     return () => {
-      html.classList.remove("kiln-pill-window");
-      body.classList.remove("kiln-pill-window");
+      html.classList.remove("fictil-pill-window");
+      body.classList.remove("fictil-pill-window");
     };
   }, []);
 
@@ -201,7 +201,7 @@ export function PillView() {
     };
   }, [inDesktop, refreshSummary]);
 
-  // Refresh live counts in the background without respawning a stopped appkilnd.exe.
+  // Refresh live counts in the background without respawning a stopped fictild.exe.
   useEffect(() => {
     if (!inDesktop) return;
     const intervalMs = pillState.expanded ? 2000 : 5000;
@@ -537,7 +537,7 @@ export function PillView() {
           onMouseEnter={() => void handleHoverReveal(true)}
           onFocus={() => void handleHoverReveal(true)}
           onClick={() => void handleHoverReveal(true)}
-          className="kiln-pill-edge-bar h-full w-full cursor-pointer border-0 p-0 opacity-80"
+          className="fictil-pill-edge-bar h-full w-full cursor-pointer border-0 p-0 opacity-80"
         />
       </div>
     );
@@ -591,8 +591,8 @@ export function PillView() {
         onMouseLeave={scheduleDockLeave}
       >
         <div
-          className="kiln-dock-bar kiln-dock-enter flex items-center rounded-[20px] px-3 py-1.5"
-          style={{ color: "var(--kiln-ink)" }}
+          className="fictil-dock-bar fictil-dock-enter flex items-center rounded-[20px] px-3 py-1.5"
+          style={{ color: "var(--fictil-ink)" }}
           onMouseMove={(e) => handleDockPointerMove(e.clientX)}
           onMouseLeave={() => {
             setDockPointerSlot(null);
@@ -600,7 +600,7 @@ export function PillView() {
           }}
         >
           <div ref={dockRowRef} className="flex items-center gap-1.5">
-            {/* Slot 0: AppKiln Brand -> Open Studio Home */}
+            {/* Slot 0: Fictil Brand -> Open Studio Home */}
             <div
               className="flex flex-col items-center"
               style={{
@@ -628,19 +628,19 @@ export function PillView() {
                   })
                 }
                 onBlur={() => setHoveredDockMeta(null)}
-                className="kiln-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
+                className="fictil-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
                 style={{
                   transform: `translateY(${brandWave.translateY}px) scale(${brandWave.scale})`,
                   transformOrigin: "center top",
                 }}
               >
-                <KilnMark className="h-6 w-6" />
+                <FictilMark className="h-6 w-6" />
                 {pendingCount > 0 && (
                   <span
                     aria-label={t("pill.pendingApprovalsAria", { count: pendingCount })}
-                    className="kiln-approval-pulse font-mono-tech absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none shadow-sm"
+                    className="fictil-approval-pulse font-mono-tech absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none shadow-sm"
                     style={{
-                      backgroundColor: "var(--kiln-amber)",
+                      backgroundColor: "var(--fictil-amber)",
                       color: "#ffffff",
                     }}
                   >
@@ -653,7 +653,7 @@ export function PillView() {
                 className="mt-1 h-[3px] w-1 rounded-full"
                 style={{
                   backgroundColor:
-                    runningCount > 0 ? "var(--kiln-sage)" : "transparent",
+                    runningCount > 0 ? "var(--fictil-sage)" : "transparent",
                 }}
               />
             </div>
@@ -664,7 +664,7 @@ export function PillView() {
                 className="mx-0.5 h-6 w-px shrink-0 rounded-full"
                 style={{
                   backgroundColor:
-                    "color-mix(in oklab, var(--kiln-ink) 16%, transparent)",
+                    "color-mix(in oklab, var(--fictil-ink) 16%, transparent)",
                 }}
               />
             )}
@@ -700,7 +700,7 @@ export function PillView() {
                       setHoveredDockMeta({ label: app.name, running: app.running })
                     }
                     onBlur={() => setHoveredDockMeta(null)}
-                    className="kiln-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center overflow-hidden rounded-[11px] disabled:opacity-70"
+                    className="fictil-dock-tile relative flex h-9 w-9 cursor-pointer items-center justify-center overflow-hidden rounded-[11px] disabled:opacity-70"
                     style={{
                       transform: `translateY(${wave.translateY}px) scale(${wave.scale})`,
                       transformOrigin: "center top",
@@ -716,7 +716,7 @@ export function PillView() {
                     ) : (
                       <span
                         className="text-xs font-bold"
-                        style={{ color: "var(--kiln-accent)" }}
+                        style={{ color: "var(--fictil-accent)" }}
                       >
                         {appMonogram(app.name)}
                       </span>
@@ -727,12 +727,12 @@ export function PillView() {
                         className="absolute inset-0 flex items-center justify-center rounded-[11px]"
                         style={{
                           backgroundColor:
-                            "color-mix(in oklab, var(--kiln-surface) 72%, transparent)",
+                            "color-mix(in oklab, var(--fictil-surface) 72%, transparent)",
                         }}
                       >
                         <RefreshIcon
                           className="h-4 w-4 motion-safe:animate-spin"
-                          style={{ color: "var(--kiln-accent)" }}
+                          style={{ color: "var(--fictil-accent)" }}
                         />
                       </span>
                     )}
@@ -745,15 +745,15 @@ export function PillView() {
                         ? {
                             width: "14px",
                             height: "3px",
-                            backgroundColor: "var(--kiln-accent)",
+                            backgroundColor: "var(--fictil-accent)",
                             boxShadow:
-                              "0 0 6px color-mix(in oklab, var(--kiln-accent) 65%, transparent)",
+                              "0 0 6px color-mix(in oklab, var(--fictil-accent) 65%, transparent)",
                           }
                         : {
                             width: "4px",
                             height: "3px",
                             backgroundColor:
-                              "color-mix(in oklab, var(--kiln-ink) 34%, transparent)",
+                              "color-mix(in oklab, var(--fictil-ink) 34%, transparent)",
                           }
                     }
                   />
@@ -777,10 +777,10 @@ export function PillView() {
                   className="font-mono-tech rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none"
                   style={{
                     borderColor:
-                      "color-mix(in oklab, var(--kiln-border-tint) 45%, transparent)",
+                      "color-mix(in oklab, var(--fictil-border-tint) 45%, transparent)",
                     backgroundColor:
-                      "color-mix(in oklab, var(--kiln-surface) 55%, transparent)",
-                    color: "var(--kiln-ink-muted)",
+                      "color-mix(in oklab, var(--fictil-surface) 55%, transparent)",
+                    color: "var(--fictil-ink-muted)",
                   }}
                 >
                   {pillState.hotkey}
@@ -793,7 +793,7 @@ export function PillView() {
                   className="mx-0.5 h-6 w-px shrink-0 rounded-full"
                   style={{
                     backgroundColor:
-                      "color-mix(in oklab, var(--kiln-ink) 16%, transparent)",
+                      "color-mix(in oklab, var(--fictil-ink) 16%, transparent)",
                   }}
                 />
                 <div
@@ -824,11 +824,11 @@ export function PillView() {
                       })
                     }
                     onBlur={() => setHoveredDockMeta(null)}
-                    className="kiln-dock-tile flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
+                    className="fictil-dock-tile flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px]"
                     style={{
                       transform: `translateY(${expandWave.translateY}px) scale(${expandWave.scale})`,
                       transformOrigin: "center top",
-                      color: "var(--kiln-accent)",
+                      color: "var(--fictil-accent)",
                     }}
                   >
                     {dockOverflowCount > 0 ? (
@@ -854,13 +854,13 @@ export function PillView() {
         {hoveredDockMeta && (
           <div
             role="status"
-            className="kiln-dock-tooltip pointer-events-none mt-2 inline-flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+            className="fictil-dock-tooltip pointer-events-none mt-2 inline-flex max-w-[240px] items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
           >
             {hoveredDockMeta.running && (
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: "var(--kiln-sage)" }}
+                style={{ backgroundColor: "var(--fictil-sage)" }}
               />
             )}
             <span className="truncate">{hoveredDockMeta.label}</span>
@@ -880,25 +880,25 @@ export function PillView() {
       <section
         role="dialog"
         aria-label={t("pill.brandLabel")}
-        className="kiln-glass kiln-pill-enter flex h-full w-full flex-col overflow-hidden rounded-2xl"
-        style={{ color: "var(--kiln-ink)" }}
+        className="fictil-glass fictil-pill-enter flex h-full w-full flex-col overflow-hidden rounded-2xl"
+        style={{ color: "var(--fictil-ink)" }}
       >
         {/* Top Omni Input Header */}
         <header
           className="shrink-0 border-b px-3.5 py-2.5"
           style={{
             borderColor:
-              "color-mix(in oklab, var(--kiln-border-tint) 26%, transparent)",
+              "color-mix(in oklab, var(--fictil-border-tint) 26%, transparent)",
           }}
         >
           <form onSubmit={handleOmniSubmit} noValidate className="flex items-center gap-2">
-            <KilnMark className="h-6 w-6 shrink-0" />
+            <FictilMark className="h-6 w-6 shrink-0" />
             <label htmlFor={omniInputId} className="visually-hidden">
               {t("pill.omni.label")}
             </label>
             <div
               data-invalid={omniError ? "true" : "false"}
-              className="kiln-glass-search flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1"
+              className="fictil-glass-search flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1"
             >
               <input
                 ref={omniRef}
@@ -917,7 +917,7 @@ export function PillView() {
                   if (omniError) setOmniError(null);
                 }}
                 className="min-w-0 flex-1 border-0 bg-transparent py-0.5 text-xs outline-none"
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               />
               {omniValue && (
                 <button
@@ -929,7 +929,7 @@ export function PillView() {
                     omniRef.current?.focus();
                   }}
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   <CloseIcon className="h-3 w-3" />
                 </button>
@@ -940,8 +940,8 @@ export function PillView() {
                   disabled={importing}
                   className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
                   style={{
-                    backgroundColor: "var(--kiln-accent)",
-                    color: "var(--kiln-accent-ink)",
+                    backgroundColor: "var(--fictil-accent)",
+                    color: "var(--fictil-accent-ink)",
                   }}
                 >
                   {importing ? (
@@ -959,8 +959,8 @@ export function PillView() {
               type="button"
               aria-label={t("pill.collapseAria")}
               onClick={() => void handleCollapse()}
-              className="kiln-glass-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              className="fictil-glass-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               <CloseIcon className="h-3.5 w-3.5" />
             </button>
@@ -971,7 +971,7 @@ export function PillView() {
               id={omniErrId}
               role="alert"
               className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium"
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             >
               <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 break-words">{omniError}</span>
@@ -983,9 +983,9 @@ export function PillView() {
               role="status"
               className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11px]"
               style={{
-                backgroundColor: "var(--kiln-sage-soft)",
-                borderColor: "color-mix(in oklab, var(--kiln-sage) 45%, transparent)",
-                color: "var(--kiln-ink)",
+                backgroundColor: "var(--fictil-sage-soft)",
+                borderColor: "color-mix(in oklab, var(--fictil-sage) 45%, transparent)",
+                color: "var(--fictil-ink)",
               }}
             >
               <span className="font-medium">
@@ -995,7 +995,7 @@ export function PillView() {
                 type="button"
                 onClick={() => void showStudioWindow(null)}
                 className="font-semibold underline underline-offset-2"
-                style={{ color: "var(--kiln-sage)" }}
+                style={{ color: "var(--fictil-sage)" }}
               >
                 {t("pill.omni.viewImportDetails")}
               </button>
@@ -1006,7 +1006,7 @@ export function PillView() {
             <p
               role="alert"
               className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium"
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             >
               <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 break-words">{actionError}</span>
@@ -1015,12 +1015,12 @@ export function PillView() {
         </header>
 
         {/* Scrollable Content */}
-        <div className="kiln-pill-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+        <div className="fictil-pill-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
           {/* Pending Approvals */}
           {pendingApprovals.length > 0 && (
             <section ref={approvalsRef} className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-amber)" }}>
+                <h2 className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--fictil-amber)" }}>
                   {t("pill.sections.approvals")} ({pendingApprovals.length})
                 </h2>
               </div>
@@ -1046,7 +1046,7 @@ export function PillView() {
             <section className="space-y-1.5">
               <h2
                 className="text-[11px] font-semibold uppercase tracking-wide"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("pill.sections.activeJobs")} ({activeJobs.length})
               </h2>
@@ -1054,17 +1054,17 @@ export function PillView() {
                 {activeJobs.map((job) => (
                   <li
                     key={job.job_id}
-                    className="kiln-glass-card flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                    className="fictil-glass-card flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <RefreshIcon
                         className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
-                        style={{ color: "var(--kiln-accent)" }}
+                        style={{ color: "var(--fictil-accent)" }}
                       />
                       <span className="font-mono-tech truncate font-semibold">
                         {job.app_id}
                       </span>
-                      <span className="kiln-soft-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                      <span className="fictil-soft-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
                         {phaseLabel(job)}
                       </span>
                     </div>
@@ -1072,7 +1072,7 @@ export function PillView() {
                       type="button"
                       onClick={() => void showStudioWindow(null)}
                       className="shrink-0 text-[11px] font-semibold hover:underline"
-                      style={{ color: "var(--kiln-accent)" }}
+                      style={{ color: "var(--fictil-accent)" }}
                     >
                       {t("pill.jobs.openInStudio")}
                     </button>
@@ -1083,14 +1083,14 @@ export function PillView() {
           )}
 
           {/* Unconfigured First-Run Prompt */}
-          {summary && !summary.kiln_root ? (
-            <div className="kiln-glass-card rounded-2xl p-5 text-center">
+          {summary && !summary.fictil_root ? (
+            <div className="fictil-glass-card rounded-2xl p-5 text-center">
               <p className="text-xs font-semibold">
                 {t("pill.apps.unconfiguredTitle")}
               </p>
               <p
                 className="mt-1 text-[11px]"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("pill.apps.unconfiguredBody")}
               </p>
@@ -1099,8 +1099,8 @@ export function PillView() {
                 onClick={() => void showStudioWindow(null)}
                 className="mt-3 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 <LaunchIcon className="h-3.5 w-3.5" />
@@ -1112,7 +1112,7 @@ export function PillView() {
               <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                 <h2
                   className="text-[11px] font-semibold tracking-wide"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("pill.sections.apps")} ({filteredApps.length})
                 </h2>
@@ -1121,15 +1121,15 @@ export function PillView() {
                     <span
                       className="font-mono-tech rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-sage-soft)",
-                        color: "var(--kiln-sage)",
+                        backgroundColor: "var(--fictil-sage-soft)",
+                        color: "var(--fictil-sage)",
                       }}
                     >
                       {t("pill.runningBadge", { count: runningCount })}
                     </span>
                   )}
                   {readyCount > 0 && (
-                    <span className="kiln-soft-badge font-mono-tech rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                    <span className="fictil-soft-badge font-mono-tech rounded-full px-2 py-0.5 text-[10px] font-semibold">
                       {t("pill.readyBadge", { count: readyCount })}
                     </span>
                   )}
@@ -1138,8 +1138,8 @@ export function PillView() {
                       className="font-mono-tech rounded-full px-2 py-0.5 text-[10px] font-medium"
                       style={{
                         backgroundColor:
-                          "color-mix(in oklab, var(--kiln-surface) 60%, transparent)",
-                        color: "var(--kiln-ink-muted)",
+                          "color-mix(in oklab, var(--fictil-surface) 60%, transparent)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {t("pill.incompleteBadge", { count: incompleteCount })}
@@ -1149,11 +1149,11 @@ export function PillView() {
               </div>
 
               {filteredApps.length === 0 ? (
-                <div className="kiln-glass-card rounded-2xl px-4 py-7 text-center">
+                <div className="fictil-glass-card rounded-2xl px-4 py-7 text-center">
                   <p className="text-xs font-semibold">{t("pill.apps.emptyTitle")}</p>
                   <p
                     className="mt-1 text-[11px]"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     {t("pill.apps.emptyBody")}
                   </p>
@@ -1174,12 +1174,12 @@ export function PillView() {
                     return (
                       <article
                         key={app.id}
-                        className="kiln-glass-card flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5"
+                        className="fictil-glass-card flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5"
                         style={
                           app.running && isReady
                             ? {
                                 borderColor:
-                                  "color-mix(in oklab, var(--kiln-sage) 50%, transparent)",
+                                  "color-mix(in oklab, var(--fictil-sage) 50%, transparent)",
                               }
                             : undefined
                         }
@@ -1194,11 +1194,11 @@ export function PillView() {
                             className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl"
                             style={{
                               backgroundColor: isReady
-                                ? "var(--kiln-accent-soft)"
-                                : "color-mix(in oklab, var(--kiln-surface) 75%, transparent)",
+                                ? "var(--fictil-accent-soft)"
+                                : "color-mix(in oklab, var(--fictil-surface) 75%, transparent)",
                               color: isReady
-                                ? "var(--kiln-accent)"
-                                : "var(--kiln-ink-muted)",
+                                ? "var(--fictil-accent)"
+                                : "var(--fictil-ink-muted)",
                             }}
                           >
                             {iconSrc ? (
@@ -1217,8 +1217,8 @@ export function PillView() {
                                 aria-hidden="true"
                                 className="absolute right-0.5 bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
                                 style={{
-                                  backgroundColor: "var(--kiln-sage)",
-                                  borderColor: "var(--kiln-surface)",
+                                  backgroundColor: "var(--fictil-sage)",
+                                  borderColor: "var(--fictil-surface)",
                                 }}
                               />
                             )}
@@ -1229,8 +1229,8 @@ export function PillView() {
                               title={app.name}
                               style={{
                                 color: isReady
-                                  ? "var(--kiln-ink)"
-                                  : "var(--kiln-ink-muted)",
+                                  ? "var(--fictil-ink)"
+                                  : "var(--fictil-ink-muted)",
                               }}
                             >
                               {app.name}
@@ -1240,12 +1240,12 @@ export function PillView() {
                               style={{
                                 color:
                                   app.widget_active && isReady
-                                    ? "var(--kiln-accent)"
+                                    ? "var(--fictil-accent)"
                                     : app.running && isReady
-                                      ? "var(--kiln-sage)"
+                                      ? "var(--fictil-sage)"
                                       : isIncomplete
-                                        ? "var(--kiln-amber)"
-                                        : "var(--kiln-ink-muted)",
+                                        ? "var(--fictil-amber)"
+                                        : "var(--fictil-ink-muted)",
                               }}
                             >
                               <span>
@@ -1272,7 +1272,7 @@ export function PillView() {
                           {isUninstalling ? (
                             <span
                               className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[10.5px] font-medium opacity-70"
-                              style={{ color: "var(--kiln-ink-muted)" }}
+                              style={{ color: "var(--fictil-ink-muted)" }}
                             >
                               <RefreshIcon className="h-3 w-3 motion-safe:animate-spin" />
                             </span>
@@ -1280,7 +1280,7 @@ export function PillView() {
                             <button
                               type="button"
                               onClick={() => void showStudioWindow(null)}
-                              className="kiln-soft-badge inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[10.5px] font-semibold"
+                              className="fictil-soft-badge inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[10.5px] font-semibold"
                             >
                               <RefreshIcon className="h-3 w-3 shrink-0 motion-safe:animate-spin" />
                               <span>{t("apps.state.importing")}</span>
@@ -1290,7 +1290,7 @@ export function PillView() {
                               type="button"
                               disabled={busy}
                               onClick={() => void handleRetry(app)}
-                              className="kiln-glass-btn inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
+                              className="fictil-glass-btn inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
                             >
                               <RefreshIcon
                                 className={`h-3 w-3 shrink-0 ${busy ? "motion-safe:animate-spin" : ""}`}
@@ -1316,11 +1316,11 @@ export function PillView() {
                                       : t("widgets.actions.pinToDesktop")
                                   }
                                   onClick={() => void handleToggleWidget(app)}
-                                  className="kiln-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
+                                  className="fictil-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
                                   style={
                                     app.widget_active
-                                      ? { color: "var(--kiln-accent)" }
-                                      : { color: "var(--kiln-ink-muted)" }
+                                      ? { color: "var(--fictil-accent)" }
+                                      : { color: "var(--fictil-ink-muted)" }
                                   }
                                 >
                                   <PinIcon
@@ -1333,7 +1333,7 @@ export function PillView() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleCustomize(app)}
-                                className="kiln-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[10.5px] font-semibold disabled:opacity-60"
+                                className="fictil-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[10.5px] font-semibold disabled:opacity-60"
                               >
                                 <SparkIcon className="h-3 w-3 shrink-0" />
                                 <span>{t("pill.apps.customize")}</span>
@@ -1343,8 +1343,8 @@ export function PillView() {
                                 disabled={busy}
                                 aria-label={`${t("pill.apps.stop")} ${app.name}`}
                                 onClick={() => void handleStop(app)}
-                                className="kiln-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
-                                style={{ color: "var(--kiln-danger)" }}
+                                className="fictil-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
+                                style={{ color: "var(--fictil-danger)" }}
                               >
                                 <StopIcon className="h-3 w-3" />
                               </button>
@@ -1358,8 +1358,8 @@ export function PillView() {
                                   aria-label={t("widgets.actions.pinToDesktop")}
                                   title={t("widgets.actions.pinToDesktop")}
                                   onClick={() => void handleToggleWidget(app)}
-                                  className="kiln-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
-                                  style={{ color: "var(--kiln-accent)" }}
+                                  className="fictil-glass-btn inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-60"
+                                  style={{ color: "var(--fictil-accent)" }}
                                 >
                                   <PinIcon className="h-3 w-3" />
                                 </button>
@@ -1368,7 +1368,7 @@ export function PillView() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleLaunchOrFocus(app)}
-                                className="kiln-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
+                                className="fictil-glass-btn-accent inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
                               >
                                 <PlayIcon className="h-2.5 w-2.5 shrink-0" />
                                 <span>{t("pill.apps.launch")}</span>
@@ -1391,13 +1391,13 @@ export function PillView() {
                     className="mt-auto flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-[11px]"
                     style={{
                       backgroundColor:
-                        "color-mix(in oklab, var(--kiln-surface) 38%, transparent)",
-                      color: "var(--kiln-ink-muted)",
+                        "color-mix(in oklab, var(--fictil-surface) 38%, transparent)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     <SparkIcon
                       className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: "var(--kiln-accent)" }}
+                      style={{ color: "var(--fictil-accent)" }}
                     />
                     <span>
                       {t("pill.tips.quickHint", { hotkey: pillState.hotkey })}
@@ -1413,16 +1413,16 @@ export function PillView() {
           className="flex shrink-0 items-center justify-between gap-2 border-t px-3.5 py-2"
           style={{
             borderColor:
-              "color-mix(in oklab, var(--kiln-border-tint) 26%, transparent)",
+              "color-mix(in oklab, var(--fictil-border-tint) 26%, transparent)",
             backgroundColor:
-              "color-mix(in oklab, var(--kiln-surface) 44%, transparent)",
+              "color-mix(in oklab, var(--fictil-surface) 44%, transparent)",
           }}
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => void showStudioWindow("open-recipes")}
-              className="kiln-glass-btn-accent inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              className="fictil-glass-btn-accent inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
             >
               <SparkIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{t("pill.footer.recipes")}</span>
@@ -1431,7 +1431,7 @@ export function PillView() {
             <button
               type="button"
               onClick={() => void showStudioWindow("open-import")}
-              className="kiln-glass-btn inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              className="fictil-glass-btn inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
             >
               <PlusIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{t("pill.footer.import")}</span>
@@ -1440,7 +1440,7 @@ export function PillView() {
             <button
               type="button"
               onClick={() => void showStudioWindow(null)}
-              className="kiln-glass-btn inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              className="fictil-glass-btn inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
             >
               <LaunchIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{t("pill.footer.studio")}</span>
@@ -1450,8 +1450,8 @@ export function PillView() {
           <button
             type="button"
             onClick={() => void handleCollapse()}
-            className="kiln-glass-btn inline-flex min-h-7 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium"
-            style={{ color: "var(--kiln-ink-muted)" }}
+            className="fictil-glass-btn inline-flex min-h-7 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+            style={{ color: "var(--fictil-ink-muted)" }}
           >
             <span>{t("pill.footer.collapse")}</span>
             <kbd
@@ -1459,7 +1459,7 @@ export function PillView() {
               className="font-mono-tech rounded border px-1 text-[9px] leading-tight"
               style={{
                 borderColor:
-                  "color-mix(in oklab, var(--kiln-border-tint) 40%, transparent)",
+                  "color-mix(in oklab, var(--fictil-border-tint) 40%, transparent)",
               }}
             >
               {t("pill.footer.escHint")}

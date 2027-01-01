@@ -1,4 +1,4 @@
-"""Minimal AppKiln Python GUI starter.
+"""Minimal Fictil Python GUI starter.
 
 Uses `customtkinter` when available and gracefully falls back to stdlib
 `tkinter` so the starter runs instantly offline with zero extra wheels.
@@ -44,7 +44,7 @@ def run_customtkinter() -> None:
 
     ctk.CTkLabel(
         app,
-        text="Running with CustomTkinter. Customize this window with AppKiln.",
+        text="Running with CustomTkinter. Customize this window with Fictil.",
     ).pack(pady=(0, 24))
 
     label = ctk.CTkLabel(app, text=f"Count: {state['count']}")

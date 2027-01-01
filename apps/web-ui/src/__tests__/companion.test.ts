@@ -11,8 +11,8 @@ import {
   normalizeAnnotationBox,
   parseCompanionParams,
   stripDataUrlPrefix,
-} from "../lib/kilnApi";
-import type { AiConfig, PickedElementInfo, Settings } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { AiConfig, PickedElementInfo, Settings } from "../lib/fictilApi";
 
 function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -31,7 +31,7 @@ function makePickedElement(overrides: Partial<PickedElementInfo> = {}): PickedEl
     rect: { x: 12, y: 24, width: 120, height: 40 },
     computed_style: { color: "rgb(255, 255, 255)" },
     framework_hint: "react",
-    page_url: "http://demo.kiln.local/",
+    page_url: "http://demo.fictil.local/",
     ...overrides,
   };
 }

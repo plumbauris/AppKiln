@@ -7,7 +7,7 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   FolderIcon,
-  KilnMark,
+  FictilMark,
   RefreshIcon,
   ShieldCheckIcon,
 } from "./Icons";
@@ -25,11 +25,11 @@ import {
   installDownloadedUpdate,
   isDesktopRuntime,
   openExternalUrl,
-  openKilnRootDir,
+  openFictilRootDir,
   revealUpdateInstaller,
   saveSettings,
   skipUpdateVersion,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AppMeta,
   DaemonStatus,
@@ -37,7 +37,7 @@ import type {
   Settings,
   UpdateChannel,
   UpdateStateSnapshot,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 export interface AboutSettingsSectionProps {
   appMeta: AppMeta | null;
@@ -54,10 +54,10 @@ export interface AboutSettingsSectionProps {
 const SWITCH_ATTRS = { switch: "" } as Record<string, string>;
 
 const FALLBACK_URLS = {
-  repoUrl: "https://github.com/plumbauris/AppKiln",
-  releasesUrl: "https://github.com/plumbauris/AppKiln/releases",
-  issuesUrl: "https://github.com/plumbauris/AppKiln/issues",
-  licenseUrl: "https://github.com/plumbauris/AppKiln/blob/main/LICENSE",
+  repoUrl: "https://github.com/plumbauris/Fictil",
+  releasesUrl: "https://github.com/plumbauris/Fictil/releases",
+  issuesUrl: "https://github.com/plumbauris/Fictil/issues",
+  licenseUrl: "https://github.com/plumbauris/Fictil/blob/main/LICENSE",
 } as const;
 
 function formatPlatformLabel(platform: string): string {
@@ -193,14 +193,14 @@ export function AboutSettingsSection({
   const toggleBtnStyle = (active: boolean) =>
     active
       ? {
-          backgroundColor: "var(--kiln-accent)",
-          borderColor: "var(--kiln-accent)",
-          color: "var(--kiln-accent-ink)",
+          backgroundColor: "var(--fictil-accent)",
+          borderColor: "var(--fictil-accent)",
+          color: "var(--fictil-accent-ink)",
         }
       : {
-          backgroundColor: "var(--kiln-surface-muted)",
-          borderColor: "var(--kiln-border)",
-          color: "var(--kiln-ink)",
+          backgroundColor: "var(--fictil-surface-muted)",
+          borderColor: "var(--fictil-border)",
+          color: "var(--fictil-ink)",
         };
 
   async function handleCopyDiagnostics() {
@@ -436,7 +436,7 @@ export function AboutSettingsSection({
     setLocalError(null);
     setBusyAction("link");
     try {
-      await openKilnRootDir();
+      await openFictilRootDir();
     } catch (err) {
       if (mountedRef.current) {
         setLocalError(extractErrorMessage(err));
@@ -482,9 +482,9 @@ export function AboutSettingsSection({
           role="alert"
           className="flex items-start gap-2 rounded-2xl border px-4 py-3 text-xs"
           style={{
-            backgroundColor: "var(--kiln-danger-soft)",
-            borderColor: "var(--kiln-danger)",
-            color: "var(--kiln-danger)",
+            backgroundColor: "var(--fictil-danger-soft)",
+            borderColor: "var(--fictil-danger)",
+            color: "var(--fictil-danger)",
           }}
         >
           <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -493,10 +493,10 @@ export function AboutSettingsSection({
       )}
 
       {/* Card 1: Product & Environment Overview */}
-      <section className="kiln-surface-elevated rounded-2xl p-5">
+      <section className="fictil-surface-elevated rounded-2xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3.5">
-            <KilnMark className="h-11 w-11 shrink-0" />
+            <FictilMark className="h-11 w-11 shrink-0" />
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold tracking-tight">
@@ -508,9 +508,9 @@ export function AboutSettingsSection({
                   })}
                   className="font-mono-tech inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
                   style={{
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    borderColor: "var(--kiln-border)",
-                    color: "var(--kiln-ink)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    borderColor: "var(--fictil-border)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   v{currentVersion}
@@ -523,12 +523,12 @@ export function AboutSettingsSection({
                   style={{
                     backgroundColor:
                       activeChannel === "preview"
-                        ? "var(--kiln-amber-soft)"
-                        : "var(--kiln-accent-soft)",
+                        ? "var(--fictil-amber-soft)"
+                        : "var(--fictil-accent-soft)",
                     color:
                       activeChannel === "preview"
-                        ? "var(--kiln-amber)"
-                        : "var(--kiln-accent)",
+                        ? "var(--fictil-amber)"
+                        : "var(--fictil-accent)",
                   }}
                 >
                   {t(`about.channels.${activeChannel}`)}
@@ -536,13 +536,13 @@ export function AboutSettingsSection({
               </div>
               <p
                 className="text-xs leading-relaxed"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("about.overview.tagline")}
               </p>
               <p
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 <span>
                   {t("about.overview.metaLine", {
@@ -556,8 +556,8 @@ export function AboutSettingsSection({
                   className="font-semibold"
                   style={{
                     color: daemonHealthy
-                      ? "var(--kiln-sage)"
-                      : "var(--kiln-danger)",
+                      ? "var(--fictil-sage)"
+                      : "var(--fictil-danger)",
                   }}
                 >
                   {daemonHealthy
@@ -572,12 +572,12 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={() => void handleCopyDiagnostics()}
-              className="kiln-glass-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+              className="fictil-glass-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
               style={
                 copiedDiagnostics
                   ? {
-                      borderColor: "var(--kiln-sage)",
-                      color: "var(--kiln-sage)",
+                      borderColor: "var(--fictil-sage)",
+                      color: "var(--fictil-sage)",
                     }
                   : undefined
               }
@@ -601,7 +601,7 @@ export function AboutSettingsSection({
       </section>
 
       {/* Card 2: Dual-Channel Software Update Center */}
-      <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+      <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold">{t("about.updates.title")}</h2>
           <button
@@ -615,9 +615,9 @@ export function AboutSettingsSection({
             onClick={() => void handleCheckUpdates()}
             className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
-              color: "var(--kiln-ink)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
+              color: "var(--fictil-ink)",
             }}
           >
             <RefreshIcon
@@ -634,8 +634,8 @@ export function AboutSettingsSection({
         <label
           className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border p-3.5"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-bg)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-bg)",
           }}
         >
           <span className="min-w-0">
@@ -645,7 +645,7 @@ export function AboutSettingsSection({
             <span
               id={autoCheckHintId}
               className="mt-0.5 block text-[11px] leading-relaxed"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               {t("about.updates.autoCheckHint")}
             </span>
@@ -656,7 +656,7 @@ export function AboutSettingsSection({
             disabled={savingPrefs}
             aria-describedby={autoCheckHintId}
             onChange={(e) => void handleAutoUpdateToggle(e.target.checked)}
-            className="kiln-switch mt-0.5"
+            className="fictil-switch mt-0.5"
             {...SWITCH_ATTRS}
           />
         </label>
@@ -665,7 +665,7 @@ export function AboutSettingsSection({
           <fieldset className="border-0 p-0">
             <legend
               className="mb-1.5 text-xs font-semibold"
-              style={{ color: "var(--kiln-ink)" }}
+              style={{ color: "var(--fictil-ink)" }}
             >
               {t("about.channels.legend")}
             </legend>
@@ -697,7 +697,7 @@ export function AboutSettingsSection({
           <p
             id={channelDescId}
             className="text-[11px] leading-relaxed"
-            style={{ color: "var(--kiln-ink-muted)" }}
+            style={{ color: "var(--fictil-ink-muted)" }}
           >
             {activeChannel === "preview"
               ? t("about.channels.previewDesc")
@@ -709,8 +709,8 @@ export function AboutSettingsSection({
         <div
           className="space-y-3 rounded-xl border p-4"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-bg)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-bg)",
           }}
         >
           {(updateStatus === "idle" || updateStatus === "up_to_date") && (
@@ -718,7 +718,7 @@ export function AboutSettingsSection({
               <div
                 aria-live="polite"
                 className="flex flex-wrap items-center gap-2 text-xs font-semibold"
-                style={{ color: "var(--kiln-sage)" }}
+                style={{ color: "var(--fictil-sage)" }}
               >
                 <CheckIcon className="h-4 w-4 shrink-0" />
                 <span>
@@ -728,14 +728,14 @@ export function AboutSettingsSection({
               {updateState?.noReleasesForChannel && (
                 <p
                   className="text-[11px] leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("about.updates.noReleasesForChannel")}
                 </p>
               )}
               <p
                 className="text-[11px]"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {lastCheckedFormatted
                   ? t("about.updates.lastChecked", {
@@ -745,7 +745,7 @@ export function AboutSettingsSection({
               </p>
               {skippedVersion && (
                 <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                  <span style={{ color: "var(--kiln-ink-muted)" }}>
+                  <span style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("about.updates.skippedNotice", {
                       version: skippedVersion,
                     })}
@@ -755,7 +755,7 @@ export function AboutSettingsSection({
                     disabled={busyAction === "skip"}
                     onClick={() => void handleSkipVersion(null)}
                     className="font-semibold underline underline-offset-2 disabled:opacity-60"
-                    style={{ color: "var(--kiln-accent)" }}
+                    style={{ color: "var(--fictil-accent)" }}
                   >
                     {t("about.updates.resumeReminder")}
                   </button>
@@ -768,11 +768,11 @@ export function AboutSettingsSection({
             <div
               aria-live="polite"
               className="flex items-center gap-2 text-xs font-medium"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               <RefreshIcon
                 className="h-4 w-4 shrink-0 motion-safe:animate-spin"
-                style={{ color: "var(--kiln-accent)" }}
+                style={{ color: "var(--fictil-accent)" }}
               />
               <span>{t("about.updates.checking")}</span>
             </div>
@@ -792,8 +792,8 @@ export function AboutSettingsSection({
                     <span
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-amber-soft)",
-                        color: "var(--kiln-amber)",
+                        backgroundColor: "var(--fictil-amber-soft)",
+                        color: "var(--fictil-amber)",
                       }}
                     >
                       {t("about.channels.prereleaseBadge")}
@@ -803,8 +803,8 @@ export function AboutSettingsSection({
                     <span
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {t("about.updates.skippedBadge")}
@@ -814,7 +814,7 @@ export function AboutSettingsSection({
                 {publishedFormatted && (
                   <span
                     className="text-[11px]"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     {t("about.updates.publishedAt", {
                       date: publishedFormatted,
@@ -824,11 +824,11 @@ export function AboutSettingsSection({
               </div>
 
               <div
-                className="kiln-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-xs leading-relaxed"
+                className="fictil-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-xs leading-relaxed"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-ink)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-ink)",
                 }}
               >
                 {availableRelease.notes.trim() ||
@@ -843,8 +843,8 @@ export function AboutSettingsSection({
                     onClick={() => void handleDownloadUpdate()}
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }}
                   >
                     <DownloadIcon className="h-3.5 w-3.5 shrink-0" />
@@ -868,8 +868,8 @@ export function AboutSettingsSection({
                     }
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }}
                   >
                     <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0" />
@@ -882,7 +882,7 @@ export function AboutSettingsSection({
                     type="button"
                     disabled={busyAction === "skip"}
                     onClick={() => void handleSkipVersion(null)}
-                    className="kiln-glass-btn min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+                    className="fictil-glass-btn min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
                   >
                     {t("about.updates.resumeReminder")}
                   </button>
@@ -893,7 +893,7 @@ export function AboutSettingsSection({
                     onClick={() =>
                       void handleSkipVersion(availableRelease.version)
                     }
-                    className="kiln-glass-btn min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+                    className="fictil-glass-btn min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
                   >
                     {t("about.updates.skipVersion")}
                   </button>
@@ -906,8 +906,8 @@ export function AboutSettingsSection({
                     onClick={() =>
                       void handleOpenUrl(availableRelease.htmlUrl || releasesUrl)
                     }
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:opacity-60"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)] disabled:opacity-60"
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t("about.updates.viewOnGitHub")}</span>
@@ -929,7 +929,7 @@ export function AboutSettingsSection({
                 </span>
                 <span
                   className="font-mono-tech text-[11px]"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {progressPercent !== null ? `${progressPercent}% · ` : ""}
                   {formatByteProgress(
@@ -947,8 +947,8 @@ export function AboutSettingsSection({
                 aria-valuenow={progressPercent ?? undefined}
                 className="h-2.5 w-full overflow-hidden rounded-full border"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface-muted)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
                 }}
               >
                 <div
@@ -958,7 +958,7 @@ export function AboutSettingsSection({
                   style={{
                     width:
                       progressPercent !== null ? `${progressPercent}%` : undefined,
-                    backgroundColor: "var(--kiln-accent)",
+                    backgroundColor: "var(--fictil-accent)",
                   }}
                 />
               </div>
@@ -968,7 +968,7 @@ export function AboutSettingsSection({
                   type="button"
                   disabled={busyAction === "cancel"}
                   onClick={() => void handleCancelDownload()}
-                  className="kiln-glass-btn min-h-8 rounded-xl px-3 py-1 text-xs font-semibold disabled:opacity-60"
+                  className="fictil-glass-btn min-h-8 rounded-xl px-3 py-1 text-xs font-semibold disabled:opacity-60"
                 >
                   {t("about.updates.cancelDownload")}
                 </button>
@@ -982,7 +982,7 @@ export function AboutSettingsSection({
                 <div
                   aria-live="polite"
                   className="flex items-center gap-2 text-xs font-semibold"
-                  style={{ color: "var(--kiln-sage)" }}
+                  style={{ color: "var(--fictil-sage)" }}
                 >
                   <CheckIcon className="h-4 w-4 shrink-0" />
                   <span>
@@ -996,8 +996,8 @@ export function AboutSettingsSection({
                   <span
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     style={{
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      color: "var(--fictil-sage)",
                     }}
                   >
                     <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1007,8 +1007,8 @@ export function AboutSettingsSection({
                   <span
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     style={{
-                      backgroundColor: "var(--kiln-amber-soft)",
-                      color: "var(--kiln-amber)",
+                      backgroundColor: "var(--fictil-amber-soft)",
+                      color: "var(--fictil-amber)",
                     }}
                   >
                     <AlertIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1022,9 +1022,9 @@ export function AboutSettingsSection({
                   role="alert"
                   className="space-y-2.5 rounded-xl border p-3 text-xs"
                   style={{
-                    backgroundColor: "var(--kiln-amber-soft)",
-                    borderColor: "var(--kiln-amber)",
-                    color: "var(--kiln-ink)",
+                    backgroundColor: "var(--fictil-amber-soft)",
+                    borderColor: "var(--fictil-amber)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   <p className="leading-relaxed">
@@ -1046,8 +1046,8 @@ export function AboutSettingsSection({
                       onClick={() => void handleInstall(true)}
                       className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold transition disabled:opacity-60"
                       style={{
-                        backgroundColor: "var(--kiln-accent)",
-                        color: "var(--kiln-accent-ink)",
+                        backgroundColor: "var(--fictil-accent)",
+                        color: "var(--fictil-accent-ink)",
                       }}
                     >
                       {t("about.updates.confirmStopAndInstall")}
@@ -1056,7 +1056,7 @@ export function AboutSettingsSection({
                       type="button"
                       disabled={busyAction === "install"}
                       onClick={() => setRunningAppsConfirm(null)}
-                      className="kiln-glass-btn min-h-8 rounded-lg px-3 py-1 text-xs font-semibold disabled:opacity-60"
+                      className="fictil-glass-btn min-h-8 rounded-lg px-3 py-1 text-xs font-semibold disabled:opacity-60"
                     >
                       {t("common.cancel")}
                     </button>
@@ -1071,8 +1071,8 @@ export function AboutSettingsSection({
                   onClick={() => void handleInstall(false)}
                   className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                   style={{
-                    backgroundColor: "var(--kiln-accent)",
-                    color: "var(--kiln-accent-ink)",
+                    backgroundColor: "var(--fictil-accent)",
+                    color: "var(--fictil-accent-ink)",
                   }}
                 >
                   <RefreshIcon
@@ -1092,7 +1092,7 @@ export function AboutSettingsSection({
                   onClick={() =>
                     void handleRevealInstaller(downloadedUpdate.filePath)
                   }
-                  className="kiln-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+                  className="fictil-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
                 >
                   <FolderIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("about.updates.revealInstaller")}</span>
@@ -1106,9 +1106,9 @@ export function AboutSettingsSection({
               role="alert"
               className="space-y-3 rounded-xl border p-3.5 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <div className="flex items-start gap-2">
@@ -1129,9 +1129,9 @@ export function AboutSettingsSection({
                   onClick={() => void handleCheckUpdates()}
                   className="min-h-8 rounded-lg border px-3 py-1 text-xs font-semibold transition disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-danger)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-danger)",
+                    borderColor: "var(--fictil-danger)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-danger)",
                   }}
                 >
                   {t("about.updates.retryCheck")}
@@ -1142,9 +1142,9 @@ export function AboutSettingsSection({
                   onClick={() => void handleOpenUrl(releasesUrl)}
                   className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1157,12 +1157,12 @@ export function AboutSettingsSection({
       </section>
 
       {/* Card 3: Project Links & Local Data Directory */}
-      <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+      <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
         <div>
           <h2 className="text-sm font-semibold">{t("about.resources.title")}</h2>
           <p
             className="mt-0.5 text-xs"
-            style={{ color: "var(--kiln-ink-muted)" }}
+            style={{ color: "var(--fictil-ink-muted)" }}
           >
             {t("about.resources.subtitle")}
           </p>
@@ -1185,7 +1185,7 @@ export function AboutSettingsSection({
               type="button"
               disabled={busyAction === "link"}
               onClick={() => void handleOpenUrl(item.url)}
-              className="kiln-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+              className="fictil-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
             >
               <span>{item.label}</span>
               <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />
@@ -1195,28 +1195,28 @@ export function AboutSettingsSection({
 
         <div
           className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"
-          style={{ borderColor: "var(--kiln-border)" }}
+          style={{ borderColor: "var(--fictil-border)" }}
         >
           <div className="min-w-0 flex-1 space-y-1">
             <p
               className="text-xs font-semibold"
-              style={{ color: "var(--kiln-ink)" }}
+              style={{ color: "var(--fictil-ink)" }}
             >
               {t("about.resources.dataDirLabel")}
             </p>
             <p
               className="font-mono-tech truncate text-xs"
-              style={{ color: "var(--kiln-ink-muted)" }}
-              title={status.kiln_root ?? undefined}
+              style={{ color: "var(--fictil-ink-muted)" }}
+              title={status.fictil_root ?? undefined}
             >
-              {status.kiln_root ?? t("about.resources.dataDirUnconfigured")}
+              {status.fictil_root ?? t("about.resources.dataDirUnconfigured")}
             </p>
           </div>
           <button
             type="button"
-            disabled={!status.kiln_root || busyAction === "link"}
+            disabled={!status.fictil_root || busyAction === "link"}
             onClick={() => void handleOpenDataDir()}
-            className="kiln-glass-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+            className="fictil-glass-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
           >
             <FolderIcon className="h-3.5 w-3.5 shrink-0" />
             <span>{t("about.resources.openDataDir")}</span>

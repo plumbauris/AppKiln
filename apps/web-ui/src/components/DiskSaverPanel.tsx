@@ -12,8 +12,8 @@ import {
   extractErrorMessage,
   formatBytes,
   runDiskSaver,
-} from "../lib/kilnApi";
-import type { DiskSaverReport, StorageBreakdown } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { DiskSaverReport, StorageBreakdown } from "../lib/fictilApi";
 
 interface DiskSaverPanelProps {
   usage: StorageBreakdown | null;
@@ -24,12 +24,12 @@ interface DiskSaverPanelProps {
 }
 
 const STORAGE_CATEGORIES = [
-  { key: "pnpm_store_bytes", color: "var(--kiln-accent)" },
-  { key: "uv_cache_bytes", color: "var(--kiln-amber)" },
-  { key: "uv_python_bytes", color: "var(--kiln-sage)" },
-  { key: "runtimes_bytes", color: "var(--kiln-border-strong)" },
-  { key: "sandboxes_total_bytes", color: "color-mix(in oklab, var(--kiln-accent) 65%, var(--kiln-ink))" },
-  { key: "temp_bytes", color: "var(--kiln-danger)" },
+  { key: "pnpm_store_bytes", color: "var(--fictil-accent)" },
+  { key: "uv_cache_bytes", color: "var(--fictil-amber)" },
+  { key: "uv_python_bytes", color: "var(--fictil-sage)" },
+  { key: "runtimes_bytes", color: "var(--fictil-border-strong)" },
+  { key: "sandboxes_total_bytes", color: "color-mix(in oklab, var(--fictil-accent) 65%, var(--fictil-ink))" },
+  { key: "temp_bytes", color: "var(--fictil-danger)" },
 ] as const;
 
 export function DiskSaverPanel({
@@ -85,15 +85,15 @@ export function DiskSaverPanel({
     <section
       className="space-y-4 rounded-2xl border p-4 sm:p-5"
       style={{
-        borderColor: "var(--kiln-border)",
-        backgroundColor: "var(--kiln-bg)",
+        borderColor: "var(--fictil-border)",
+        backgroundColor: "var(--fictil-bg)",
       }}
       aria-labelledby="disk-saver-heading"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <HardDriveIcon className="h-4 w-4 shrink-0" style={{ color: "var(--kiln-accent)" }} />
+            <HardDriveIcon className="h-4 w-4 shrink-0" style={{ color: "var(--fictil-accent)" }} />
             <h3 id="disk-saver-heading" className="text-sm font-semibold">
               {t("diskSaver.title")}
             </h3>
@@ -101,15 +101,15 @@ export function DiskSaverPanel({
               <span
                 className="font-mono-tech rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink)",
                 }}
               >
                 {t("diskSaver.totalBadge", { size: formatBytes(usage.total_bytes) })}
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("diskSaver.subtitle")}
           </p>
         </div>
@@ -121,8 +121,8 @@ export function DiskSaverPanel({
             onClick={onRefresh}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             <RefreshIcon className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -135,8 +135,8 @@ export function DiskSaverPanel({
             onClick={() => void handleRunDiskSaver()}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {cleaning ? (
@@ -155,7 +155,7 @@ export function DiskSaverPanel({
           <p
             role="alert"
             className="flex items-start gap-1.5 text-xs font-medium"
-            style={{ color: "var(--kiln-danger)" }}
+            style={{ color: "var(--fictil-danger)" }}
           >
             <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span className="break-words">{cleanError ?? error}</span>
@@ -169,12 +169,12 @@ export function DiskSaverPanel({
           role="status"
           className="space-y-2 rounded-xl border p-3.5 text-xs"
           style={{
-            borderColor: "var(--kiln-sage)",
-            backgroundColor: "var(--kiln-sage-soft)",
+            borderColor: "var(--fictil-sage)",
+            backgroundColor: "var(--fictil-sage-soft)",
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--kiln-sage)" }}>
+            <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--fictil-sage)" }}>
               <CheckIcon className="h-4 w-4 shrink-0" />
               <span>
                 {t("diskSaver.report.reclaimedTitle", {
@@ -182,7 +182,7 @@ export function DiskSaverPanel({
                 })}
               </span>
             </div>
-            <span className="font-mono-tech text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+            <span className="font-mono-tech text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
               {formatBytes(report.before_bytes)} → {formatBytes(report.after_bytes)}
             </span>
           </div>
@@ -191,8 +191,8 @@ export function DiskSaverPanel({
             <span
               className="rounded-full px-2 py-0.5 text-[11px] font-medium"
               style={{
-                backgroundColor: "var(--kiln-surface)",
-                color: report.pnpm_pruned ? "var(--kiln-sage)" : "var(--kiln-ink-muted)",
+                backgroundColor: "var(--fictil-surface)",
+                color: report.pnpm_pruned ? "var(--fictil-sage)" : "var(--fictil-ink-muted)",
               }}
             >
               {report.pnpm_pruned
@@ -202,8 +202,8 @@ export function DiskSaverPanel({
             <span
               className="rounded-full px-2 py-0.5 text-[11px] font-medium"
               style={{
-                backgroundColor: "var(--kiln-surface)",
-                color: report.uv_pruned ? "var(--kiln-sage)" : "var(--kiln-ink-muted)",
+                backgroundColor: "var(--fictil-surface)",
+                color: report.uv_pruned ? "var(--fictil-sage)" : "var(--fictil-ink-muted)",
               }}
             >
               {report.uv_pruned
@@ -213,8 +213,8 @@ export function DiskSaverPanel({
             <span
               className="font-mono-tech rounded-full px-2 py-0.5 text-[11px] font-medium"
               style={{
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-ink-muted)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-ink-muted)",
               }}
             >
               {t("diskSaver.report.tempCleaned", {
@@ -227,12 +227,12 @@ export function DiskSaverPanel({
             <div
               className="space-y-1 rounded-lg border px-3 py-2 text-[11px]"
               style={{
-                borderColor: "var(--kiln-amber)",
-                backgroundColor: "var(--kiln-amber-soft)",
-                color: "var(--kiln-ink)",
+                borderColor: "var(--fictil-amber)",
+                backgroundColor: "var(--fictil-amber-soft)",
+                color: "var(--fictil-ink)",
               }}
             >
-              <p className="font-semibold" style={{ color: "var(--kiln-amber)" }}>
+              <p className="font-semibold" style={{ color: "var(--fictil-amber)" }}>
                 {t("diskSaver.report.warningsTitle")}
               </p>
               <ul className="list-disc space-y-0.5 ps-4">
@@ -252,12 +252,12 @@ export function DiskSaverPanel({
         <div
           className="flex items-center gap-2 rounded-xl border px-4 py-6 text-xs"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface)",
-            color: "var(--kiln-ink-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface)",
+            color: "var(--fictil-ink-muted)",
           }}
         >
-          <RefreshIcon className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--kiln-accent)" }} />
+          <RefreshIcon className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--fictil-accent)" }} />
           <span>{t("diskSaver.loading")}</span>
         </div>
       ) : usage && categoryBytes ? (
@@ -265,7 +265,7 @@ export function DiskSaverPanel({
           {totalBytes > 0 && (
             <div
               className="flex h-2.5 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+              style={{ backgroundColor: "var(--fictil-surface-muted)" }}
               aria-hidden="true"
             >
               {STORAGE_CATEGORIES.map((cat) => {
@@ -296,8 +296,8 @@ export function DiskSaverPanel({
                   key={cat.key}
                   className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs"
                   style={{
-                    borderColor: "var(--kiln-border)",
-                    backgroundColor: "var(--kiln-surface)",
+                    borderColor: "var(--fictil-border)",
+                    backgroundColor: "var(--fictil-surface)",
                   }}
                 >
                   <dt className="flex min-w-0 items-center gap-2">
@@ -306,7 +306,7 @@ export function DiskSaverPanel({
                       style={{ backgroundColor: cat.color }}
                       aria-hidden="true"
                     />
-                    <span className="truncate" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <span className="truncate" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t(`diskSaver.categories.${cat.key}`)}
                     </span>
                   </dt>
@@ -315,7 +315,7 @@ export function DiskSaverPanel({
                     {totalBytes > 0 && value > 0 && (
                       <span
                         className="ms-1 text-[10px] font-normal"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {pct}%
                       </span>
@@ -327,7 +327,7 @@ export function DiskSaverPanel({
           </dl>
         </div>
       ) : (
-        <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+        <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
           {t("diskSaver.empty")}
         </p>
       )}

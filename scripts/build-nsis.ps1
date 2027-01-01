@@ -6,12 +6,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$StudioDir = Join-Path $RepoRoot 'apps\appkiln-studio'
+$StudioDir = Join-Path $RepoRoot 'apps\fictil-studio'
 $StageDir = Join-Path $StudioDir 'bin'
 $ReleaseDir = Join-Path $RepoRoot 'target\release'
 $NsisDir = Join-Path $ReleaseDir 'bundle\nsis'
 $TargetTriple = 'x86_64-pc-windows-msvc'
-$Sidecars = @('appkilnd', 'appkiln-runner', 'appkiln-launcher')
+$Sidecars = @('fictild', 'fictil-runner', 'fictil-launcher')
 $TauriCli = Join-Path $RepoRoot 'apps\web-ui\node_modules\.bin\tauri.cmd'
 
 $RootPushed = $false
@@ -28,7 +28,7 @@ try {
     }
 
     Write-Host '[2/4] Building release sidecar binaries...'
-    & cargo build --release -p appkilnd -p appkiln-runner -p appkiln-launcher
+    & cargo build --release -p fictild -p fictil-runner -p fictil-launcher
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release for sidecars failed with exit code $LASTEXITCODE"
     }

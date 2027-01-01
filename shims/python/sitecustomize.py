@@ -1,10 +1,10 @@
-"""AppKiln pure-Python path redirection shim (zero DLL injection)."""
+"""Fictil pure-Python path redirection shim (zero DLL injection)."""
 
 import os
 import sys
 
 try:
-    _DATA_DIR = os.environ.get("APPKILN_DATA_DIR", "").strip()
+    _DATA_DIR = os.environ.get("FICTIL_DATA_DIR", "").strip()
     if _DATA_DIR:
         _PLATFORM_DIRS = {
             "user_data_dir": "data",
@@ -72,7 +72,7 @@ try:
             def __getattr__(self, name):
                 return getattr(self._loader, name)
 
-        class _KilnImportHook:
+        class _FictilImportHook:
             def __init__(self):
                 self._active = set()
 
@@ -93,6 +93,6 @@ try:
                 finally:
                     self._active.discard(fullname)
 
-        sys.meta_path.insert(0, _KilnImportHook())
+        sys.meta_path.insert(0, _FictilImportHook())
 except Exception:
     pass

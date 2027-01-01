@@ -35,7 +35,7 @@ import {
   refreshWallpaperTheme,
   saveSettings,
   setAutostart,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AppMeta,
   DaemonStatus,
@@ -49,7 +49,7 @@ import type {
   ThemeMode,
   ThemeTokensResponse,
   UpdateStateSnapshot,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import {
   DEFAULT_BORDER_WIDTH_PX,
   DEFAULT_PILL_HOTKEY,
@@ -566,24 +566,24 @@ export function SettingsView({
   const toggleBtnStyle = (active: boolean) =>
     active
       ? {
-          backgroundColor: "var(--kiln-accent)",
-          borderColor: "var(--kiln-accent)",
-          color: "var(--kiln-accent-ink)",
+          backgroundColor: "var(--fictil-accent)",
+          borderColor: "var(--fictil-accent)",
+          color: "var(--fictil-accent-ink)",
         }
       : {
-          backgroundColor: "var(--kiln-surface-muted)",
-          borderColor: "var(--kiln-border)",
-          color: "var(--kiln-ink)",
+          backgroundColor: "var(--fictil-surface-muted)",
+          borderColor: "var(--fictil-border)",
+          color: "var(--fictil-ink)",
         };
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
       {/* Left Navigation Rail */}
       <aside
-        className="kiln-scroll w-52 shrink-0 overflow-y-auto border-r p-3 sm:w-56"
+        className="fictil-scroll w-52 shrink-0 overflow-y-auto border-r p-3 sm:w-56"
         style={{
-          borderColor: "var(--kiln-border)",
-          backgroundColor: "color-mix(in oklab, var(--kiln-surface) 64%, var(--kiln-bg))",
+          borderColor: "var(--fictil-border)",
+          backgroundColor: "color-mix(in oklab, var(--fictil-surface) 64%, var(--fictil-bg))",
         }}
       >
         <nav aria-label={t("settings.navAria")} className="space-y-1">
@@ -600,18 +600,18 @@ export function SettingsView({
                 className={`flex min-h-10 w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-sm transition ${
                   active
                     ? "font-semibold"
-                    : "bg-transparent font-medium hover:bg-[var(--kiln-surface-muted)]"
+                    : "bg-transparent font-medium hover:bg-[var(--fictil-surface-muted)]"
                 }`}
                 style={
                   active
                     ? {
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        borderColor: "color-mix(in oklab, var(--kiln-accent) 26%, transparent)",
-                        color: "var(--kiln-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        borderColor: "color-mix(in oklab, var(--fictil-accent) 26%, transparent)",
+                        color: "var(--fictil-accent)",
                       }
                     : {
                         borderColor: "transparent",
-                        color: "var(--kiln-ink)",
+                        color: "var(--fictil-ink)",
                       }
                 }
               >
@@ -623,7 +623,7 @@ export function SettingsView({
                     aria-label={t("settings.aiNotConfiguredAria")}
                     className="ms-auto h-2 w-2 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: "var(--kiln-amber)",
+                      backgroundColor: "var(--fictil-amber)",
                       forcedColorAdjust: "none",
                     }}
                   />
@@ -634,7 +634,7 @@ export function SettingsView({
                     aria-label={t("settings.updateAvailableAria")}
                     className="ms-auto h-2 w-2 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
+                      backgroundColor: "var(--fictil-accent)",
                       forcedColorAdjust: "none",
                     }}
                   />
@@ -648,7 +648,7 @@ export function SettingsView({
       {/* Right Content Pane */}
       <div
         ref={contentScrollRef}
-        className="kiln-scroll min-h-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8"
+        className="fictil-scroll min-h-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8"
       >
         <div
           className={`mx-auto space-y-5 ${
@@ -659,7 +659,7 @@ export function SettingsView({
             <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
               {t(`settings.sections.${activeSection}.title`)}
             </h1>
-            <p className="text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
               {t(`settings.sections.${activeSection}.subtitle`)}
             </p>
           </div>
@@ -669,9 +669,9 @@ export function SettingsView({
               role="alert"
               className="flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <div className="flex min-w-0 items-start gap-2">
@@ -682,7 +682,7 @@ export function SettingsView({
                 type="button"
                 aria-label={t("common.close")}
                 onClick={() => setActionError(null)}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface)]"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition hover:bg-[var(--fictil-surface)]"
               >
                 <CloseIcon className="h-3.5 w-3.5" />
               </button>
@@ -693,13 +693,13 @@ export function SettingsView({
           {activeSection === "general" && (
             <div className="space-y-4">
               {/* Card 1: Language */}
-              <section className="kiln-surface-elevated space-y-3 rounded-2xl p-5">
+              <section className="fictil-surface-elevated space-y-3 rounded-2xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold">{t("settings.language.title")}</h2>
                     <p
                       className="mt-0.5 text-xs leading-relaxed"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("settings.language.description")}
                     </p>
@@ -735,13 +735,13 @@ export function SettingsView({
               </section>
 
               {/* Card 2: App Default Download Directory */}
-              <section className="kiln-surface-elevated space-y-3 rounded-2xl p-5">
+              <section className="fictil-surface-elevated space-y-3 rounded-2xl p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold">{t("dashboard.downloads.title")}</h2>
                     <p
                       className="mt-0.5 text-xs leading-relaxed"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("dashboard.downloads.description")}
                     </p>
@@ -753,9 +753,9 @@ export function SettingsView({
                       onClick={() => handleSaveDownloadDir(null)}
                       className="rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60"
                       style={{
-                        borderColor: "var(--kiln-border-strong)",
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        borderColor: "var(--fictil-border-strong)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {t("dashboard.downloads.resetDefault")}
@@ -778,7 +778,7 @@ export function SettingsView({
                         handleSaveDownloadDir(downloadDirDraft);
                       }
                     }}
-                    className="kiln-input font-mono-tech min-w-[220px] flex-1 rounded-xl px-3 py-2 text-xs"
+                    className="fictil-input font-mono-tech min-w-[220px] flex-1 rounded-xl px-3 py-2 text-xs"
                   />
                   <button
                     type="button"
@@ -786,8 +786,8 @@ export function SettingsView({
                     onClick={() => void handlePickDownloadDir()}
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
                     style={{
-                      borderColor: "var(--kiln-border-strong)",
-                      backgroundColor: "var(--kiln-surface)",
+                      borderColor: "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
                     }}
                   >
                     <FolderIcon className="h-3.5 w-3.5" />
@@ -802,8 +802,8 @@ export function SettingsView({
                     onClick={() => handleSaveDownloadDir(downloadDirDraft)}
                     className="min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }}
                   >
                     {t("dashboard.downloads.save")}
@@ -812,11 +812,11 @@ export function SettingsView({
               </section>
 
               {/* Card 3: Network & Mirror Acceleration */}
-              <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+              <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold">{t("dashboard.prefs.title")}</h2>
-                    <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <p className="mt-0.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("dashboard.prefs.idlePolicy")}:{" "}
                       <span className="font-mono-tech font-medium">
                         {settings.idleExitSecs}
@@ -828,7 +828,7 @@ export function SettingsView({
 
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <fieldset className="border-0 p-0">
-                    <legend className="mb-1.5 text-xs font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <legend className="mb-1.5 text-xs font-medium" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("dashboard.prefs.mirrorLabel")}
                     </legend>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -852,9 +852,9 @@ export function SettingsView({
                         <span
                           className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            borderColor: "var(--kiln-accent)",
-                            color: "var(--kiln-accent)",
+                            backgroundColor: "var(--fictil-accent-soft)",
+                            borderColor: "var(--fictil-accent)",
+                            color: "var(--fictil-accent)",
                           }}
                         >
                           {t("dashboard.prefs.custom")}
@@ -869,7 +869,7 @@ export function SettingsView({
                       checked={settings.inheritSystemProxy}
                       disabled={savingPrefs}
                       onChange={(e) => handleProxyToggle(e.target.checked)}
-                      className="kiln-switch"
+                      className="fictil-switch"
                       {...SWITCH_ATTRS}
                     />
                     <span>{t("dashboard.prefs.proxyToggle")}</span>
@@ -881,7 +881,7 @@ export function SettingsView({
 
           {/* Section 2: AI Model */}
           {activeSection === "ai" && (
-            <div className="kiln-surface-elevated rounded-2xl p-5 sm:p-6">
+            <div className="fictil-surface-elevated rounded-2xl p-5 sm:p-6">
               <AiProviderForm
                 settings={settings}
                 configuredKeys={configuredSecretKeys}
@@ -895,13 +895,13 @@ export function SettingsView({
           {activeSection === "appearance" && (
             <div className="space-y-4">
               {/* Card 1: Theme Mode & Wallpaper Sampling */}
-              <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+              <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <h2 className="text-sm font-semibold">
                     {t("dashboard.desktop.themeModeLabel")}
                   </h2>
                   {pillState && (
-                    <span className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
+                    <span className="fictil-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
                       {pillState.backdrop_support === "win11_backdrop"
                         ? t("dashboard.desktop.backdropWin11")
                         : t("dashboard.desktop.backdropWin10")}
@@ -942,9 +942,9 @@ export function SettingsView({
                     onClick={() => void handleRefreshWallpaperTheme()}
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                     style={{
-                      borderColor: "var(--kiln-border-strong)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink)",
+                      borderColor: "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink)",
                     }}
                   >
                     <RefreshIcon
@@ -969,7 +969,7 @@ export function SettingsView({
                         className="h-5 w-5 rounded-full border"
                         style={{
                           backgroundColor: themePreview.tokens.accentLight,
-                          borderColor: "var(--kiln-border-strong)",
+                          borderColor: "var(--fictil-border-strong)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -978,7 +978,7 @@ export function SettingsView({
                         className="h-5 w-5 rounded-full border"
                         style={{
                           backgroundColor: themePreview.tokens.accentDark,
-                          borderColor: "var(--kiln-border-strong)",
+                          borderColor: "var(--fictil-border-strong)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -988,17 +988,17 @@ export function SettingsView({
                           className="h-5 w-5 rounded-full border"
                           style={{
                             backgroundColor: `rgb(${themePreview.tokens.sampledRgb.join(", ")})`,
-                            borderColor: "var(--kiln-border-strong)",
+                            borderColor: "var(--fictil-border-strong)",
                             forcedColorAdjust: "none",
                           }}
                         />
                       )}
                     </div>
-                    <span className="kiln-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
+                    <span className="fictil-soft-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
                       {t(`dashboard.desktop.sources.${themePreview.tokens.source}`)}
                     </span>
                     {settings.themeMode === "warm_clay" && (
-                      <span className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                      <span className="text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
                         {t("dashboard.desktop.previewWarmClayNote")}
                       </span>
                     )}
@@ -1006,11 +1006,11 @@ export function SettingsView({
                 )}
               </section>
 
-              {/* Card 2: Kiln Pill & Desktop Behaviors */}
-              <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+              {/* Card 2: Fictil Pill & Desktop Behaviors */}
+              <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
                 <div>
                   <h2 className="text-sm font-semibold">{t("dashboard.desktop.title")}</h2>
-                  <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <p className="mt-0.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("dashboard.desktop.description")}
                   </p>
                 </div>
@@ -1018,7 +1018,7 @@ export function SettingsView({
                 <div className="grid gap-3 md:grid-cols-2">
                   <label
                     className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                    style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+                    style={{ borderColor: "var(--fictil-border)", backgroundColor: "var(--fictil-bg)" }}
                   >
                     <span className="min-w-0">
                       <span className="block text-xs font-semibold">
@@ -1026,7 +1026,7 @@ export function SettingsView({
                       </span>
                       <span
                         className="mt-0.5 block text-[11px]"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {t("dashboard.desktop.pillEnabledHint")}
                       </span>
@@ -1036,14 +1036,14 @@ export function SettingsView({
                       checked={settings.pillEnabled}
                       disabled={savingPrefs}
                       onChange={(e) => handlePillEnabledToggle(e.target.checked)}
-                      className="kiln-switch mt-0.5"
+                      className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
                     />
                   </label>
 
                   <label
                     className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                    style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+                    style={{ borderColor: "var(--fictil-border)", backgroundColor: "var(--fictil-bg)" }}
                   >
                     <span className="min-w-0">
                       <span className="block text-xs font-semibold">
@@ -1051,7 +1051,7 @@ export function SettingsView({
                       </span>
                       <span
                         className="mt-0.5 block text-[11px]"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {t("dashboard.desktop.pillAutoHideHint")}
                       </span>
@@ -1061,14 +1061,14 @@ export function SettingsView({
                       checked={settings.pillAutoHide}
                       disabled={savingPrefs || !settings.pillEnabled}
                       onChange={(e) => handlePillAutoHideToggle(e.target.checked)}
-                      className="kiln-switch mt-0.5"
+                      className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
                     />
                   </label>
 
                   <label
                     className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                    style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+                    style={{ borderColor: "var(--fictil-border)", backgroundColor: "var(--fictil-bg)" }}
                   >
                     <span className="min-w-0">
                       <span className="block text-xs font-semibold">
@@ -1076,7 +1076,7 @@ export function SettingsView({
                       </span>
                       <span
                         className="mt-0.5 block text-[11px]"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {t("dashboard.desktop.autostartHint")}
                       </span>
@@ -1086,14 +1086,14 @@ export function SettingsView({
                       checked={settings.autostartEnabled}
                       disabled={savingPrefs}
                       onChange={(e) => handleAutostartToggle(e.target.checked)}
-                      className="kiln-switch mt-0.5"
+                      className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
                     />
                   </label>
 
                   <label
                     className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5"
-                    style={{ borderColor: "var(--kiln-border)", backgroundColor: "var(--kiln-bg)" }}
+                    style={{ borderColor: "var(--fictil-border)", backgroundColor: "var(--fictil-bg)" }}
                   >
                     <span className="min-w-0">
                       <span className="block text-xs font-semibold">
@@ -1101,7 +1101,7 @@ export function SettingsView({
                       </span>
                       <span
                         className="mt-0.5 block text-[11px]"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {t("dashboard.desktop.autoTileHint")}
                       </span>
@@ -1111,17 +1111,17 @@ export function SettingsView({
                       checked={settings.autoTileCompanion}
                       disabled={savingPrefs}
                       onChange={(e) => handleAutoTileToggle(e.target.checked)}
-                      className="kiln-switch mt-0.5"
+                      className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
                     />
                   </label>
                 </div>
 
-                <div className="space-y-2 border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
+                <div className="space-y-2 border-t pt-4" style={{ borderColor: "var(--fictil-border)" }}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="text-xs font-semibold">{t("dashboard.desktop.hotkeyLabel")}</h3>
-                      <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                      <p className="text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
                         {t("dashboard.desktop.hotkeyHint")}
                       </p>
                     </div>
@@ -1143,16 +1143,16 @@ export function SettingsView({
                         style={
                           recordingHotkey
                             ? {
-                                backgroundColor: "var(--kiln-accent-soft)",
-                                borderColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent)",
+                                backgroundColor: "var(--fictil-accent-soft)",
+                                borderColor: "var(--fictil-accent)",
+                                color: "var(--fictil-accent)",
                                 boxShadow:
-                                  "0 0 0 2px color-mix(in oklab, var(--kiln-accent) 22%, transparent)",
+                                  "0 0 0 2px color-mix(in oklab, var(--fictil-accent) 22%, transparent)",
                               }
                             : {
-                                backgroundColor: "var(--kiln-bg)",
-                                borderColor: "var(--kiln-border-strong)",
-                                color: "var(--kiln-ink)",
+                                backgroundColor: "var(--fictil-bg)",
+                                borderColor: "var(--fictil-border-strong)",
+                                color: "var(--fictil-ink)",
                               }
                         }
                       >
@@ -1161,7 +1161,7 @@ export function SettingsView({
                             <span
                               aria-hidden="true"
                               className="h-2 w-2 rounded-full motion-safe:animate-pulse"
-                              style={{ backgroundColor: "var(--kiln-accent)" }}
+                              style={{ backgroundColor: "var(--fictil-accent)" }}
                             />
                             <span>
                               {heldModifiers.length > 0
@@ -1175,8 +1175,8 @@ export function SettingsView({
                             <span
                               className="rounded px-1.5 py-0.5 font-sans text-[10px] font-medium"
                               style={{
-                                backgroundColor: "var(--kiln-surface-muted)",
-                                color: "var(--kiln-ink-muted)",
+                                backgroundColor: "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
                               }}
                             >
                               {t("dashboard.desktop.hotkeyRecordCta")}
@@ -1195,9 +1195,9 @@ export function SettingsView({
                           }}
                           className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
                           style={{
-                            backgroundColor: "var(--kiln-surface-muted)",
-                            borderColor: "var(--kiln-border)",
-                            color: "var(--kiln-ink)",
+                            backgroundColor: "var(--fictil-surface-muted)",
+                            borderColor: "var(--fictil-border)",
+                            color: "var(--fictil-ink)",
                           }}
                         >
                           {t("common.cancel")}
@@ -1210,9 +1210,9 @@ export function SettingsView({
                             onClick={() => commitPillHotkey(DEFAULT_PILL_HOTKEY)}
                             className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
                             style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              borderColor: "var(--kiln-border)",
-                              color: "var(--kiln-ink-muted)",
+                              backgroundColor: "var(--fictil-surface-muted)",
+                              borderColor: "var(--fictil-border)",
+                              color: "var(--fictil-ink-muted)",
                             }}
                           >
                             {t("dashboard.desktop.hotkeyResetDefault")}
@@ -1223,7 +1223,7 @@ export function SettingsView({
                   </div>
 
                   {recordingHotkey && (
-                    <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <p className="text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("dashboard.desktop.hotkeyRecordingHint")}
                     </p>
                   )}
@@ -1232,7 +1232,7 @@ export function SettingsView({
                     <p
                       role="alert"
                       className="text-xs font-medium"
-                      style={{ color: "var(--kiln-danger)" }}
+                      style={{ color: "var(--fictil-danger)" }}
                     >
                       {hotkeyError}
                     </p>
@@ -1243,9 +1243,9 @@ export function SettingsView({
                       role="alert"
                       className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
                       style={{
-                        backgroundColor: "var(--kiln-amber-soft)",
-                        borderColor: "var(--kiln-amber)",
-                        color: "var(--kiln-amber)",
+                        backgroundColor: "var(--fictil-amber-soft)",
+                        borderColor: "var(--fictil-amber)",
+                        color: "var(--fictil-amber)",
                       }}
                     >
                       <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1260,11 +1260,11 @@ export function SettingsView({
               </section>
 
               {/* Card 3: Sandbox Window Micro-Border */}
-              <section className="kiln-surface-elevated space-y-4 rounded-2xl p-5">
+              <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold">{t("dashboard.border.title")}</h2>
-                    <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <p className="mt-0.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("dashboard.border.description")}
                     </p>
                   </div>
@@ -1275,7 +1275,7 @@ export function SettingsView({
                     disabled={savingPrefs}
                     aria-label={t("dashboard.border.visibleLabel")}
                     onChange={(e) => handleBorderVisibleToggle(e.target.checked)}
-                    className="kiln-switch mt-0.5"
+                    className="fictil-switch mt-0.5"
                     {...SWITCH_ATTRS}
                   />
                 </div>
@@ -1283,13 +1283,13 @@ export function SettingsView({
                 <div
                   className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 transition-opacity"
                   style={{
-                    borderColor: "var(--kiln-border)",
+                    borderColor: "var(--fictil-border)",
                     opacity: settings.borderVisible ? 1 : 0.5,
                   }}
                 >
                   <div className="min-w-0">
                     <h3 className="text-xs font-semibold">{t("dashboard.border.widthLabel")}</h3>
-                    <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <p className="text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t("dashboard.border.widthRangeHint", {
                         min: MIN_BORDER_WIDTH_PX,
                         max: MAX_BORDER_WIDTH_PX,
@@ -1313,7 +1313,7 @@ export function SettingsView({
                       onChange={(e) => scheduleBorderWidthCommit(Number(e.target.value))}
                       onPointerUp={flushPendingBorderWidth}
                       onBlur={flushPendingBorderWidth}
-                      className="kiln-slider w-32 sm:w-36"
+                      className="fictil-slider w-32 sm:w-36"
                       style={
                         {
                           "--attr-min": MIN_BORDER_WIDTH_PX,
@@ -1323,7 +1323,7 @@ export function SettingsView({
                       }
                     />
 
-                    <div className="kiln-stepper-shell inline-flex h-9 items-center rounded-lg px-2.5">
+                    <div className="fictil-stepper-shell inline-flex h-9 items-center rounded-lg px-2.5">
                       <label htmlFor={borderInputId} className="visually-hidden">
                         {t("dashboard.border.widthInputLabel")}
                       </label>
@@ -1338,12 +1338,12 @@ export function SettingsView({
                         onBlur={handleBorderTextCommit}
                         onKeyDown={handleBorderTextKeyDown}
                         className="font-mono-tech h-full w-6 bg-transparent text-right text-xs font-semibold disabled:cursor-not-allowed"
-                        style={{ color: "var(--kiln-ink)" }}
+                        style={{ color: "var(--fictil-ink)" }}
                       />
                       <span
                         aria-hidden="true"
                         className="font-mono-tech pl-1 text-[11px]"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         px
                       </span>
@@ -1356,9 +1356,9 @@ export function SettingsView({
                         onClick={() => commitBorderWidth(DEFAULT_BORDER_WIDTH_PX)}
                         className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50"
                         style={{
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          borderColor: "var(--kiln-border)",
-                          color: "var(--kiln-ink-muted)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          borderColor: "var(--fictil-border)",
+                          color: "var(--fictil-ink-muted)",
                         }}
                       >
                         {t("dashboard.border.resetWidth")}
@@ -1376,7 +1376,7 @@ export function SettingsView({
               <section className="space-y-3">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-sm font-semibold">{t("dashboard.runtimes.title")}</h2>
-                  <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("dashboard.runtimes.subtitle")}
                   </p>
                 </div>
@@ -1387,7 +1387,7 @@ export function SettingsView({
                     return (
                       <article
                         key={rt.kind}
-                        className="kiln-surface-elevated flex flex-col justify-between gap-3 rounded-2xl p-4"
+                        className="fictil-surface-elevated flex flex-col justify-between gap-3 rounded-2xl p-4"
                       >
                         <div>
                           <div className="flex items-start justify-between gap-2">
@@ -1399,12 +1399,12 @@ export function SettingsView({
                               style={
                                 rt.installed
                                   ? {
-                                      backgroundColor: "var(--kiln-sage-soft)",
-                                      color: "var(--kiln-sage)",
+                                      backgroundColor: "var(--fictil-sage-soft)",
+                                      color: "var(--fictil-sage)",
                                     }
                                   : {
-                                      backgroundColor: "var(--kiln-amber-soft)",
-                                      color: "var(--kiln-amber)",
+                                      backgroundColor: "var(--fictil-amber-soft)",
+                                      color: "var(--fictil-amber)",
                                     }
                               }
                             >
@@ -1420,14 +1420,14 @@ export function SettingsView({
                           </div>
                           <dl className="mt-2.5 space-y-1 text-xs">
                             <div className="flex justify-between gap-2">
-                              <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                              <dt style={{ color: "var(--fictil-ink-muted)" }}>
                                 {t("dashboard.runtimes.targetVersion")}
                               </dt>
                               <dd className="font-mono-tech font-medium">{rt.version}</dd>
                             </div>
                             {rt.installed_version && (
                               <div className="flex justify-between gap-2">
-                                <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                                <dt style={{ color: "var(--fictil-ink-muted)" }}>
                                   {t("dashboard.runtimes.installedVersion")}
                                 </dt>
                                 <dd className="font-mono-tech font-medium">
@@ -1442,8 +1442,8 @@ export function SettingsView({
                           <p
                             className="font-mono-tech truncate rounded-lg px-2 py-1 text-[10px]"
                             style={{
-                              backgroundColor: "var(--kiln-surface-muted)",
-                              color: "var(--kiln-ink-muted)",
+                              backgroundColor: "var(--fictil-surface-muted)",
+                              color: "var(--fictil-ink-muted)",
                             }}
                             title={rt.binary_path}
                           >
@@ -1456,8 +1456,8 @@ export function SettingsView({
                               onClick={() => void handleInstallRuntime(rt.kind)}
                               className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                               style={{
-                                backgroundColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent-ink)",
+                                backgroundColor: "var(--fictil-accent)",
+                                color: "var(--fictil-accent-ink)",
                               }}
                             >
                               {isInstalling ? (
@@ -1494,14 +1494,14 @@ export function SettingsView({
             <div className="space-y-4">
               {/* 3-card diagnostic overview grid */}
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-                <section className="kiln-surface-elevated rounded-2xl p-4">
+                <section className="fictil-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold">{t("dashboard.daemonCardTitle")}</h2>
                     <span
                       className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-sage-soft)",
-                        color: "var(--kiln-sage)",
+                        backgroundColor: "var(--fictil-sage-soft)",
+                        color: "var(--fictil-sage)",
                       }}
                     >
                       <CheckIcon className="h-3 w-3" />
@@ -1510,11 +1510,11 @@ export function SettingsView({
                   </div>
                   <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
                     <div>
-                      <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.pidLabel")}</dt>
+                      <dt style={{ color: "var(--fictil-ink-muted)" }}>{t("dashboard.pidLabel")}</dt>
                       <dd className="font-mono-tech mt-0.5 text-sm font-semibold">{status.pid}</dd>
                     </div>
                     <div>
-                      <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                      <dt style={{ color: "var(--fictil-ink-muted)" }}>
                         {t("dashboard.clientsLabel")}
                       </dt>
                       <dd className="font-mono-tech mt-0.5 text-sm font-semibold">
@@ -1522,7 +1522,7 @@ export function SettingsView({
                       </dd>
                     </div>
                     <div>
-                      <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                      <dt style={{ color: "var(--fictil-ink-muted)" }}>
                         {t("dashboard.runningAppsLabel")}
                       </dt>
                       <dd className="font-mono-tech mt-0.5 text-sm font-semibold">
@@ -1530,7 +1530,7 @@ export function SettingsView({
                       </dd>
                     </div>
                     <div>
-                      <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                      <dt style={{ color: "var(--fictil-ink-muted)" }}>
                         {t("dashboard.prefs.idlePolicy")}
                       </dt>
                       <dd className="font-mono-tech mt-0.5 text-sm font-semibold">
@@ -1541,21 +1541,21 @@ export function SettingsView({
                   </dl>
                 </section>
 
-                <section className="kiln-surface-elevated rounded-2xl p-4">
+                <section className="fictil-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center gap-2">
-                    <GlobeIcon className="h-4 w-4 shrink-0" style={{ color: "var(--kiln-accent)" }} />
+                    <GlobeIcon className="h-4 w-4 shrink-0" style={{ color: "var(--fictil-accent)" }} />
                     <h2 className="text-sm font-semibold">{t("dashboard.gatewayCardTitle")}</h2>
                   </div>
                   <dl className="mt-3 space-y-2 text-xs">
                     <div className="flex items-baseline justify-between gap-2">
-                      <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.portLabel")}</dt>
+                      <dt style={{ color: "var(--fictil-ink-muted)" }}>{t("dashboard.portLabel")}</dt>
                       <dd className="font-mono-tech text-sm font-semibold">
                         127.0.0.1:{status.gateway_port}
                       </dd>
                     </div>
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <dt style={{ color: "var(--kiln-ink-muted)" }}>{t("dashboard.pacLabel")}</dt>
+                        <dt style={{ color: "var(--fictil-ink-muted)" }}>{t("dashboard.pacLabel")}</dt>
                         <button
                           type="button"
                           aria-label={
@@ -1566,7 +1566,7 @@ export function SettingsView({
                           onClick={() => void handleCopy(status.pac_url, "pac")}
                           className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium"
                           style={{
-                            color: copiedField === "pac" ? "var(--kiln-sage)" : "var(--kiln-accent)",
+                            color: copiedField === "pac" ? "var(--fictil-sage)" : "var(--fictil-accent)",
                           }}
                         >
                           {copiedField === "pac" ? (
@@ -1579,7 +1579,7 @@ export function SettingsView({
                       </div>
                       <dd
                         className="font-mono-tech mt-1 truncate rounded-lg px-2.5 py-1.5 text-[11px]"
-                        style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+                        style={{ backgroundColor: "var(--fictil-surface-muted)" }}
                         title={status.pac_url}
                       >
                         {status.pac_url}
@@ -1588,16 +1588,16 @@ export function SettingsView({
                   </dl>
                 </section>
 
-                <section className="kiln-surface-elevated rounded-2xl p-4">
+                <section className="fictil-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <FolderIcon
                         className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--kiln-accent)" }}
+                        style={{ color: "var(--fictil-accent)" }}
                       />
                       <h2 className="truncate text-sm font-semibold">{t("dashboard.rootCardTitle")}</h2>
                     </div>
-                    {status.kiln_root && (
+                    {status.fictil_root && (
                       <button
                         type="button"
                         aria-label={
@@ -1605,11 +1605,11 @@ export function SettingsView({
                             ? `${t("common.copied")} ${t("dashboard.rootCardTitle")}`
                             : `${t("common.copy")} ${t("dashboard.rootCardTitle")}`
                         }
-                        onClick={() => void handleCopy(status.kiln_root ?? "", "root")}
+                        onClick={() => void handleCopy(status.fictil_root ?? "", "root")}
                         className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium"
                         style={{
                           color:
-                            copiedField === "root" ? "var(--kiln-sage)" : "var(--kiln-accent)",
+                            copiedField === "root" ? "var(--fictil-sage)" : "var(--fictil-accent)",
                         }}
                       >
                         {copiedField === "root" ? (
@@ -1623,13 +1623,13 @@ export function SettingsView({
                   </div>
                   <p
                     className="font-mono-tech mt-3 break-all rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    style={{ backgroundColor: "var(--kiln-surface-muted)" }}
+                    style={{ backgroundColor: "var(--fictil-surface-muted)" }}
                   >
-                    {status.kiln_root ?? "—"}
+                    {status.fictil_root ?? "—"}
                   </p>
                   <p
                     className="mt-2 text-[11px] leading-relaxed"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     {t("dashboard.rootHint")}
                   </p>
@@ -1638,16 +1638,16 @@ export function SettingsView({
 
               {/* Sandbox Self-Check Card */}
               <section
-                className="kiln-surface-elevated rounded-2xl border-l-4 p-5"
-                style={{ borderLeftColor: "var(--kiln-accent)" }}
+                className="fictil-surface-elevated rounded-2xl border-l-4 p-5"
+                style={{ borderLeftColor: "var(--fictil-accent)" }}
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="max-w-2xl">
                     <span
                       className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        color: "var(--kiln-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-accent)",
                       }}
                     >
                       {t("dashboard.verifyCard.badge")}
@@ -1657,7 +1657,7 @@ export function SettingsView({
                     </h2>
                     <p
                       className="mt-1 text-xs leading-relaxed"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("dashboard.verifyCard.description")}
                     </p>
@@ -1668,9 +1668,9 @@ export function SettingsView({
                     disabled={launchingDemo}
                     className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
                     style={{
-                      borderColor: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-accent)",
+                      borderColor: "var(--fictil-accent)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-accent)",
                     }}
                   >
                     {launchingDemo ? (
@@ -1691,20 +1691,20 @@ export function SettingsView({
                     role="status"
                     className="mt-4 rounded-xl border p-3.5 text-xs"
                     style={{
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      borderColor: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      borderColor: "var(--fictil-sage)",
                     }}
                   >
                     <div
                       className="flex items-center gap-1.5 font-semibold"
-                      style={{ color: "var(--kiln-sage)" }}
+                      style={{ color: "var(--fictil-sage)" }}
                     >
                       <CheckIcon className="h-4 w-4" />
                       <span>{t("dashboard.verifyCard.launchedTitle")}</span>
                     </div>
                     <dl className="mt-2 grid gap-2 sm:grid-cols-3">
                       <div>
-                        <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                        <dt style={{ color: "var(--fictil-ink-muted)" }}>
                           {t("dashboard.verifyCard.originLabel")}
                         </dt>
                         <dd
@@ -1715,7 +1715,7 @@ export function SettingsView({
                         </dd>
                       </div>
                       <div>
-                        <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                        <dt style={{ color: "var(--fictil-ink-muted)" }}>
                           {t("dashboard.verifyCard.runnerPidLabel")}
                         </dt>
                         <dd className="font-mono-tech mt-0.5 font-semibold">
@@ -1723,7 +1723,7 @@ export function SettingsView({
                         </dd>
                       </div>
                       <div>
-                        <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                        <dt style={{ color: "var(--fictil-ink-muted)" }}>
                           {t("dashboard.verifyCard.indexLabel")}
                         </dt>
                         <dd
@@ -1736,7 +1736,7 @@ export function SettingsView({
                     </dl>
                     <p
                       className="mt-2 text-[11px]"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("dashboard.verifyCard.relaunchHint")}
                     </p>

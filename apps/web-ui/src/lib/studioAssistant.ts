@@ -4,7 +4,7 @@ import type {
   ApprovalRequest,
   OnboardingPhase,
   StudioStartedJobRef,
-} from "./kilnApi";
+} from "./fictilApi";
 
 export interface StudioQuickPrompt {
   id: string;
@@ -70,7 +70,7 @@ function getGeneralQuickPrompts(locale: "zh-CN" | "en"): StudioQuickPrompt[] {
         id: "general:storage-disk-saver",
         label: "Inspect disk usage",
         prompt:
-          "Inspect AppKiln storage usage across sandboxes, caches, and temp folders, and summarize what Disk Saver can reclaim.",
+          "Inspect Fictil storage usage across sandboxes, caches, and temp folders, and summarize what Disk Saver can reclaim.",
       },
       {
         id: "general:apps-health",
@@ -240,7 +240,7 @@ export function shouldToggleStudioAssistantShortcut(
       return false;
     }
     if (typeof target.closest === "function") {
-      if (target.closest('[data-kiln-hotkey-recording="true"]')) {
+      if (target.closest('[data-fictil-hotkey-recording="true"]')) {
         return false;
       }
       if (

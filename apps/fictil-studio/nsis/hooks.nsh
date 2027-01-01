@@ -1,0 +1,21 @@
+; Fictil NSIS installer lifecycle hooks.
+; Gracefully stops any running fictil-studio.exe (including tray/pill residents)
+; and fictild.exe before upgrade/overwrite or uninstall so locked binaries can be
+; replaced or removed cleanly without admin rights.
+
+!macro NSIS_HOOK_PREINSTALL
+  IfFileExists "$INSTDIR\fictil-launcher.exe" 0 fictil_preinstall_skip_shutdown
+  DetailPrint "Stopping running Fictil processes..."
+  nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\fictil-launcher.exe" --shutdown-all --no-ui'
+  Pop $0
+fictil_preinstall_skip_shutdown:
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  IfFileExists "$INSTDIR\fictil-launcher.exe" 0 fictil_preuninstall_skip_shutdown
+  DetailPrint "Stopping running Fictil processes..."
+  nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\fictil-launcher.exe" --shutdown-all --no-ui'
+  Pop $0
+fictil_preuninstall_skip_shutdown:
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Fictil"
+!macroend

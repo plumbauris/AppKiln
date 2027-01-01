@@ -1,31 +1,31 @@
 <#
 .SYNOPSIS
-    Real-machine end-to-end verification runner for AppKiln's 2 blank templates
+    Real-machine end-to-end verification runner for Fictil's 2 blank templates
     and 7 curated open-source recipes (import -> setup -> launch -> install ->
     shortcut launch -> zero-residue uninstall).
 
 .DESCRIPTION
-    Runs the ignored live verification suite in `apps/appkilnd/tests/curated_recipes_live.rs`
-    against an isolated temporary KilnRoot and isolated temporary Desktop/Start Menu
-    directories so your real desktop and `%LOCALAPPDATA%\AppKiln` are never modified.
+    Runs the ignored live verification suite in `apps/fictild/tests/curated_recipes_live.rs`
+    against an isolated temporary FictilRoot and isolated temporary Desktop/Start Menu
+    directories so your real desktop and `%LOCALAPPDATA%\Fictil` are never modified.
 
 .PARAMETER Target
     Optional filter matching one or more test names (e.g. `flatnotes`, `omni_tools`,
     `template`, `recipe`). Omit to run all 2 blank templates + 7 curated recipes.
 
 .PARAMETER VerifyRoot
-    Pure-ASCII, space-free scratch KilnRoot directory reused across targets so
+    Pure-ASCII, space-free scratch FictilRoot directory reused across targets so
     downloaded portable runtimes and pnpm/uv caches are shared. Defaults to
     `<repo>\target\ak-verify` (when the repo path is pure ASCII and space-free).
 
 .PARAMETER MirrorPreset
-    Network mirror preset passed to appkilnd (`global` or `china`). Default: `global`.
+    Network mirror preset passed to fictild (`global` or `china`). Default: `global`.
 
 .PARAMETER CleanRoot
     Remove the scratch VerifyRoot directory after verification completes.
 
 .PARAMETER SkipBuild
-    Skip building `appkilnd`, `appkiln-runner`, and `appkiln-launcher` before testing.
+    Skip building `fictild`, `fictil-runner`, and `fictil-launcher` before testing.
 #>
 [CmdletBinding()]
 param(
@@ -53,8 +53,8 @@ try {
     }
 
     if (-not $SkipBuild) {
-        Write-Host "[verify-recipes] Building appkilnd, appkiln-runner, and appkiln-launcher..." -ForegroundColor Cyan
-        cargo build --locked -p appkilnd -p appkiln-runner -p appkiln-launcher
+        Write-Host "[verify-recipes] Building fictild, fictil-runner, and fictil-launcher..." -ForegroundColor Cyan
+        cargo build --locked -p fictild -p fictil-runner -p fictil-launcher
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
         }
@@ -89,8 +89,8 @@ try {
         throw "No live verification target matched '$Target'. Available: $($allTests -join ', ')"
     }
 
-    $env:APPKILN_LIVE_VERIFY_ROOT = $VerifyRoot
-    $env:APPKILN_LIVE_MIRROR_PRESET = $MirrorPreset
+    $env:FICTIL_LIVE_VERIFY_ROOT = $VerifyRoot
+    $env:FICTIL_LIVE_MIRROR_PRESET = $MirrorPreset
 
     Write-Host "[verify-recipes] VerifyRoot=$VerifyRoot MirrorPreset=$MirrorPreset Targets=$($selected.Count)" -ForegroundColor Cyan
 
@@ -101,7 +101,7 @@ try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         Write-Host ""
         Write-Host ">>> Running $testName ..." -ForegroundColor Yellow
-        cargo test --locked -p appkilnd --test curated_recipes_live $testName -- --ignored --exact --nocapture --test-threads=1
+        cargo test --locked -p fictild --test curated_recipes_live $testName -- --ignored --exact --nocapture --test-threads=1
         $code = $LASTEXITCODE
         $sw.Stop()
         $status = if ($code -eq 0) { "PASS" } else { "FAIL" }

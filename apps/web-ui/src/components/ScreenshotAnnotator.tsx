@@ -14,8 +14,8 @@ import { StageOverlay } from "./StageOverlay";
 import {
   normalizeAnnotationBox,
   stripDataUrlPrefix,
-} from "../lib/kilnApi";
-import type { Point, RectBox } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { Point, RectBox } from "../lib/fictilApi";
 
 type AnnotationTool = "box" | "brush";
 
@@ -397,7 +397,7 @@ export function ScreenshotAnnotator({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div className="min-w-0">
           <h1
@@ -408,7 +408,7 @@ export function ScreenshotAnnotator({
           >
             {t("annotator.title")}
           </h1>
-          <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-0.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("annotator.subtitle")}
           </p>
         </div>
@@ -419,8 +419,8 @@ export function ScreenshotAnnotator({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
@@ -431,8 +431,8 @@ export function ScreenshotAnnotator({
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5"
         style={{
-          borderColor: "var(--kiln-border)",
-          backgroundColor: "var(--kiln-surface-muted)",
+          borderColor: "var(--fictil-border)",
+          backgroundColor: "var(--fictil-surface-muted)",
         }}
       >
         <div
@@ -440,8 +440,8 @@ export function ScreenshotAnnotator({
           aria-label={t("annotator.toolGroupLabel")}
           className="flex items-center gap-1 rounded-xl border p-0.5"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface)",
           }}
         >
           {(
@@ -462,11 +462,11 @@ export function ScreenshotAnnotator({
                 style={
                   active
                     ? {
-                        backgroundColor: "var(--kiln-danger)",
-                        color: "var(--kiln-danger-ink)",
+                        backgroundColor: "var(--fictil-danger)",
+                        color: "var(--fictil-danger-ink)",
                       }
                     : {
-                        color: "var(--kiln-ink-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }
                 }
               >
@@ -478,7 +478,7 @@ export function ScreenshotAnnotator({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
+          <span className="text-[11px] font-medium" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("annotator.strokeCount", { count: strokes.length })}
           </span>
           <button
@@ -487,8 +487,8 @@ export function ScreenshotAnnotator({
             onClick={() => setStrokes((prev) => prev.slice(0, -1))}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             <UndoIcon className="h-3.5 w-3.5" />
@@ -504,9 +504,9 @@ export function ScreenshotAnnotator({
             }}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50"
             style={{
-              borderColor: "var(--kiln-border)",
-              backgroundColor: "var(--kiln-surface)",
-              color: "var(--kiln-danger)",
+              borderColor: "var(--fictil-border)",
+              backgroundColor: "var(--fictil-surface)",
+              color: "var(--fictil-danger)",
             }}
           >
             <TrashIcon className="h-3.5 w-3.5" />
@@ -518,35 +518,35 @@ export function ScreenshotAnnotator({
       {/* Canvas Stage */}
       <div
         ref={stageRef}
-        className="kiln-scroll flex min-h-[240px] flex-1 items-center justify-center overflow-auto p-4"
-        style={{ backgroundColor: "var(--kiln-bg)" }}
+        className="fictil-scroll flex min-h-[240px] flex-1 items-center justify-center overflow-auto p-4"
+        style={{ backgroundColor: "var(--fictil-bg)" }}
       >
         {loadError ? (
           <div
             role="alert"
             className="flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium"
             style={{
-              borderColor: "var(--kiln-danger)",
-              backgroundColor: "var(--kiln-danger-soft)",
-              color: "var(--kiln-danger)",
+              borderColor: "var(--fictil-danger)",
+              backgroundColor: "var(--fictil-danger-soft)",
+              color: "var(--fictil-danger)",
             }}
           >
             <AlertIcon className="h-4 w-4 shrink-0" />
             <span>{loadError}</span>
           </div>
         ) : !imageLoaded ? (
-          <div className="flex items-center gap-2 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
-            <RefreshIcon className="h-4 w-4 animate-spin" style={{ color: "var(--kiln-accent)" }} />
+          <div className="flex items-center gap-2 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
+            <RefreshIcon className="h-4 w-4 animate-spin" style={{ color: "var(--fictil-accent)" }} />
             <span>{t("annotator.loading")}</span>
           </div>
         ) : (
           <canvas
             ref={canvasRef}
-            className="kiln-canvas rounded-lg border shadow-sm"
+            className="fictil-canvas rounded-lg border shadow-sm"
             style={{
               width: displaySize.width > 0 ? `${displaySize.width}px` : "auto",
               height: displaySize.height > 0 ? `${displaySize.height}px` : "auto",
-              borderColor: "var(--kiln-border-strong)",
+              borderColor: "var(--fictil-border-strong)",
             }}
             aria-label={t("companion.context.screenshotAlt")}
             onPointerDown={handlePointerDown}
@@ -561,8 +561,8 @@ export function ScreenshotAnnotator({
       <div
         className="shrink-0 space-y-2 border-t px-5 py-3"
         style={{
-          borderColor: "var(--kiln-border)",
-          backgroundColor: "var(--kiln-surface)",
+          borderColor: "var(--fictil-border)",
+          backgroundColor: "var(--fictil-surface)",
         }}
       >
         <div className="min-h-5">
@@ -570,13 +570,13 @@ export function ScreenshotAnnotator({
             <p
               role="alert"
               className="flex items-center gap-1.5 text-xs font-medium"
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             >
               <AlertIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{exportError}</span>
             </p>
           ) : (
-            <p className="text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("annotator.shortcutsHint")}
             </p>
           )}
@@ -589,8 +589,8 @@ export function ScreenshotAnnotator({
             onClick={onClose}
             className="min-h-9 rounded-xl border px-4 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             {t("common.cancel")}
@@ -601,8 +601,8 @@ export function ScreenshotAnnotator({
             onClick={handleApply}
             className="min-h-9 rounded-xl px-4 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {exporting ? t("annotator.applying") : t("annotator.apply")}

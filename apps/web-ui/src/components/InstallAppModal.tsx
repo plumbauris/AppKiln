@@ -15,12 +15,12 @@ import {
   extractErrorMessage,
   installApp,
   updateAppShortcuts,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AppRecord,
   InstallAppResult,
   UpdateShortcutsResult,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 interface InstallAppModalProps {
   open: boolean;
@@ -161,14 +161,14 @@ export function InstallAppModal({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             {isInstallMode ? (
-              <PackageIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--kiln-accent)" }} />
+              <PackageIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--fictil-accent)" }} />
             ) : (
-              <ShortcutIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--kiln-accent)" }} />
+              <ShortcutIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--fictil-accent)" }} />
             )}
             <h1
               ref={titleRef}
@@ -182,7 +182,7 @@ export function InstallAppModal({
           {app && (
             <p
               className="font-mono-tech mt-0.5 truncate text-xs"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               {app.name} ({app.id})
             </p>
@@ -195,8 +195,8 @@ export function InstallAppModal({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
@@ -204,26 +204,26 @@ export function InstallAppModal({
       </div>
 
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-        <div className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        <div className="fictil-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
           {installResult ? (
             <section
               role="status"
               className="space-y-2.5 rounded-2xl border p-4 text-xs"
               style={{
-                borderColor: "var(--kiln-sage)",
-                backgroundColor: "var(--kiln-sage-soft)",
+                borderColor: "var(--fictil-sage)",
+                backgroundColor: "var(--fictil-sage-soft)",
               }}
             >
               <div
                 className="flex items-center gap-2 text-sm font-semibold"
-                style={{ color: "var(--kiln-sage)" }}
+                style={{ color: "var(--fictil-sage)" }}
               >
                 <CheckIcon className="h-4 w-4 shrink-0" />
                 <span>{t("install.success.title", { tag: installResult.installed_tag })}</span>
               </div>
               <dl className="grid gap-2 sm:grid-cols-2">
                 <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                  <dt style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("install.success.tagLabel")}
                   </dt>
                   <dd className="font-mono-tech mt-0.5 font-semibold">
@@ -234,7 +234,7 @@ export function InstallAppModal({
                   </dd>
                 </div>
                 <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                  <dt style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("install.success.iconLabel")}
                   </dt>
                   <dd className="mt-0.5 font-semibold">
@@ -242,7 +242,7 @@ export function InstallAppModal({
                   </dd>
                 </div>
                 <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                  <dt style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("install.success.shortcutsLabel")}
                   </dt>
                   <dd className="font-mono-tech mt-0.5 font-semibold">
@@ -252,7 +252,7 @@ export function InstallAppModal({
                   </dd>
                 </div>
                 <div>
-                  <dt style={{ color: "var(--kiln-ink-muted)" }}>
+                  <dt style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("install.success.buildLabel")}
                   </dt>
                   <dd className="mt-0.5 font-semibold">
@@ -266,9 +266,9 @@ export function InstallAppModal({
                 <ul
                   className="font-mono-tech space-y-1 rounded-xl border p-2.5 text-[11px]"
                   style={{
-                    borderColor: "var(--kiln-border)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-ink-muted)",
+                    borderColor: "var(--fictil-border)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink-muted)",
                   }}
                 >
                   {installResult.shortcut_paths.map((shortcut) => (
@@ -284,18 +284,18 @@ export function InstallAppModal({
               role="status"
               className="space-y-2 rounded-2xl border p-4 text-xs"
               style={{
-                borderColor: "var(--kiln-sage)",
-                backgroundColor: "var(--kiln-sage-soft)",
+                borderColor: "var(--fictil-sage)",
+                backgroundColor: "var(--fictil-sage-soft)",
               }}
             >
               <div
                 className="flex items-center gap-2 text-sm font-semibold"
-                style={{ color: "var(--kiln-sage)" }}
+                style={{ color: "var(--fictil-sage)" }}
               >
                 <CheckIcon className="h-4 w-4 shrink-0" />
                 <span>{t("install.shortcutsUpdated.title")}</span>
               </div>
-              <p style={{ color: "var(--kiln-ink)" }}>
+              <p style={{ color: "var(--fictil-ink)" }}>
                 {t("install.shortcutsUpdated.summary", {
                   active: shortcutsResult.shortcut_paths.length,
                   removed: shortcutsResult.removed_shortcuts.length,
@@ -307,8 +307,8 @@ export function InstallAppModal({
               <p
                 className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 {isInstallMode
@@ -319,7 +319,7 @@ export function InstallAppModal({
               </p>
 
               <fieldset className="space-y-2.5 border-0 p-0">
-                <legend className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>
+                <legend className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("install.shortcutsLegend")}
                 </legend>
 
@@ -328,11 +328,11 @@ export function InstallAppModal({
                   className="flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition"
                   style={{
                     borderColor: createDesktop
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-border)",
+                      ? "var(--fictil-accent)"
+                      : "var(--fictil-border)",
                     backgroundColor: createDesktop
-                      ? "var(--kiln-accent-soft)"
-                      : "var(--kiln-surface)",
+                      ? "var(--fictil-accent-soft)"
+                      : "var(--fictil-surface)",
                   }}
                 >
                   <input
@@ -341,7 +341,7 @@ export function InstallAppModal({
                     checked={createDesktop}
                     disabled={busy}
                     onChange={(e) => setCreateDesktop(e.target.checked)}
-                    className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                    className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                   />
                   <span>
                     <span className="block text-sm font-semibold">
@@ -349,7 +349,7 @@ export function InstallAppModal({
                     </span>
                     <span
                       className="mt-0.5 block text-xs leading-relaxed"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("install.desktopHint")}
                     </span>
@@ -361,11 +361,11 @@ export function InstallAppModal({
                   className="flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition"
                   style={{
                     borderColor: createStartMenu
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-border)",
+                      ? "var(--fictil-accent)"
+                      : "var(--fictil-border)",
                     backgroundColor: createStartMenu
-                      ? "var(--kiln-accent-soft)"
-                      : "var(--kiln-surface)",
+                      ? "var(--fictil-accent-soft)"
+                      : "var(--fictil-surface)",
                   }}
                 >
                   <input
@@ -374,7 +374,7 @@ export function InstallAppModal({
                     checked={createStartMenu}
                     disabled={busy}
                     onChange={(e) => setCreateStartMenu(e.target.checked)}
-                    className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                    className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                   />
                   <span>
                     <span className="block text-sm font-semibold">
@@ -382,7 +382,7 @@ export function InstallAppModal({
                     </span>
                     <span
                       className="mt-0.5 block text-xs leading-relaxed"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {t("install.startMenuHint")}
                     </span>
@@ -391,14 +391,14 @@ export function InstallAppModal({
               </fieldset>
 
               {!createDesktop && !createStartMenu && (
-                <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {isInstallMode
                     ? t("install.noShortcutsHint")
                     : t("install.removeAllShortcutsHint")}
                 </p>
               )}
 
-              <p className="text-[11px] leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-[11px] leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("install.perUserHint")}
               </p>
             </>
@@ -409,7 +409,7 @@ export function InstallAppModal({
               <p
                 role="alert"
                 className="flex items-start gap-1.5 text-xs font-medium"
-                style={{ color: "var(--kiln-danger)" }}
+                style={{ color: "var(--fictil-danger)" }}
               >
                 <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span className="break-words">{error}</span>
@@ -421,8 +421,8 @@ export function InstallAppModal({
         <div
           className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           {hasResult ? (
@@ -432,8 +432,8 @@ export function InstallAppModal({
               onClick={onClose}
               className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               {t("common.done")}
@@ -446,8 +446,8 @@ export function InstallAppModal({
                 onClick={onClose}
                 className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
                 }}
               >
                 {t("common.cancel")}
@@ -457,8 +457,8 @@ export function InstallAppModal({
                 disabled={busy || !app}
                 className="inline-flex min-h-10 items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {busy && <RefreshIcon className="h-4 w-4 animate-spin" />}

@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "externalBin": [
+      "bin/fictild",
+      "bin/fictil-runner",
+      "bin/fictil-launcher"
+    ]
+  }
+}

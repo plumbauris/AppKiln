@@ -1,0 +1,34 @@
+[package]
+name = "fictild"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+fictil-agent = { path = "../../crates/fictil-agent" }
+fictil-core = { path = "../../crates/fictil-core" }
+fictil-gateway = { path = "../../crates/fictil-gateway" }
+fictil-host = { path = "../../crates/fictil-host" }
+fictil-ipc = { path = "../../crates/fictil-ipc" }
+fictil-sandbox = { path = "../../crates/fictil-sandbox" }
+fictil-snapshot = { path = "../../crates/fictil-snapshot" }
+fictil-window = { path = "../../crates/fictil-window" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true

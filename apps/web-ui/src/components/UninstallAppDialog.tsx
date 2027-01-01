@@ -12,8 +12,8 @@ import {
   extractErrorMessage,
   formatBytes,
   uninstallApp,
-} from "../lib/kilnApi";
-import type { AppRecord, UninstallAppResult } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { AppRecord, UninstallAppResult } from "../lib/fictilApi";
 
 const CLEANUP_GUARANTEES = [
   "processes",
@@ -126,14 +126,14 @@ export function UninstallAppDialog({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             {result ? (
-              <CheckIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--kiln-sage)" }} />
+              <CheckIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--fictil-sage)" }} />
             ) : (
-              <TrashIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--kiln-danger)" }} />
+              <TrashIcon className="h-4.5 w-4.5 shrink-0" style={{ color: "var(--fictil-danger)" }} />
             )}
             <h1 id={titleId} className="truncate text-lg font-bold tracking-tight">
               {result ? t("uninstall.doneTitle") : t("uninstall.title")}
@@ -142,7 +142,7 @@ export function UninstallAppDialog({
           {app && (
             <p
               className="font-mono-tech mt-0.5 truncate text-xs"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               {app.name} ({app.id})
             </p>
@@ -155,27 +155,27 @@ export function UninstallAppDialog({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
         </button>
       </div>
 
-      <div id={descId} className="kiln-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+      <div id={descId} className="fictil-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
         {result ? (
           <section
             role="status"
             className="space-y-2.5 rounded-2xl border p-4 text-xs"
             style={{
-              borderColor: "var(--kiln-sage)",
-              backgroundColor: "var(--kiln-sage-soft)",
+              borderColor: "var(--fictil-sage)",
+              backgroundColor: "var(--fictil-sage-soft)",
             }}
           >
             <div
               className="flex items-center gap-2 text-sm font-semibold"
-              style={{ color: "var(--kiln-sage)" }}
+              style={{ color: "var(--fictil-sage)" }}
             >
               <CheckIcon className="h-4 w-4 shrink-0" />
               <span>
@@ -184,7 +184,7 @@ export function UninstallAppDialog({
                 })}
               </span>
             </div>
-            <p style={{ color: "var(--kiln-ink)" }}>
+            <p style={{ color: "var(--fictil-ink)" }}>
               {t("uninstall.doneBody", {
                 appId: result.app_id,
                 shortcuts: result.removed_shortcuts.length,
@@ -193,7 +193,7 @@ export function UninstallAppDialog({
           </section>
         ) : (
           <>
-            <p className="text-sm leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--fictil-ink)" }}>
               {t("uninstall.confirmText", {
                 name: app?.name ?? "",
               })}
@@ -203,12 +203,12 @@ export function UninstallAppDialog({
               <p
                 className="font-mono-tech inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 <span>{t("uninstall.estimatedSizeLabel")}:</span>
-                <span style={{ color: "var(--kiln-ink)" }}>
+                <span style={{ color: "var(--fictil-ink)" }}>
                   {formatBytes(appSizeBytes)}
                 </span>
               </p>
@@ -217,13 +217,13 @@ export function UninstallAppDialog({
             <section
               className="rounded-2xl border p-4"
               style={{
-                borderColor: "var(--kiln-danger)",
-                backgroundColor: "var(--kiln-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
               }}
             >
               <h2
                 className="text-xs font-semibold uppercase tracking-wide"
-                style={{ color: "var(--kiln-danger)" }}
+                style={{ color: "var(--fictil-danger)" }}
               >
                 {t("uninstall.guaranteesTitle")}
               </h2>
@@ -232,7 +232,7 @@ export function UninstallAppDialog({
                   <li key={key} className="flex items-start gap-2">
                     <CheckIcon
                       className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      style={{ color: "var(--kiln-danger)" }}
+                      style={{ color: "var(--fictil-danger)" }}
                     />
                     <span>{t(`uninstall.guarantees.${key}`)}</span>
                   </li>
@@ -240,7 +240,7 @@ export function UninstallAppDialog({
               </ul>
             </section>
 
-            <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("uninstall.irreversibleHint")}
             </p>
           </>
@@ -251,7 +251,7 @@ export function UninstallAppDialog({
             <p
               role="alert"
               className="flex items-start gap-1.5 text-xs font-medium"
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             >
               <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="break-words">{error}</span>
@@ -263,8 +263,8 @@ export function UninstallAppDialog({
       <div
         className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3.5 sm:px-6"
         style={{
-          borderColor: "var(--kiln-border)",
-          backgroundColor: "var(--kiln-surface-muted)",
+          borderColor: "var(--fictil-border)",
+          backgroundColor: "var(--fictil-surface-muted)",
         }}
       >
         {result ? (
@@ -274,8 +274,8 @@ export function UninstallAppDialog({
             onClick={onClose}
             className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {t("common.done")}
@@ -289,8 +289,8 @@ export function UninstallAppDialog({
               onClick={onClose}
               className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-border-strong)",
-                backgroundColor: "var(--kiln-surface)",
+                borderColor: "var(--fictil-border-strong)",
+                backgroundColor: "var(--fictil-surface)",
               }}
             >
               {t("common.cancel")}
@@ -301,8 +301,8 @@ export function UninstallAppDialog({
               onClick={() => void handleConfirm()}
               className="inline-flex min-h-10 items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
               style={{
-                backgroundColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger-ink)",
+                backgroundColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger-ink)",
               }}
             >
               {busy ? (

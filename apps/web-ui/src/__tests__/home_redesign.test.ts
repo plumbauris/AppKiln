@@ -25,13 +25,13 @@ import type {
   OnboardingJobSnapshot,
   PillPendingApproval,
   Settings,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 function makeApp(overrides: Partial<AppRecord> & { id: string; name: string }): AppRecord {
   return {
     state: "installed",
     kind: "web",
-    sandboxPath: `D:\\Kiln\\sandboxes\\${overrides.id}`,
+    sandboxPath: `D:\\Fictil\\sandboxes\\${overrides.id}`,
     shortcutPaths: [],
     installedTag: null,
     createdAt: "2026-12-01T00:00:00Z",

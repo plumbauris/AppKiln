@@ -1,6 +1,6 @@
 {
   "brand": {
-    "name": "AppKiln",
+    "name": "Fictil",
     "subtitle": "软陶",
     "tagline": "本地桌面可塑软件沙盒"
   },
@@ -32,7 +32,7 @@
     "cancel": "取消",
     "done": "完成",
     "browserPreviewTitle": "当前在浏览器预览模式中运行",
-    "browserPreviewBody": "请通过 appkiln-studio.exe 启动桌面端，以连接 appkilnd 本地命名管道、DPAPI 密钥库与 WebView2 沙盒。",
+    "browserPreviewBody": "请通过 fictil-studio.exe 启动桌面端，以连接 fictild 本地命名管道、DPAPI 密钥库与 WebView2 沙盒。",
     "errorPrefix": "操作失败"
   },
   "wizard": {
@@ -44,13 +44,13 @@
     "steps": {
       "root": {
         "short": "沙盒目录",
-        "title": "选择 KilnRoot 短路径",
+        "title": "选择 FictilRoot 短路径",
         "description": "为了避免 Windows 中文用户名、空格及 260 字符 MAX_PATH 问题破坏 Python/Node 开源项目，运行时、缓存与沙盒统一存放在纯 ASCII 短路径中。"
       },
       "network": {
         "short": "网络与镜像",
         "title": "配置下载镜像与系统代理",
-        "description": "按所在网络环境一键切换包管理镜像源；开启系统代理继承后，沙盒进程将自动沿用 Windows 系统代理（本地 .kiln.local 流量始终直连）。"
+        "description": "按所在网络环境一键切换包管理镜像源；开启系统代理继承后，沙盒进程将自动沿用 Windows 系统代理（本地 .fictil.local 流量始终直连）。"
       },
       "byok": {
         "short": "BYOK 密钥",
@@ -59,17 +59,17 @@
       }
     },
     "root": {
-      "label": "KilnRoot 根目录路径",
-      "hint": "仅限纯 ASCII 字符，不可包含空格或控制字符，长度不超过 120 个字符。推荐例如 D:\\AppKiln。",
-      "noSuggestionHint": "未自动检测到可写的纯 ASCII 默认目录，请手动输入简短的绝对盘符路径，例如 D:\\AppKiln 或 C:\\AppKiln。",
+      "label": "FictilRoot 根目录路径",
+      "hint": "仅限纯 ASCII 字符，不可包含空格或控制字符，长度不超过 120 个字符。推荐例如 D:\\Fictil。",
+      "noSuggestionHint": "未自动检测到可写的纯 ASCII 默认目录，请手动输入简短的绝对盘符路径，例如 D:\\Fictil 或 C:\\Fictil。",
       "useSuggested": "使用推荐路径",
       "submit": "确认目录并继续",
       "errors": {
-        "empty": "请输入一个有效的绝对路径，例如 D:\\AppKiln。",
+        "empty": "请输入一个有效的绝对路径，例如 D:\\Fictil。",
         "non_ascii": "路径包含非 ASCII 字符（如中文），请改为纯英文数字路径。",
         "whitespace": "路径不能包含空格、制表符或控制字符。",
         "too_long": "路径长度超过 120 个字符，请缩短目录层级以预留 MAX_PATH 空间。",
-        "not_absolute": "路径必须是完整的 Windows 盘符绝对路径，例如 D:\\AppKiln。",
+        "not_absolute": "路径必须是完整的 Windows 盘符绝对路径，例如 D:\\Fictil。",
         "invalid_chars": "路径不能包含 '..' 或 '<'、'>'、':'、'\"'、'|'、'?'、'*' 等非法字符。"
       },
       "validBadge": "路径校验通过"
@@ -81,7 +81,7 @@
       "chinaTitle": "国内镜像",
       "chinaDesc": "自动切换清华大学 PyPI、npmmirror 与南京大学 uv Python 镜像，国内下载更稳定。",
       "proxyLabel": "继承 Windows 系统代理",
-      "proxyHint": "自动读取 WinHTTP/WinINET 系统代理并强制保持 NO_PROXY=127.0.0.1,localhost,.kiln.local。",
+      "proxyHint": "自动读取 WinHTTP/WinINET 系统代理并强制保持 NO_PROXY=127.0.0.1,localhost,.fictil.local。",
       "submit": "保存网络设置并继续"
     },
     "byok": {
@@ -111,19 +111,19 @@
     "diagnosticsToggle": "M0 诊断、运行时、存储与偏好",
     "diagnosticsSubtitle": "守护进程、虚拟域名网关、便携运行时、Disk Saver 存储清理及镜像代理设置",
     "statusRunning": "运行中",
-    "daemonCardTitle": "守护进程 (appkilnd)",
+    "daemonCardTitle": "守护进程 (fictild)",
     "pidLabel": "进程 PID",
     "clientsLabel": "活跃客户端",
     "runningAppsLabel": "运行中应用",
-    "gatewayCardTitle": "本地网关 (kiln-gateway)",
+    "gatewayCardTitle": "本地网关 (fictil-gateway)",
     "portLabel": "监听端口",
     "pacLabel": "PAC 路由地址",
-    "rootCardTitle": "沙盒根目录 (KilnRoot)",
+    "rootCardTitle": "沙盒根目录 (FictilRoot)",
     "rootHint": "所有运行时、缓存、注册表与沙盒工作区均隔离在此路径下。",
     "verifyCard": {
       "badge": "沙盒自检",
       "title": "沙盒环境自检窗口",
-      "description": "自动生成本地自包含 HTML 页面、向 appkilnd 注册 http://m0demo.kiln.local/ 静态路由，并拉起独立 appkiln-runner WebView2 窗口验证虚拟域名与跨重启 localStorage 持久化。",
+      "description": "自动生成本地自包含 HTML 页面、向 fictild 注册 http://m0demo.fictil.local/ 静态路由，并拉起独立 fictil-runner WebView2 窗口验证虚拟域名与跨重启 localStorage 持久化。",
       "action": "启动自检窗口",
       "launching": "正在启动窗口…",
       "launchedTitle": "验证窗口已启动",
@@ -134,7 +134,7 @@
     },
     "runtimes": {
       "title": "便携运行时",
-      "subtitle": "按需下载并经 SHA-256 校验安装到 KilnRoot\\runtimes。",
+      "subtitle": "按需下载并经 SHA-256 校验安装到 FictilRoot\\runtimes。",
       "installed": "已安装",
       "notInstalled": "待安装",
       "install": "一键安装",
@@ -171,7 +171,7 @@
     "downloads": {
       "title": "应用下载路径",
       "description": "配置独立应用窗口内导出的文件保存目录（实时生效，留空则默认保存到 Windows「下载」文件夹），下载时会在窗口右下角展示进度与打开入口。",
-      "placeholder": "默认：Windows「下载」文件夹（例如 D:\\Downloads\\AppKiln）",
+      "placeholder": "默认：Windows「下载」文件夹（例如 D:\\Downloads\\Fictil）",
       "browse": "选择文件夹",
       "save": "保存路径",
       "resetDefault": "恢复默认"
@@ -278,7 +278,7 @@
   },
   "import": {
     "title": "导入源码",
-    "subtitle": "选择一种来源，AppKiln 将在独立沙盒中自动扫描兼容性并完成依赖装配。",
+    "subtitle": "选择一种来源，Fictil 将在独立沙盒中自动扫描兼容性并完成依赖装配。",
     "tablistLabel": "导入来源方式",
     "tabs": {
       "recipe": "精选配方",
@@ -382,7 +382,7 @@
     },
     "aiProviderRequired": {
       "title": "该仓库需要配置 AI 模型才能自动生成装配配置",
-      "description": "该仓库未内置 kiln.manifest.json 清单（普通 GitHub 仓库依赖 AI 自动识别依赖与启动命令；精选配方与空白模板无需配置 AI）。请先配置 AI 模型 API Key，保存后点击下方“重试装配”即可继续。",
+      "description": "该仓库未内置 fictil.manifest.json 清单（普通 GitHub 仓库依赖 AI 自动识别依赖与启动命令；精选配方与空白模板无需配置 AI）。请先配置 AI 模型 API Key，保存后点击下方“重试装配”即可继续。",
       "action": "配置 AI 模型"
     },
     "failedTitle": "装配未完成",
@@ -556,7 +556,7 @@
       "customPathLabel": "自定义 CLI 可执行文件路径（可选）",
       "customPathPlaceholder": "留空自动检测 PATH 与常见 Windows 安装目录，或填写完整路径",
       "customPathHelp": "支持 .exe 与 npm/pnpm 生成的 .cmd 包装脚本。",
-      "securityNote": "直接调用本机官方 CLI 的无头模式，不读取任何账号凭据文件；文件读写与命令执行仍严格受 AppKiln 沙盒与审批门控保护，且不作为第三方应用 BYOK 代理。"
+      "securityNote": "直接调用本机官方 CLI 的无头模式，不读取任何账号凭据文件；文件读写与命令执行仍严格受 Fictil 沙盒与审批门控保护，且不作为第三方应用 BYOK 代理。"
     },
     "autoFetchingModels": "正在自动获取可用模型…",
     "fetchModels": "获取可用模型",
@@ -678,7 +678,7 @@
       "emptyTitle": "想把当前应用改成什么样？",
       "emptyBody": "直接用自然语言描述需求，或先截屏画红框、开启“指哪改哪”选中页面元素再发送。",
       "roleUser": "你",
-      "roleAssistant": "Kiln AI",
+      "roleAssistant": "Fictil AI",
       "roleSystem": "系统",
       "attachedScreenshot": "已附带截图",
       "toolsToggle": "执行步骤（{{count}}）",
@@ -765,9 +765,9 @@
     "nativeNotice": "固化安装会为该应用创建 v1 里程碑快照，并提取或生成应用图标后创建零权限用户级快捷方式。",
     "shortcutsLegend": "快捷方式位置",
     "desktopLabel": "创建桌面快捷方式",
-    "desktopHint": "在当前用户桌面生成指向 appkiln-launcher.exe 的独立启动入口。",
+    "desktopHint": "在当前用户桌面生成指向 fictil-launcher.exe 的独立启动入口。",
     "startMenuLabel": "创建开始菜单快捷方式",
-    "startMenuHint": "添加到“开始菜单 → AppKiln”分组，便于系统搜索快速启动。",
+    "startMenuHint": "添加到“开始菜单 → Fictil”分组，便于系统搜索快速启动。",
     "noShortcutsHint": "未勾选任何快捷方式时，仍会完成 v1 固化并保留图标，之后可随时补充快捷方式。",
     "removeAllShortcutsHint": "取消全部勾选将移除现有快捷方式，但应用本体与数据会完整保留。",
     "perUserHint": "所有快捷方式均写入当前用户目录，无需管理员权限或写入注册表 HKLM。",
@@ -843,7 +843,7 @@
     }
   },
   "pill": {
-    "brandLabel": "AppKiln",
+    "brandLabel": "Fictil",
     "edgeRevealAria": "滑出软陶灵动胶囊",
     "expandAria": "展开软陶灵动胶囊",
     "collapseAria": "收起灵动胶囊",
@@ -881,7 +881,7 @@
       "emptyTitle": "暂无匹配或已装应用",
       "emptyBody": "输入关键词换个说法，或点击下方精选配方、导入源码快速创建。",
       "unconfiguredTitle": "尚未完成首次初始化",
-      "unconfiguredBody": "打开工作台完成 KilnRoot 根目录配置后即可管理与秒启应用。",
+      "unconfiguredBody": "打开工作台完成 FictilRoot 根目录配置后即可管理与秒启应用。",
       "openWizard": "前往初始化",
       "running": "运行中",
       "incomplete": "未完成",
@@ -1001,7 +1001,7 @@
       },
       "about": {
         "label": "关于",
-        "title": "关于 AppKiln",
+        "title": "关于 Fictil",
         "subtitle": "版本与环境信息、双渠道软件更新、诊断摘要及项目资源。"
       }
     },
@@ -1157,7 +1157,7 @@
       "releases": "更新日志 / Releases",
       "issues": "问题反馈 / Issues",
       "license": "开源许可（{{license}}）",
-      "dataDirLabel": "本地数据目录 (KilnRoot)",
+      "dataDirLabel": "本地数据目录 (FictilRoot)",
       "dataDirUnconfigured": "尚未配置",
       "openDataDir": "打开数据目录"
     }

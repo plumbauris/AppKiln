@@ -17,13 +17,13 @@ import {
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
-import { formatBytes } from "../lib/kilnApi";
+import { formatBytes } from "../lib/fictilApi";
 import type {
   AppRecord,
   OnboardingPhase,
   WidgetLayer,
   WidgetSummary,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 export interface AppCardProps {
   app: AppRecord;
@@ -145,42 +145,42 @@ export function AppCard({
 
   const statusStyle = isUninstalling
     ? {
-        backgroundColor: "var(--kiln-amber-soft)",
-        color: "var(--kiln-amber)",
+        backgroundColor: "var(--fictil-amber-soft)",
+        color: "var(--fictil-amber)",
       }
     : isWidgetActive
       ? widget?.layer === "top"
         ? {
-            backgroundColor: "var(--kiln-accent-soft)",
-            color: "var(--kiln-accent)",
+            backgroundColor: "var(--fictil-accent-soft)",
+            color: "var(--fictil-accent)",
           }
         : {
-            backgroundColor: "var(--kiln-sage-soft)",
-            color: "var(--kiln-sage)",
+            backgroundColor: "var(--fictil-sage-soft)",
+            color: "var(--fictil-sage)",
           }
       : isRunning || app.state === "installed"
       ? {
-          backgroundColor: "var(--kiln-sage-soft)",
-          color: "var(--kiln-sage)",
+          backgroundColor: "var(--fictil-sage-soft)",
+          color: "var(--fictil-sage)",
         }
       : app.state === "draft"
         ? {
-            backgroundColor: "var(--kiln-accent-soft)",
-            color: "var(--kiln-accent)",
+            backgroundColor: "var(--fictil-accent-soft)",
+            color: "var(--fictil-accent)",
           }
         : importingBadgeKey === "importing"
           ? {
-              backgroundColor: "var(--kiln-amber-soft)",
-              color: "var(--kiln-amber)",
+              backgroundColor: "var(--fictil-amber-soft)",
+              color: "var(--fictil-amber)",
             }
           : importingBadgeKey === "unsupported" || importingBadgeKey === "failed"
             ? {
-                backgroundColor: "var(--kiln-danger-soft)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                color: "var(--fictil-danger)",
               }
             : {
-                backgroundColor: "var(--kiln-surface-muted)",
-                color: "var(--kiln-ink-muted)",
+                backgroundColor: "var(--fictil-surface-muted)",
+                color: "var(--fictil-ink-muted)",
               };
 
   function closePopover() {
@@ -211,23 +211,23 @@ export function AppCard({
   }
 
   const menuItemClass =
-    "flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--kiln-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50";
+    "flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50";
 
   return (
     <article
       data-app-card-id={app.id}
-      className={`kiln-surface-elevated flex flex-col justify-between gap-4 rounded-2xl p-4 sm:p-5 transition${highlighted ? " kiln-card-pulse" : ""}`}
+      className={`fictil-surface-elevated flex flex-col justify-between gap-4 rounded-2xl p-4 sm:p-5 transition${highlighted ? " fictil-card-pulse" : ""}`}
     >
       {/* Top row: Icon + Name/Meta + Overflow popover */}
       <div className="flex items-start gap-3.5">
         <div
-          className="kiln-app-icon-frame relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
+          className="fictil-app-icon-frame relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
           style={
             showImageIcon
               ? undefined
               : {
-                  backgroundColor: "var(--kiln-accent-soft)",
-                  color: "var(--kiln-accent)",
+                  backgroundColor: "var(--fictil-accent-soft)",
+                  color: "var(--fictil-accent)",
                 }
           }
         >
@@ -250,10 +250,10 @@ export function AppCard({
           {isRunning && !isUninstalling && (
             <span
               aria-hidden="true"
-              className="kiln-status-breathe absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full"
+              className="fictil-status-breathe absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full"
               style={{
-                backgroundColor: "var(--kiln-sage)",
-                border: "2px solid var(--kiln-surface)",
+                backgroundColor: "var(--fictil-sage)",
+                border: "2px solid var(--fictil-surface)",
                 forcedColorAdjust: "none",
               }}
             />
@@ -280,8 +280,8 @@ export function AppCard({
               <span
                 className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 {t(`apps.kind.${app.kind}`)}
@@ -292,8 +292,8 @@ export function AppCard({
               <span
                 className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
-                  backgroundColor: "var(--kiln-amber-soft)",
-                  color: "var(--kiln-amber)",
+                  backgroundColor: "var(--fictil-amber-soft)",
+                  color: "var(--fictil-amber)",
                 }}
               >
                 {t("widgets.badge.backendService")}
@@ -304,8 +304,8 @@ export function AppCard({
               <span
                 className="font-mono-tech inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 {formattedSize}
@@ -316,8 +316,8 @@ export function AppCard({
               <span
                 className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
-                  backgroundColor: "var(--kiln-surface-muted)",
-                  color: "var(--kiln-ink-muted)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
                 }}
               >
                 <ShortcutIcon className="h-3 w-3 shrink-0" />
@@ -336,7 +336,7 @@ export function AppCard({
             type="button"
             aria-label={t("home.card.moreActionsAria", { name: app.name })}
             popoverTarget={menuId}
-            className="kiln-win-btn flex h-8 w-8 items-center justify-center rounded-xl"
+            className="fictil-win-btn flex h-8 w-8 items-center justify-center rounded-xl"
           >
             <MoreHorizontalIcon className="h-4 w-4" />
           </button>
@@ -345,7 +345,7 @@ export function AppCard({
             ref={menuRef}
             id={menuId}
             popover="auto"
-            className="kiln-overflow-panel min-w-[200px] rounded-2xl p-1.5"
+            className="fictil-overflow-panel min-w-[200px] rounded-2xl p-1.5"
           >
             {isWebPinnable && !isWidgetActive && onEnableWidget && (
               <button
@@ -356,19 +356,19 @@ export function AppCard({
                   onEnableWidget(app);
                 }}
                 className={`${menuItemClass} flex-col items-start gap-0.5`}
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               >
                 <span className="flex items-center gap-2.5">
                   <PinIcon
                     className="h-4 w-4 shrink-0"
-                    style={{ color: "var(--kiln-accent)" }}
+                    style={{ color: "var(--fictil-accent)" }}
                   />
                   <span>{t("widgets.actions.pinToDesktop")}</span>
                 </span>
                 {widget?.requires_backend && (
                   <span
                     className="ps-6 text-[10px] font-normal leading-snug"
-                    style={{ color: "var(--kiln-amber)" }}
+                    style={{ color: "var(--fictil-amber)" }}
                   >
                     {t("widgets.backendHintShort")}
                   </span>
@@ -385,11 +385,11 @@ export function AppCard({
                   onSwitchWidgetToWindow(app);
                 }}
                 className={menuItemClass}
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               >
                 <LaunchIcon
                   className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 />
                 <span>{t("widgets.actions.switchToWindow")}</span>
               </button>
@@ -406,11 +406,11 @@ export function AppCard({
                     onLaunchAndCustomize(app);
                   }}
                   className={menuItemClass}
-                  style={{ color: "var(--kiln-ink)" }}
+                  style={{ color: "var(--fictil-ink)" }}
                 >
                   <SparkIcon
                     className="h-4 w-4 shrink-0"
-                    style={{ color: "var(--kiln-accent)" }}
+                    style={{ color: "var(--fictil-accent)" }}
                   />
                   <span>{t("home.card.launchAndCustomize")}</span>
                 </button>
@@ -425,11 +425,11 @@ export function AppCard({
                   onManageShortcuts(app);
                 }}
                 className={menuItemClass}
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               >
                 <ShortcutIcon
                   className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 />
                 <span>{t("apps.actions.shortcuts")}</span>
               </button>
@@ -444,11 +444,11 @@ export function AppCard({
                   onInstall(app);
                 }}
                 className={menuItemClass}
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               >
                 <PackageIcon
                   className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 />
                 <span>{t("install.title")}</span>
               </button>
@@ -464,11 +464,11 @@ export function AppCard({
                       onTroubleshootWithAi(app, lastPhase);
                     }}
                     className={menuItemClass}
-                    style={{ color: "var(--kiln-ink)" }}
+                    style={{ color: "var(--fictil-ink)" }}
                   >
                     <SparkIcon
                       className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--kiln-accent)" }}
+                      style={{ color: "var(--fictil-accent)" }}
                     />
                     <span>{t("studioAssistant.troubleshoot.menuAction")}</span>
                   </button>
@@ -481,11 +481,11 @@ export function AppCard({
                     onOpenLogs(app);
                   }}
                   className={menuItemClass}
-                  style={{ color: "var(--kiln-ink)" }}
+                  style={{ color: "var(--fictil-ink)" }}
                 >
                   <TerminalIcon
                     className="h-4 w-4 shrink-0"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   />
                   <span>{t("apps.actions.logs")}</span>
                 </button>
@@ -497,11 +497,11 @@ export function AppCard({
                     onOpenSecrets(app);
                   }}
                   className={menuItemClass}
-                  style={{ color: "var(--kiln-ink)" }}
+                  style={{ color: "var(--fictil-ink)" }}
                 >
                   <ShieldKeyIcon
                     className="h-4 w-4 shrink-0"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   />
                   <span>{t("apps.actions.secrets")}</span>
                 </button>
@@ -515,7 +515,7 @@ export function AppCard({
               }}
               className={menuItemClass}
               style={{
-                color: copiedId ? "var(--kiln-sage)" : "var(--kiln-ink)",
+                color: copiedId ? "var(--fictil-sage)" : "var(--fictil-ink)",
               }}
             >
               {copiedId ? (
@@ -523,7 +523,7 @@ export function AppCard({
               ) : (
                 <CopyIcon
                   className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 />
               )}
               <span className="font-mono-tech">
@@ -536,7 +536,7 @@ export function AppCard({
             <hr
               aria-hidden="true"
               className="my-1 border-0 border-t"
-              style={{ borderColor: "var(--kiln-border)" }}
+              style={{ borderColor: "var(--fictil-border)" }}
             />
 
             <button
@@ -547,7 +547,7 @@ export function AppCard({
                 onUninstall(app);
               }}
               className={menuItemClass}
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             >
               <TrashIcon className="h-4 w-4 shrink-0" />
               <span>
@@ -568,9 +568,9 @@ export function AppCard({
             disabled
             className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold opacity-70"
             style={{
-              backgroundColor: "var(--kiln-amber-soft)",
-              borderColor: "color-mix(in oklab, var(--kiln-amber) 35%, transparent)",
-              color: "var(--kiln-amber)",
+              backgroundColor: "var(--fictil-amber-soft)",
+              borderColor: "color-mix(in oklab, var(--fictil-amber) 35%, transparent)",
+              color: "var(--fictil-amber)",
             }}
           >
             <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
@@ -584,8 +584,8 @@ export function AppCard({
               onClick={() => onCustomize(app)}
               className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <SparkIcon className="h-3.5 w-3.5 shrink-0" />
@@ -613,12 +613,12 @@ export function AppCard({
                     widget?.layer === "top" ? "desktop" : "top",
                   )
                 }
-                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                className="fictil-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
                 style={
                   widget?.layer === "top"
                     ? {
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        color: "var(--kiln-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-accent)",
                       }
                     : undefined
                 }
@@ -643,12 +643,12 @@ export function AppCard({
                     : t("widgets.actions.lock")
                 }
                 onClick={() => onToggleWidgetLocked(app, !widget?.locked)}
-                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                className="fictil-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
                 style={
                   widget?.locked
                     ? {
-                        backgroundColor: "var(--kiln-amber-soft)",
-                        color: "var(--kiln-amber)",
+                        backgroundColor: "var(--fictil-amber-soft)",
+                        color: "var(--fictil-amber)",
                       }
                     : undefined
                 }
@@ -667,9 +667,9 @@ export function AppCard({
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-55"
                 style={{
                   borderColor:
-                    "color-mix(in oklab, var(--kiln-danger) 42%, transparent)",
-                  backgroundColor: "var(--kiln-danger-soft)",
-                  color: "var(--kiln-danger)",
+                    "color-mix(in oklab, var(--fictil-danger) 42%, transparent)",
+                  backgroundColor: "var(--fictil-danger-soft)",
+                  color: "var(--fictil-danger)",
                 }}
               >
                 <StopIcon className="h-3.5 w-3.5" />
@@ -684,8 +684,8 @@ export function AppCard({
               onClick={() => onLaunch(app)}
               className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <LaunchIcon className="h-3.5 w-3.5 shrink-0" />
@@ -700,7 +700,7 @@ export function AppCard({
               type="button"
               disabled={isBusy}
               onClick={() => onCustomize(app)}
-              className="kiln-glass-btn-accent inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-55"
+              className="fictil-glass-btn-accent inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-55"
             >
               <SparkIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("apps.actions.customize")}</span>
@@ -715,9 +715,9 @@ export function AppCard({
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-55"
               style={{
                 borderColor:
-                  "color-mix(in oklab, var(--kiln-danger) 42%, transparent)",
-                backgroundColor: "var(--kiln-danger-soft)",
-                color: "var(--kiln-danger)",
+                  "color-mix(in oklab, var(--fictil-danger) 42%, transparent)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                color: "var(--fictil-danger)",
               }}
             >
               <StopIcon className="h-3.5 w-3.5" />
@@ -731,8 +731,8 @@ export function AppCard({
               onClick={() => onLaunch(app)}
               className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <PlayIcon className="h-3.5 w-3.5 shrink-0" />
@@ -749,7 +749,7 @@ export function AppCard({
                     : t("widgets.actions.pinToDesktop")
                 }
                 onClick={() => onEnableWidget(app)}
-                className="kiln-glass-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                className="fictil-glass-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
               >
                 <PinIcon className="h-3.5 w-3.5" />
               </button>
@@ -763,8 +763,8 @@ export function AppCard({
               onClick={() => onLaunch(app)}
               className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <PlayIcon className="h-3.5 w-3.5 shrink-0" />
@@ -775,7 +775,7 @@ export function AppCard({
               type="button"
               disabled={isBusy}
               onClick={() => onInstall(app)}
-              className="kiln-glass-btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-55"
+              className="fictil-glass-btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-55"
             >
               <PackageIcon className="h-3.5 w-3.5 shrink-0" />
               <span>{t("apps.actions.install")}</span>
@@ -792,8 +792,8 @@ export function AppCard({
                     : t("widgets.actions.pinToDesktop")
                 }
                 onClick={() => onEnableWidget(app)}
-                className="kiln-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
-                style={{ color: "var(--kiln-accent)" }}
+                className="fictil-glass-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-55"
+                style={{ color: "var(--fictil-accent)" }}
               >
                 <PinIcon className="h-3.5 w-3.5" />
               </button>
@@ -805,10 +805,10 @@ export function AppCard({
             onClick={() => onOpenProgress(activeJobId, app.id)}
             className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition"
             style={{
-              backgroundColor: "var(--kiln-amber-soft)",
+              backgroundColor: "var(--fictil-amber-soft)",
               borderColor:
-                "color-mix(in oklab, var(--kiln-amber) 36%, transparent)",
-              color: "var(--kiln-amber)",
+                "color-mix(in oklab, var(--fictil-amber) 36%, transparent)",
+              color: "var(--fictil-amber)",
             }}
           >
             <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
@@ -822,8 +822,8 @@ export function AppCard({
               onClick={() => onRetryOnboarding(app.id)}
               className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-semibold transition disabled:opacity-55"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
@@ -834,7 +834,7 @@ export function AppCard({
               <button
                 type="button"
                 onClick={() => onTroubleshootWithAi(app, lastPhase)}
-                className="kiln-glass-btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
+                className="fictil-glass-btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
               >
                 <SparkIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("studioAssistant.troubleshoot.cardAction")}</span>
@@ -845,7 +845,7 @@ export function AppCard({
               <button
                 type="button"
                 onClick={() => onOpenProgress(viewJobId, app.id)}
-                className="kiln-glass-btn inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
+                className="fictil-glass-btn inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold"
               >
                 {t("apps.actions.progress")}
               </button>

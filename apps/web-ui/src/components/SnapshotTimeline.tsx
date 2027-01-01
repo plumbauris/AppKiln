@@ -13,8 +13,8 @@ import {
   extractErrorMessage,
   listAppSnapshots,
   rollbackAppSnapshot,
-} from "../lib/kilnApi";
-import type { RollbackAppResult, SnapshotInfo } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { RollbackAppResult, SnapshotInfo } from "../lib/fictilApi";
 
 interface SnapshotTimelineProps {
   appId: string;
@@ -177,7 +177,7 @@ export function SnapshotTimeline({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm font-bold">{t("timeline.title")}</h2>
-          <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("timeline.subtitle")}
           </p>
         </div>
@@ -187,8 +187,8 @@ export function SnapshotTimeline({
           onClick={() => void loadSnapshots()}
           className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border-strong)",
-            backgroundColor: "var(--kiln-surface)",
+            borderColor: "var(--fictil-border-strong)",
+            backgroundColor: "var(--fictil-surface)",
           }}
         >
           <RefreshIcon className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
@@ -201,12 +201,12 @@ export function SnapshotTimeline({
           role="status"
           className="rounded-xl border p-3 text-xs"
           style={{
-            backgroundColor: "var(--kiln-sage-soft)",
-            borderColor: "var(--kiln-sage)",
+            backgroundColor: "var(--fictil-sage-soft)",
+            borderColor: "var(--fictil-sage)",
           }}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--kiln-sage)" }}>
+            <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--fictil-sage)" }}>
               <CheckIcon className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {t("timeline.result.title", {
@@ -219,12 +219,12 @@ export function SnapshotTimeline({
               aria-label={t("common.close")}
               onClick={() => setResultBanner(null)}
               className="rounded p-0.5"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
-          <ul className="mt-1.5 space-y-0.5 text-[11px]" style={{ color: "var(--kiln-ink)" }}>
+          <ul className="mt-1.5 space-y-0.5 text-[11px]" style={{ color: "var(--fictil-ink)" }}>
             {resultBanner.report.safetyRev && (
               <li className="font-mono-tech">
                 {t("timeline.result.safetySnapshot", {
@@ -248,9 +248,9 @@ export function SnapshotTimeline({
             <p
               className="font-mono-tech mt-2 break-words rounded-lg border px-2.5 py-1.5 text-[11px]"
               style={{
-                borderColor: "var(--kiln-amber)",
-                backgroundColor: "var(--kiln-amber-soft)",
-                color: "var(--kiln-ink)",
+                borderColor: "var(--fictil-amber)",
+                backgroundColor: "var(--fictil-amber-soft)",
+                color: "var(--fictil-ink)",
               }}
             >
               {resultBanner.rebuild_warning}
@@ -264,9 +264,9 @@ export function SnapshotTimeline({
           role="alert"
           className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
           style={{
-            borderColor: "var(--kiln-danger)",
-            backgroundColor: "var(--kiln-danger-soft)",
-            color: "var(--kiln-danger)",
+            borderColor: "var(--fictil-danger)",
+            backgroundColor: "var(--fictil-danger-soft)",
+            color: "var(--fictil-danger)",
           }}
         >
           <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -278,25 +278,25 @@ export function SnapshotTimeline({
         <div
           className="flex items-center justify-center gap-2 rounded-xl border py-8 text-xs"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface)",
-            color: "var(--kiln-ink-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface)",
+            color: "var(--fictil-ink-muted)",
           }}
         >
-          <RefreshIcon className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--kiln-accent)" }} />
+          <RefreshIcon className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--fictil-accent)" }} />
           <span>{t("timeline.loading")}</span>
         </div>
       ) : snapshots.length === 0 ? (
         <div
           className="flex flex-col items-center justify-center rounded-xl border px-4 py-8 text-center"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface)",
           }}
         >
-          <HistoryIcon className="h-6 w-6" style={{ color: "var(--kiln-ink-muted)" }} />
+          <HistoryIcon className="h-6 w-6" style={{ color: "var(--fictil-ink-muted)" }} />
           <p className="mt-2 text-xs font-semibold">{t("timeline.emptyTitle")}</p>
-          <p className="mt-1 text-[11px]" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-1 text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("timeline.emptyBody")}
           </p>
         </div>
@@ -307,8 +307,8 @@ export function SnapshotTimeline({
               key={snap.rev}
               className="rounded-xl border p-3"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface)",
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -316,8 +316,8 @@ export function SnapshotTimeline({
                   <span
                     className="font-mono-tech rounded-md px-1.5 py-0.5 text-[11px] font-semibold"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink)",
                     }}
                   >
                     {snap.shortRev}
@@ -327,8 +327,8 @@ export function SnapshotTimeline({
                       key={tag}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        color: "var(--kiln-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-accent)",
                       }}
                     >
                       {tag}
@@ -338,8 +338,8 @@ export function SnapshotTimeline({
                     <span
                       className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-sage-soft)",
-                        color: "var(--kiln-sage)",
+                        backgroundColor: "var(--fictil-sage-soft)",
+                        color: "var(--fictil-sage)",
                       }}
                     >
                       <ShieldKeyIcon className="h-2.5 w-2.5" />
@@ -349,7 +349,7 @@ export function SnapshotTimeline({
                 </div>
                 <time
                   className="text-[10px]"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                   dateTime={snap.timestamp}
                 >
                   {formatTimestamp(snap.timestamp, locale)}
@@ -367,9 +367,9 @@ export function SnapshotTimeline({
                   onClick={() => openConfirm(snap)}
                   className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-55"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    color: "var(--kiln-ink)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: "var(--fictil-ink)",
                   }}
                 >
                   <HistoryIcon className="h-3 w-3" />
@@ -394,7 +394,7 @@ export function SnapshotTimeline({
       >
         <div
           className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4"
-          style={{ borderColor: "var(--kiln-border)" }}
+          style={{ borderColor: "var(--fictil-border)" }}
         >
           <h1
             ref={titleRef}
@@ -411,18 +411,18 @@ export function SnapshotTimeline({
             onClick={closeConfirm}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border)",
-              backgroundColor: "var(--kiln-surface-muted)",
+              borderColor: "var(--fictil-border)",
+              backgroundColor: "var(--fictil-surface-muted)",
             }}
           >
             <CloseIcon className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="kiln-scroll min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+        <div className="fictil-scroll min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           {target && (
             <>
-              <p className="text-xs leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+              <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink)" }}>
                 {t("timeline.dialog.body", {
                   rev: target.shortRev,
                   summary: target.summary,
@@ -432,8 +432,8 @@ export function SnapshotTimeline({
               <div
                 className="rounded-xl border p-3"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface-muted)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
                 }}
               >
                 <label
@@ -449,14 +449,14 @@ export function SnapshotTimeline({
                     disabled={!target.hasDataBackup || rollingBack}
                     aria-describedby={restoreDescId}
                     onChange={(e) => setRestoreData(e.target.checked)}
-                    className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                    className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                   />
                   <span>{t("timeline.dialog.restoreDataLabel")}</span>
                 </label>
                 <p
                   id={restoreDescId}
                   className="mt-1.5 ps-6 text-[11px] leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {target.hasDataBackup
                     ? t("timeline.dialog.restoreDataHint")
@@ -471,7 +471,7 @@ export function SnapshotTimeline({
               <p
                 role="alert"
                 className="flex items-center gap-1.5 text-xs font-medium"
-                style={{ color: "var(--kiln-danger)" }}
+                style={{ color: "var(--fictil-danger)" }}
               >
                 <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                 <span className="break-words">{dialogError}</span>
@@ -483,8 +483,8 @@ export function SnapshotTimeline({
         <div
           className="flex shrink-0 items-center justify-end gap-2 border-t px-5 py-3"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <button
@@ -493,8 +493,8 @@ export function SnapshotTimeline({
             onClick={closeConfirm}
             className="min-h-9 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
             }}
           >
             {t("timeline.dialog.cancel")}
@@ -505,8 +505,8 @@ export function SnapshotTimeline({
             onClick={() => void handleConfirmRollback()}
             className="min-h-9 rounded-xl px-4 py-1.5 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-accent)",
-              color: "var(--kiln-accent-ink)",
+              backgroundColor: "var(--fictil-accent)",
+              color: "var(--fictil-accent-ink)",
             }}
           >
             {rollingBack ? t("timeline.dialog.rollingBack") : t("timeline.dialog.confirm")}

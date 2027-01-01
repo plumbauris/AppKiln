@@ -9,8 +9,8 @@ import {
   revokeByokProxy,
   submitAppSecrets,
   validateCustomSecretPair,
-} from "../lib/kilnApi";
-import type { AppSecretStatus, SecretRequirement } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { AppSecretStatus, SecretRequirement } from "../lib/fictilApi";
 
 interface AppSecretsModalProps {
   open: boolean;
@@ -197,13 +197,13 @@ export function AppSecretsModal({
     >
       <div
         className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6"
-        style={{ borderColor: "var(--kiln-border)" }}
+        style={{ borderColor: "var(--fictil-border)" }}
       >
         <div>
           <h1 ref={titleRef} id={titleId} tabIndex={-1} className="text-lg font-bold tracking-tight">
             {t("secrets.title")}
           </h1>
-          <p className="mt-0.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+          <p className="mt-0.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
             {appName ? `${appName} (${appId})` : appId}
           </p>
         </div>
@@ -214,8 +214,8 @@ export function AppSecretsModal({
           onClick={onClose}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <CloseIcon className="h-4 w-4" />
@@ -223,15 +223,15 @@ export function AppSecretsModal({
       </div>
 
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-        <div ref={bodyRef} className="kiln-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
+        <div ref={bodyRef} className="fictil-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           <p
             className="flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
             style={{
-              backgroundColor: "var(--kiln-surface-muted)",
-              color: "var(--kiln-ink-muted)",
+              backgroundColor: "var(--fictil-surface-muted)",
+              color: "var(--fictil-ink-muted)",
             }}
           >
-            <ShieldKeyIcon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--kiln-accent)" }} />
+            <ShieldKeyIcon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--fictil-accent)" }} />
             <span>{jobId ? t("secrets.onboardingHint") : t("secrets.subtitle")}</span>
           </p>
 
@@ -240,9 +240,9 @@ export function AppSecretsModal({
               role="alert"
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <span className="flex items-start gap-2">
@@ -255,9 +255,9 @@ export function AppSecretsModal({
                 onClick={() => void loadStatus(appId)}
                 className="min-h-8 shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-danger)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-danger)",
+                  borderColor: "var(--fictil-danger)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-danger)",
                 }}
               >
                 {t("common.retry")}
@@ -270,9 +270,9 @@ export function AppSecretsModal({
               role="alert"
               className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -285,9 +285,9 @@ export function AppSecretsModal({
               role="status"
               className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
               style={{
-                backgroundColor: "var(--kiln-sage-soft)",
-                borderColor: "var(--kiln-sage)",
-                color: "var(--kiln-sage)",
+                backgroundColor: "var(--fictil-sage-soft)",
+                borderColor: "var(--fictil-sage)",
+                color: "var(--fictil-sage)",
               }}
             >
               <CheckIcon className="h-4 w-4 shrink-0" />
@@ -297,19 +297,19 @@ export function AppSecretsModal({
 
           {/* Configured key name badges */}
           <section className="space-y-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--kiln-ink-muted)" }}>
+            <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("secrets.configuredTitle")}
             </h2>
             {loading ? (
-              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("common.loading")}
               </p>
             ) : !status ? (
-              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                 —
               </p>
             ) : status.configured_keys.length === 0 ? (
-              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("secrets.configuredNone")}
               </p>
             ) : (
@@ -319,8 +319,8 @@ export function AppSecretsModal({
                     key={key}
                     className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     style={{
-                      backgroundColor: "var(--kiln-sage-soft)",
-                      color: "var(--kiln-sage)",
+                      backgroundColor: "var(--fictil-sage-soft)",
+                      color: "var(--fictil-sage)",
                     }}
                   >
                     <CheckIcon className="h-3 w-3" />
@@ -335,8 +335,8 @@ export function AppSecretsModal({
           <section
             className="rounded-2xl border p-4"
             style={{
-              borderColor: enableByok ? "var(--kiln-accent)" : "var(--kiln-border)",
-              backgroundColor: enableByok ? "var(--kiln-accent-soft)" : "var(--kiln-surface)",
+              borderColor: enableByok ? "var(--fictil-accent)" : "var(--fictil-border)",
+              backgroundColor: enableByok ? "var(--fictil-accent-soft)" : "var(--fictil-surface)",
             }}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -346,7 +346,7 @@ export function AppSecretsModal({
                   checked={enableByok}
                   disabled={!canSubmit}
                   onChange={(e) => setEnableByok(e.target.checked)}
-                  className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0 disabled:opacity-60"
+                  className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0 disabled:opacity-60"
                 />
                 <span>
                   <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -355,15 +355,15 @@ export function AppSecretsModal({
                       <span
                         className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                         style={{
-                          backgroundColor: "var(--kiln-sage-soft)",
-                          color: "var(--kiln-sage)",
+                          backgroundColor: "var(--fictil-sage-soft)",
+                          color: "var(--fictil-sage)",
                         }}
                       >
                         {t("secrets.byok.enabledBadge")}
                       </span>
                     )}
                   </span>
-                  <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("secrets.byok.description")}
                   </span>
                 </span>
@@ -376,9 +376,9 @@ export function AppSecretsModal({
                   onClick={() => void handleRevokeByok()}
                   className="min-h-9 shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-danger)",
-                    backgroundColor: "var(--kiln-surface)",
-                    color: "var(--kiln-danger)",
+                    borderColor: "var(--fictil-danger)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-danger)",
                   }}
                 >
                   {revoking ? t("secrets.byok.revoking") : t("secrets.byok.revoke")}
@@ -390,9 +390,9 @@ export function AppSecretsModal({
                 role="note"
                 className="mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs leading-relaxed"
                 style={{
-                  borderColor: "var(--kiln-amber)",
-                  backgroundColor: "var(--kiln-amber-soft)",
-                  color: "var(--kiln-amber)",
+                  borderColor: "var(--fictil-amber)",
+                  backgroundColor: "var(--fictil-amber-soft)",
+                  color: "var(--fictil-amber)",
                 }}
               >
                 <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -405,7 +405,7 @@ export function AppSecretsModal({
           <section className="space-y-3">
             <h2 className="text-sm font-semibold">{t("secrets.requiredTitle")}</h2>
             {requirements.length === 0 ? (
-              <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("secrets.requiredEmpty")}
               </p>
             ) : (
@@ -419,15 +419,15 @@ export function AppSecretsModal({
                       <label htmlFor={inputId} className="font-mono-tech text-xs font-semibold">
                         {req.env}
                       </label>
-                      <span className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                      <span className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                         {req.label}
                       </span>
                       {isConfigured && (
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-sage-soft)",
-                            color: "var(--kiln-sage)",
+                            backgroundColor: "var(--fictil-sage-soft)",
+                            color: "var(--fictil-sage)",
                           }}
                         >
                           {t("secrets.configuredBadge")}
@@ -437,8 +437,8 @@ export function AppSecretsModal({
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-surface-muted)",
-                            color: "var(--kiln-ink-muted)",
+                            backgroundColor: "var(--fictil-surface-muted)",
+                            color: "var(--fictil-ink-muted)",
                           }}
                         >
                           {t("secrets.optionalBadge")}
@@ -448,8 +448,8 @@ export function AppSecretsModal({
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            color: "var(--kiln-accent)",
+                            backgroundColor: "var(--fictil-accent-soft)",
+                            color: "var(--fictil-accent)",
                           }}
                         >
                           {t("secrets.byokBadge")}
@@ -473,7 +473,7 @@ export function AppSecretsModal({
                         onChange={(e) =>
                           setValues((prev) => ({ ...prev, [req.env]: e.target.value }))
                         }
-                        className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-sm"
+                        className="fictil-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2 text-sm"
                       />
                       <button
                         type="button"
@@ -484,8 +484,8 @@ export function AppSecretsModal({
                         }
                         className="inline-flex min-w-10 items-center justify-center rounded-xl border px-2.5"
                         style={{
-                          borderColor: "var(--kiln-border-strong)",
-                          backgroundColor: "var(--kiln-surface-muted)",
+                          borderColor: "var(--fictil-border-strong)",
+                          backgroundColor: "var(--fictil-surface-muted)",
                         }}
                       >
                         <EyeIcon off={isShown} className="h-4 w-4" />
@@ -498,7 +498,7 @@ export function AppSecretsModal({
           </section>
 
           {/* Optional custom env var */}
-          <section className="space-y-2 border-t pt-4" style={{ borderColor: "var(--kiln-border)" }}>
+          <section className="space-y-2 border-t pt-4" style={{ borderColor: "var(--fictil-border)" }}>
             <h2 className="text-xs font-semibold">{t("secrets.customTitle")}</h2>
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
               <label htmlFor={customKeyId} className="visually-hidden">
@@ -515,7 +515,7 @@ export function AppSecretsModal({
                   setCustomKey(e.target.value);
                   if (error) setError(null);
                 }}
-                className="kiln-input font-mono-tech rounded-xl px-3 py-2 text-xs"
+                className="fictil-input font-mono-tech rounded-xl px-3 py-2 text-xs"
               />
               <label htmlFor={customValId} className="visually-hidden">
                 {t("secrets.customValuePlaceholder")}
@@ -531,7 +531,7 @@ export function AppSecretsModal({
                   setCustomValue(e.target.value);
                   if (error) setError(null);
                 }}
-                className="kiln-input font-mono-tech rounded-xl px-3 py-2 text-xs"
+                className="fictil-input font-mono-tech rounded-xl px-3 py-2 text-xs"
               />
               <button
                 type="button"
@@ -540,8 +540,8 @@ export function AppSecretsModal({
                 onClick={() => setShowCustomVal((prev) => !prev)}
                 className="inline-flex min-h-9 min-w-10 items-center justify-center rounded-xl border px-2.5"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface-muted)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface-muted)",
                 }}
               >
                 <EyeIcon off={showCustomVal} className="h-4 w-4" />
@@ -553,8 +553,8 @@ export function AppSecretsModal({
         <div
           className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t px-5 py-3.5 sm:px-6"
           style={{
-            borderColor: "var(--kiln-border)",
-            backgroundColor: "var(--kiln-surface-muted)",
+            borderColor: "var(--fictil-border)",
+            backgroundColor: "var(--fictil-surface-muted)",
           }}
         >
           <div>
@@ -568,9 +568,9 @@ export function AppSecretsModal({
                 }}
                 className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-danger)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-danger)",
+                  borderColor: "var(--fictil-danger)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-danger)",
                 }}
               >
                 {t("secrets.cancelOnboarding")}
@@ -584,8 +584,8 @@ export function AppSecretsModal({
               onClick={onClose}
               className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-border-strong)",
-                backgroundColor: "var(--kiln-surface)",
+                borderColor: "var(--fictil-border-strong)",
+                backgroundColor: "var(--fictil-surface)",
               }}
             >
               {t("common.close")}
@@ -595,8 +595,8 @@ export function AppSecretsModal({
               disabled={!canSubmit}
               className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
               style={{
-                backgroundColor: "var(--kiln-accent)",
-                color: "var(--kiln-accent-ink)",
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
               }}
             >
               {saving

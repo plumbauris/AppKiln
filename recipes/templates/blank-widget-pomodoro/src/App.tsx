@@ -8,7 +8,7 @@ const PRESETS: Record<ModeKey, { label: string; seconds: number }> = {
   long: { label: "Long", seconds: 15 * 60 },
 };
 
-const COUNT_KEY = "appkiln.widget-pomodoro.completed";
+const COUNT_KEY = "fictil.widget-pomodoro.completed";
 
 function loadCompleted(): number {
   try {
@@ -101,9 +101,9 @@ export default function App() {
         height: "100%",
         padding: "30px 14px 14px",
         borderRadius: 18,
-        background: "var(--kiln-glass-tint, rgba(250, 245, 240, 0.84))",
-        color: "var(--kiln-ink, #231814)",
-        border: "1px solid var(--kiln-border, rgba(184, 74, 39, 0.22))",
+        background: "var(--fictil-glass-tint, rgba(250, 245, 240, 0.84))",
+        color: "var(--fictil-ink, #231814)",
+        border: "1px solid var(--fictil-border, rgba(184, 74, 39, 0.22))",
         backdropFilter: "blur(18px) saturate(140%)",
         WebkitBackdropFilter: "blur(18px) saturate(140%)",
         boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.35)",
@@ -125,7 +125,7 @@ export default function App() {
                 fontWeight: 600,
                 cursor: "pointer",
                 background: active
-                  ? "var(--kiln-accent, #b84a27)"
+                  ? "var(--fictil-accent, #b84a27)"
                   : "rgba(128, 128, 128, 0.14)",
                 color: active ? "#fff" : "inherit",
               }}
@@ -165,7 +165,7 @@ export default function App() {
             cy="66"
             r={radius}
             fill="none"
-            stroke="var(--kiln-accent, #b84a27)"
+            stroke="var(--fictil-accent, #b84a27)"
             strokeWidth="7"
             strokeLinecap="round"
             strokeDasharray={circumference}
@@ -203,7 +203,7 @@ export default function App() {
             fontSize: 12,
             fontWeight: 600,
             cursor: "pointer",
-            background: "var(--kiln-accent, #b84a27)",
+            background: "var(--fictil-accent, #b84a27)",
             color: "#fff",
           }}
         >
@@ -216,7 +216,7 @@ export default function App() {
             setRemaining(total);
           }}
           style={{
-            border: "1px solid var(--kiln-border, rgba(184, 74, 39, 0.25))",
+            border: "1px solid var(--fictil-border, rgba(184, 74, 39, 0.25))",
             borderRadius: 10,
             padding: "6px 12px",
             fontSize: 12,

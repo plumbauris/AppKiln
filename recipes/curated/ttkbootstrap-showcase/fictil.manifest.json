@@ -1,0 +1,42 @@
+{
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "ttkbootstrap-showcase",
+  "name": "TTKBootstrap Showcase",
+  "kind": "native_gui",
+  "runtimes": {
+    "node": null,
+    "python": "3.12"
+  },
+  "requiredSecrets": [],
+  "setup": [
+    {
+      "cmd": "uv",
+      "args": ["venv"]
+    },
+    {
+      "cmd": "uv",
+      "args": ["pip", "install", "-e", "."]
+    }
+  ],
+  "start": {
+    "cmd": "uv",
+    "args": ["run", "python", "-m", "ttkbootstrap.cli", "demo"],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "window",
+    "timeoutSec": 30
+  },
+  "window": {
+    "width": 1080,
+    "height": 720,
+    "title": "TTKBootstrap Showcase"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "recipe",
+    "url": "https://github.com/israel-dryer/ttkbootstrap",
+    "importedAt": "2027-01-01T00:00:00Z"
+  }
+}

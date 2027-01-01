@@ -1,12 +1,12 @@
 {
-  "name": "appkiln",
+  "name": "fictil",
   "version": "0.3.0-beta.1",
   "private": true,
   "license": "Apache-2.0",
   "scripts": {
     "test:ui": "pnpm --dir apps/web-ui test",
     "build:ui": "pnpm --dir apps/web-ui build",
-    "dev:studio": "pnpm --dir apps/web-ui exec tauri dev --config ../appkiln-studio/tauri.conf.json -- --no-default-features",
+    "dev:studio": "pnpm --dir apps/web-ui exec tauri dev --config ../fictil-studio/tauri.conf.json -- --no-default-features",
     "build:release": "pnpm --dir apps/web-ui build && cargo build --release --workspace",
     "bundle:nsis": "powershell -ExecutionPolicy Bypass -File scripts/build-nsis.ps1"
   }

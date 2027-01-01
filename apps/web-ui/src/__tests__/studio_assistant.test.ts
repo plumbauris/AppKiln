@@ -25,7 +25,7 @@ import type {
   OnboardingPhase,
   PillPendingApproval,
   Settings,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 function makeApp(
   overrides: Partial<AppRecord> & { id: string; name: string },
@@ -33,7 +33,7 @@ function makeApp(
   return {
     state: "installed",
     kind: "web",
-    sandboxPath: `D:\\Kiln\\sandboxes\\${overrides.id}`,
+    sandboxPath: `D:\\Fictil\\sandboxes\\${overrides.id}`,
     shortcutPaths: [],
     installedTag: null,
     createdAt: "2026-12-01T00:00:00Z",
@@ -207,7 +207,7 @@ describe("shouldToggleStudioAssistantShortcut", () => {
             tagName: "DIV",
             isContentEditable: false,
             closest: (sel: string) =>
-              sel.includes("data-kiln-hotkey-recording") ? {} : null,
+              sel.includes("data-fictil-hotkey-recording") ? {} : null,
           },
         }),
       ),

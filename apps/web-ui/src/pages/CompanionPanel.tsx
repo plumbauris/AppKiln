@@ -47,7 +47,7 @@ import {
   setElementPickMode,
   stripDataUrlPrefix,
   triggerAppRebuild,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AiConfig,
   BrowserErrorEntry,
@@ -55,7 +55,7 @@ import type {
   PickedElementInfo,
   ScreenshotCaptureResult,
   Settings,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 type CompanionTab = "chat" | "timeline";
 
@@ -140,7 +140,7 @@ export function CompanionPanel({
     };
   }, []);
 
-  // Load AI settings and keep live-synced with Studio via `kiln://settings-updated`.
+  // Load AI settings and keep live-synced with Studio via `fictil://settings-updated`.
   useEffect(() => {
     if (!isDesktopRuntime()) return;
     let active = true;
@@ -160,7 +160,7 @@ export function CompanionPanel({
       })
       .catch(() => {});
 
-    void listen<Settings>("kiln://settings-updated", (event) => {
+    void listen<Settings>("fictil://settings-updated", (event) => {
       if (active && mountedRef.current && event.payload?.ai) {
         settingsSeqRef.current += 1;
         setAiSettings(event.payload.ai);
@@ -669,28 +669,28 @@ export function CompanionPanel({
           : "mx-auto h-[min(760px,calc(100dvh-7rem))] max-w-[460px] overflow-hidden rounded-2xl border shadow-lg"
       }`}
       style={{
-        backgroundColor: "var(--kiln-bg)",
-        borderColor: "var(--kiln-border)",
+        backgroundColor: "var(--fictil-bg)",
+        borderColor: "var(--fictil-border)",
       }}
     >
       {/* 1. Top Draggable Bar */}
       <header
         onPointerDown={handleHeaderPointerDown}
         title={standalone && !pinned ? t("companion.header.dragHint") : undefined}
-        className={`kiln-drag-strip relative z-50 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 ${
+        className={`fictil-drag-strip relative z-50 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 ${
           standalone && !pinned ? "cursor-grab active:cursor-grabbing" : ""
         }`}
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <div className="flex min-w-0 items-center gap-2">
           <div
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
             style={{
-              backgroundColor: "var(--kiln-accent-soft)",
-              color: "var(--kiln-accent)",
+              backgroundColor: "var(--fictil-accent-soft)",
+              color: "var(--fictil-accent)",
             }}
           >
             <SparkIcon className="h-4 w-4" />
@@ -706,12 +706,12 @@ export function CompanionPanel({
                   style={
                     session.serve_mode === "dev_server"
                       ? {
-                          backgroundColor: "var(--kiln-amber-soft)",
-                          color: "var(--kiln-amber)",
+                          backgroundColor: "var(--fictil-amber-soft)",
+                          color: "var(--fictil-amber)",
                         }
                       : {
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
                         }
                   }
                 >
@@ -724,22 +724,22 @@ export function CompanionPanel({
                   style={
                     session.status === "error"
                       ? {
-                          backgroundColor: "var(--kiln-danger-soft)",
-                          color: "var(--kiln-danger)",
+                          backgroundColor: "var(--fictil-danger-soft)",
+                          color: "var(--fictil-danger)",
                         }
                       : session.status === "awaiting_approval"
                         ? {
-                            backgroundColor: "var(--kiln-amber-soft)",
-                            color: "var(--kiln-amber)",
+                            backgroundColor: "var(--fictil-amber-soft)",
+                            color: "var(--fictil-amber)",
                           }
                         : session.status === "running" || session.status === "rebuilding"
                           ? {
-                              backgroundColor: "var(--kiln-accent-soft)",
-                              color: "var(--kiln-accent)",
+                              backgroundColor: "var(--fictil-accent-soft)",
+                              color: "var(--fictil-accent)",
                             }
                           : {
-                              backgroundColor: "var(--kiln-sage-soft)",
-                              color: "var(--kiln-sage)",
+                              backgroundColor: "var(--fictil-sage-soft)",
+                              color: "var(--fictil-sage)",
                             }
                   }
                 >
@@ -750,8 +750,8 @@ export function CompanionPanel({
                 <span
                   className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
                   style={{
-                    backgroundColor: "var(--kiln-accent-soft)",
-                    color: "var(--kiln-accent)",
+                    backgroundColor: "var(--fictil-accent-soft)",
+                    color: "var(--fictil-accent)",
                   }}
                 >
                   {t("companion.header.autoTiled")}
@@ -773,14 +773,14 @@ export function CompanionPanel({
               style={
                 pinned
                   ? {
-                      borderColor: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-accent-soft)",
-                      color: "var(--kiln-accent)",
+                      borderColor: "var(--fictil-accent)",
+                      backgroundColor: "var(--fictil-accent-soft)",
+                      color: "var(--fictil-accent)",
                     }
                   : {
-                      borderColor: "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      borderColor: "var(--fictil-border)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }
               }
             >
@@ -795,9 +795,9 @@ export function CompanionPanel({
               onClick={() => void handleCloseWindow()}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface-muted)",
-                color: "var(--kiln-ink)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface-muted)",
+                color: "var(--fictil-ink)",
               }}
             >
               <CloseIcon className="h-3.5 w-3.5" />
@@ -809,15 +809,15 @@ export function CompanionPanel({
       {/* Stage below draggable Companion header */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
-          id={standalone ? "kiln-main-content" : undefined}
+          id={standalone ? "fictil-main-content" : undefined}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
       {/* 2. Context Preview Strip */}
       <section
         className="shrink-0 space-y-2 border-b px-3 py-2.5"
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <div className="flex items-start gap-2.5">
@@ -825,8 +825,8 @@ export function CompanionPanel({
           <div
             className="relative flex h-14 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border"
             style={{
-              borderColor: annotatedBase64 ? "var(--kiln-danger)" : "var(--kiln-border)",
-              backgroundColor: "var(--kiln-surface-muted)",
+              borderColor: annotatedBase64 ? "var(--fictil-danger)" : "var(--fictil-border)",
+              backgroundColor: "var(--fictil-surface-muted)",
             }}
           >
             {displayScreenshot ? (
@@ -836,7 +836,7 @@ export function CompanionPanel({
                 className="h-full w-full object-cover"
               />
             ) : (
-              <CameraIcon className="h-4 w-4" style={{ color: "var(--kiln-ink-muted)" }} />
+              <CameraIcon className="h-4 w-4" style={{ color: "var(--fictil-ink-muted)" }} />
             )}
             {displayScreenshot && (
               <button
@@ -850,9 +850,9 @@ export function CompanionPanel({
                 }}
                 className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full border shadow-sm transition"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-ink)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-ink)",
                 }}
               >
                 <CloseIcon className="h-3 w-3" />
@@ -862,8 +862,8 @@ export function CompanionPanel({
               <span
                 className="absolute inset-x-0 bottom-0 px-1 py-0.5 text-center text-[9px] font-bold"
                 style={{
-                  backgroundColor: "var(--kiln-danger)",
-                  color: "var(--kiln-danger-ink)",
+                  backgroundColor: "var(--fictil-danger)",
+                  color: "var(--fictil-danger-ink)",
                 }}
               >
                 {t("companion.context.annotatedBadge")}
@@ -879,8 +879,8 @@ export function CompanionPanel({
               onClick={() => void handleCapture()}
               className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-border-strong)",
-                backgroundColor: "var(--kiln-surface-muted)",
+                borderColor: "var(--fictil-border-strong)",
+                backgroundColor: "var(--fictil-surface-muted)",
               }}
             >
               {capturing ? (
@@ -903,13 +903,13 @@ export function CompanionPanel({
               style={
                 annotatedBase64
                   ? {
-                      borderColor: "var(--kiln-danger)",
-                      backgroundColor: "var(--kiln-danger-soft)",
-                      color: "var(--kiln-danger)",
+                      borderColor: "var(--fictil-danger)",
+                      backgroundColor: "var(--fictil-danger-soft)",
+                      color: "var(--fictil-danger)",
                     }
                   : {
-                      borderColor: "var(--kiln-border-strong)",
-                      backgroundColor: "var(--kiln-surface)",
+                      borderColor: "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
                     }
               }
             >
@@ -927,13 +927,13 @@ export function CompanionPanel({
               style={
                 pickMode
                   ? {
-                      borderColor: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      borderColor: "var(--fictil-accent)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }
                   : {
-                      borderColor: "var(--kiln-border-strong)",
-                      backgroundColor: "var(--kiln-surface)",
+                      borderColor: "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
                     }
               }
             >
@@ -952,19 +952,19 @@ export function CompanionPanel({
               className="inline-flex min-h-7 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition"
               style={{
                 borderColor:
-                  browserErrors.length > 0 ? "var(--kiln-danger)" : "var(--kiln-border)",
+                  browserErrors.length > 0 ? "var(--fictil-danger)" : "var(--fictil-border)",
                 backgroundColor:
                   browserErrors.length > 0
-                    ? "var(--kiln-danger-soft)"
-                    : "var(--kiln-surface)",
+                    ? "var(--fictil-danger-soft)"
+                    : "var(--fictil-surface)",
                 color:
-                  browserErrors.length > 0 ? "var(--kiln-danger)" : "var(--kiln-ink-muted)",
+                  browserErrors.length > 0 ? "var(--fictil-danger)" : "var(--fictil-ink-muted)",
               }}
             >
               {browserErrors.length > 0 && (
                 <span
                   className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: "var(--kiln-danger)" }}
+                  style={{ backgroundColor: "var(--fictil-danger)" }}
                   aria-hidden="true"
                 />
               )}
@@ -977,7 +977,7 @@ export function CompanionPanel({
                 type="button"
                 onClick={() => setAnnotatedBase64(null)}
                 className="text-[10px] font-medium underline"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("companion.context.clearAnnotation")}
               </button>
@@ -990,12 +990,12 @@ export function CompanionPanel({
           <div
             className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
             style={{
-              borderColor: "var(--kiln-accent)",
-              backgroundColor: "var(--kiln-accent-soft)",
+              borderColor: "var(--fictil-accent)",
+              backgroundColor: "var(--fictil-accent-soft)",
             }}
           >
             <div className="min-w-0 flex-1">
-              <span className="font-semibold" style={{ color: "var(--kiln-accent)" }}>
+              <span className="font-semibold" style={{ color: "var(--fictil-accent)" }}>
                 {t("companion.context.pickedLabel")}:
               </span>{" "}
               <span
@@ -1010,7 +1010,7 @@ export function CompanionPanel({
               aria-label={t("companion.context.clearPicked")}
               onClick={handleDismissPicked}
               className="shrink-0 rounded p-0.5"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               <CloseIcon className="h-3.5 w-3.5" />
             </button>
@@ -1022,8 +1022,8 @@ export function CompanionPanel({
           <div
             className="space-y-2 rounded-xl border p-2.5 text-[11px]"
             style={{
-              borderColor: "var(--kiln-border)",
-              backgroundColor: "var(--kiln-surface-muted)",
+              borderColor: "var(--fictil-border)",
+              backgroundColor: "var(--fictil-surface-muted)",
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1032,7 +1032,7 @@ export function CompanionPanel({
                   type="checkbox"
                   checked={includeLogs}
                   onChange={(e) => setIncludeLogs(e.target.checked)}
-                  className="kiln-accent-check h-3.5 w-3.5"
+                  className="fictil-accent-check h-3.5 w-3.5"
                 />
                 <span>{t("companion.context.includeLogs")}</span>
               </label>
@@ -1041,7 +1041,7 @@ export function CompanionPanel({
                   type="button"
                   onClick={() => void handleClearErrors()}
                   className="font-semibold"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 >
                   {t("companion.context.clearErrors")}
                 </button>
@@ -1049,7 +1049,7 @@ export function CompanionPanel({
             </div>
 
             {browserErrors.length === 0 ? (
-              <p style={{ color: "var(--kiln-ink-muted)" }}>
+              <p style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("companion.context.errorsEmpty")}
               </p>
             ) : (
@@ -1059,16 +1059,16 @@ export function CompanionPanel({
                     key={`${err.timestamp_ms}-${idx}`}
                     className="rounded-lg border px-2 py-1.5"
                     style={{
-                      borderColor: "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface)",
+                      borderColor: "var(--fictil-border)",
+                      backgroundColor: "var(--fictil-surface)",
                     }}
                   >
                     <div className="flex items-center gap-1.5">
                       <span
                         className="rounded px-1 py-0.5 text-[9px] font-bold uppercase"
                         style={{
-                          backgroundColor: "var(--kiln-danger-soft)",
-                          color: "var(--kiln-danger)",
+                          backgroundColor: "var(--fictil-danger-soft)",
+                          color: "var(--fictil-danger)",
                         }}
                       >
                         {t(`companion.context.errorKinds.${err.kind}`)}
@@ -1081,7 +1081,7 @@ export function CompanionPanel({
                       {err.source && (
                         <span
                           className="font-mono-tech truncate text-[10px]"
-                          style={{ color: "var(--kiln-ink-muted)" }}
+                          style={{ color: "var(--fictil-ink-muted)" }}
                           title={err.source}
                         >
                           {err.source}
@@ -1106,8 +1106,8 @@ export function CompanionPanel({
         onKeyDown={handleTabKeyDown}
         className="flex shrink-0 border-b px-3"
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <button
@@ -1119,7 +1119,7 @@ export function CompanionPanel({
           aria-controls={chatPanelId}
           tabIndex={tab === "chat" ? 0 : -1}
           onClick={() => setTab("chat")}
-          className="kiln-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+          className="fictil-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
         >
           <MessageIcon className="h-3.5 w-3.5" />
           <span>{t("companion.tabs.chat")}</span>
@@ -1133,7 +1133,7 @@ export function CompanionPanel({
           aria-controls={timelinePanelId}
           tabIndex={tab === "timeline" ? 0 : -1}
           onClick={() => setTab("timeline")}
-          className="kiln-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+          className="fictil-tab inline-flex min-h-9 items-center gap-1.5 px-3 py-2 text-xs font-semibold"
         >
           <HistoryIcon className="h-3.5 w-3.5" />
           <span>{t("companion.tabs.timeline")}</span>
@@ -1141,8 +1141,8 @@ export function CompanionPanel({
             <span
               className="font-mono-tech rounded-full px-1.5 py-0.5 text-[10px] leading-none"
               style={{
-                backgroundColor: "var(--kiln-surface-muted)",
-                color: "var(--kiln-ink-muted)",
+                backgroundColor: "var(--fictil-surface-muted)",
+                color: "var(--fictil-ink-muted)",
               }}
             >
               {snapshotCount}
@@ -1174,17 +1174,17 @@ export function CompanionPanel({
               role="alert"
               className="space-y-2 rounded-xl border p-3 text-xs"
               style={{
-                borderColor: "var(--kiln-amber)",
-                backgroundColor: "var(--kiln-amber-soft)",
+                borderColor: "var(--fictil-amber)",
+                backgroundColor: "var(--fictil-amber-soft)",
               }}
             >
               <div className="flex items-start gap-2">
                 <AlertIcon
                   className="mt-0.5 h-4 w-4 shrink-0"
-                  style={{ color: "var(--kiln-amber)" }}
+                  style={{ color: "var(--fictil-amber)" }}
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="font-semibold" style={{ color: "var(--kiln-amber)" }}>
+                  <p className="font-semibold" style={{ color: "var(--fictil-amber)" }}>
                     {t("companion.chat.rebuildWarningTitle")}
                   </p>
                   <p className="font-mono-tech mt-1 max-h-24 overflow-auto break-words whitespace-pre-wrap text-[11px]">
@@ -1205,8 +1205,8 @@ export function CompanionPanel({
                 }
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 <HammerIcon className="h-3.5 w-3.5" />
@@ -1223,13 +1223,13 @@ export function CompanionPanel({
               <div
                 className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px]"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface)",
                 }}
               >
                 <div className="min-w-0">
                   <p className="font-semibold">{t("companion.chat.rebuildBannerTitle")}</p>
-                  <p className="mt-0.5" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <p className="mt-0.5" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("companion.chat.rebuildBannerBody")}
                   </p>
                 </div>
@@ -1239,8 +1239,8 @@ export function CompanionPanel({
                   onClick={() => void handleRebuildStatic()}
                   className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-55"
                   style={{
-                    backgroundColor: "var(--kiln-accent-soft)",
-                    color: "var(--kiln-accent)",
+                    backgroundColor: "var(--fictil-accent-soft)",
+                    color: "var(--fictil-accent)",
                   }}
                 >
                   {rebuilding ? (
@@ -1262,9 +1262,9 @@ export function CompanionPanel({
               role="status"
               className="flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium"
               style={{
-                borderColor: "var(--kiln-sage)",
-                backgroundColor: "var(--kiln-sage-soft)",
-                color: "var(--kiln-sage)",
+                borderColor: "var(--fictil-sage)",
+                backgroundColor: "var(--fictil-sage-soft)",
+                color: "var(--fictil-sage)",
               }}
             >
               <CheckIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1279,20 +1279,20 @@ export function CompanionPanel({
               <div
                 className="rounded-2xl border px-4 py-7 text-center"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface)",
                 }}
               >
                 <SparkIcon
                   className="mx-auto h-6 w-6"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 />
                 <p className="mt-2.5 text-sm font-semibold">
                   {t("companion.chat.emptyTitle")}
                 </p>
                 <p
                   className="mt-1 text-xs leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("companion.chat.emptyBody")}
                 </p>
@@ -1311,17 +1311,17 @@ export function CompanionPanel({
                 style={
                   isUser
                     ? {
-                        borderColor: "var(--kiln-accent)",
-                        backgroundColor: "var(--kiln-accent-soft)",
+                        borderColor: "var(--fictil-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
                       }
                     : {
-                        borderColor: "var(--kiln-border)",
-                        backgroundColor: "var(--kiln-surface)",
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-surface)",
                       }
                 }
               >
                 <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
-                  <span style={{ color: isUser ? "var(--kiln-accent)" : "var(--kiln-ink-muted)" }}>
+                  <span style={{ color: isUser ? "var(--fictil-accent)" : "var(--fictil-ink-muted)" }}>
                     {isUser
                       ? t("companion.chat.roleUser")
                       : msg.role === "assistant"
@@ -1332,8 +1332,8 @@ export function CompanionPanel({
                     <span
                       className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px]"
                       style={{
-                        backgroundColor: "var(--kiln-surface)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       <CameraIcon className="h-2.5 w-2.5" />
@@ -1345,8 +1345,8 @@ export function CompanionPanel({
                   <p
                     className="font-mono-tech mb-1.5 break-all rounded-md px-2 py-1 text-[10px]"
                     style={{
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {formatPickedElementSummary(msg.picked_element, 60)}
@@ -1364,12 +1364,12 @@ export function CompanionPanel({
             <details
               className="rounded-xl border px-3 py-2 text-xs"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface-muted)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface-muted)",
               }}
             >
-              <summary className="kiln-summary flex items-center gap-1.5 text-[11px] font-semibold">
-                <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+              <summary className="fictil-summary flex items-center gap-1.5 text-[11px] font-semibold">
+                <ChevronDownIcon className="fictil-chevron h-3.5 w-3.5 shrink-0" />
                 <span>
                   {t("companion.chat.toolsToggle", {
                     count: session.tool_activities.length,
@@ -1382,7 +1382,7 @@ export function CompanionPanel({
                     key={`${item.timestamp_ms}-${idx}`}
                     className="flex items-start gap-1.5 text-[11px]"
                     style={{
-                      color: item.is_error ? "var(--kiln-danger)" : "var(--kiln-ink)",
+                      color: item.is_error ? "var(--fictil-danger)" : "var(--fictil-ink)",
                     }}
                   >
                     <span className="font-mono-tech shrink-0 font-semibold">
@@ -1391,7 +1391,7 @@ export function CompanionPanel({
                     <span
                       className="min-w-0 break-words"
                       style={{
-                        color: item.is_error ? "var(--kiln-danger)" : "var(--kiln-ink-muted)",
+                        color: item.is_error ? "var(--fictil-danger)" : "var(--fictil-ink-muted)",
                       }}
                     >
                       {item.summary}
@@ -1408,13 +1408,13 @@ export function CompanionPanel({
               aria-live="polite"
               className="me-4 rounded-2xl border px-3 py-2.5 text-xs"
               style={{
-                borderColor: "var(--kiln-accent)",
-                backgroundColor: "var(--kiln-surface)",
+                borderColor: "var(--fictil-accent)",
+                backgroundColor: "var(--fictil-surface)",
               }}
             >
               <p
                 className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold"
-                style={{ color: "var(--kiln-accent)" }}
+                style={{ color: "var(--fictil-accent)" }}
               >
                 <RefreshIcon className="h-3 w-3 motion-safe:animate-spin" />
                 <span>{t("companion.chat.roleAssistant")}</span>
@@ -1451,9 +1451,9 @@ export function CompanionPanel({
               role="alert"
               className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
               style={{
-                borderColor: "var(--kiln-danger)",
-                backgroundColor: "var(--kiln-danger-soft)",
-                color: "var(--kiln-danger)",
+                borderColor: "var(--fictil-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                color: "var(--fictil-danger)",
               }}
             >
               <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -1470,8 +1470,8 @@ export function CompanionPanel({
           }}
           className="shrink-0 border-t px-3 py-2.5"
           style={{
-            backgroundColor: "var(--kiln-surface)",
-            borderColor: "var(--kiln-border)",
+            backgroundColor: "var(--fictil-surface)",
+            borderColor: "var(--fictil-border)",
           }}
         >
           {session?.has_uncommitted_edits && (
@@ -1479,8 +1479,8 @@ export function CompanionPanel({
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                 style={{
-                  backgroundColor: "var(--kiln-amber-soft)",
-                  color: "var(--kiln-amber)",
+                  backgroundColor: "var(--fictil-amber-soft)",
+                  color: "var(--fictil-amber)",
                 }}
               >
                 {t("companion.chat.uncommittedBadge")}
@@ -1491,7 +1491,7 @@ export function CompanionPanel({
                   disabled={rebuilding || isBusy}
                   onClick={() => void handleRebuildStatic()}
                   className="text-[10px] font-semibold underline disabled:opacity-50"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 >
                   {rebuilding
                     ? t("companion.chat.rebuilding")
@@ -1506,7 +1506,7 @@ export function CompanionPanel({
               <p
                 role="alert"
                 className="mb-1 flex items-center gap-1 text-[11px] font-medium"
-                style={{ color: "var(--kiln-danger)" }}
+                style={{ color: "var(--fictil-danger)" }}
               >
                 <AlertIcon className="h-3 w-3 shrink-0" />
                 <span className="min-w-0 flex-1 break-words">
@@ -1535,9 +1535,9 @@ export function CompanionPanel({
               role="alert"
               className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
               style={{
-                borderColor: "var(--kiln-amber)",
-                backgroundColor: "var(--kiln-amber-soft)",
-                color: "var(--kiln-amber)",
+                borderColor: "var(--fictil-amber)",
+                backgroundColor: "var(--fictil-amber-soft)",
+                color: "var(--fictil-amber)",
               }}
             >
               <div className="flex min-w-0 items-start gap-1.5">
@@ -1555,11 +1555,11 @@ export function CompanionPanel({
                   setAnnotatedBase64(null);
                   setAnnotatorOpen(false);
                 }}
-                className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition hover:bg-[var(--kiln-surface)]"
+                className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition hover:bg-[var(--fictil-surface)]"
                 style={{
-                  borderColor: "var(--kiln-amber)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-amber)",
+                  borderColor: "var(--fictil-amber)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-amber)",
                 }}
               >
                 {t("companion.modelSwitcher.removeScreenshot")}
@@ -1578,10 +1578,10 @@ export function CompanionPanel({
                   : ""
               }
               onChange={(e) => void handleModelSelectionChange(e.target.value)}
-              className="kiln-input min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-[11px] font-medium disabled:opacity-60"
+              className="fictil-input min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-[11px] font-medium disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-bg)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-bg)",
               }}
             >
               {(!activeProvider || !activeModel) && (
@@ -1609,10 +1609,10 @@ export function CompanionPanel({
                   disabled={isBusy || switchingModel || !aiSettings}
                   value={activeReasoningValue}
                   onChange={(e) => void handleReasoningLevelChange(e.target.value)}
-                  className="kiln-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"
+                  className="fictil-input max-w-[120px] shrink-0 rounded-lg px-2 py-1 text-[11px] disabled:opacity-60"
                   style={{
-                    borderColor: "var(--kiln-border)",
-                    backgroundColor: "var(--kiln-bg)",
+                    borderColor: "var(--fictil-border)",
+                    backgroundColor: "var(--fictil-bg)",
                   }}
                 >
                   {activeModel.reasoningLevels.map((opt) => (
@@ -1639,7 +1639,7 @@ export function CompanionPanel({
               placeholder={t("companion.chat.placeholder")}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              className="kiln-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs leading-relaxed"
+              className="fictil-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs leading-relaxed"
             />
             {isBusy ? (
               <button
@@ -1648,9 +1648,9 @@ export function CompanionPanel({
                 onClick={() => void handleCancelTurn()}
                 className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-danger)",
-                  backgroundColor: "var(--kiln-surface)",
-                  color: "var(--kiln-danger)",
+                  borderColor: "var(--fictil-danger)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-danger)",
                 }}
               >
                 <StopIcon className="h-3.5 w-3.5" />
@@ -1666,8 +1666,8 @@ export function CompanionPanel({
                 disabled={sending || !prompt.trim() || visionBlocked}
                 className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs font-semibold transition disabled:opacity-50"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {sending ? (
@@ -1719,7 +1719,7 @@ export function CompanionPanel({
         </div>
         {standalone && (
           <div
-            id="kiln-stage-overlay"
+            id="fictil-stage-overlay"
             className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
           />
         )}

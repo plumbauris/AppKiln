@@ -16,7 +16,7 @@ import type {
   Settings,
   UpdateReleaseInfo,
   UpdateStateSnapshot,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 function collectLeafEntries(
   obj: Record<string, unknown>,
@@ -37,13 +37,13 @@ function makeRelease(
   return {
     version: "0.2.0",
     tagName: "v0.2.0",
-    name: "AppKiln 0.2.0",
+    name: "Fictil 0.2.0",
     notes: "Bug fixes and polish.",
     publishedAt: "2027-01-01T08:00:00Z",
-    htmlUrl: "https://github.com/plumbauris/AppKiln/releases/tag/v0.2.0",
+    htmlUrl: "https://github.com/plumbauris/Fictil/releases/tag/v0.2.0",
     isPrerelease: false,
     installerAsset: {
-      name: "AppKiln_0.2.0_x64-setup.exe",
+      name: "Fictil_0.2.0_x64-setup.exe",
       sizeBytes: 18_454_938,
       hasChecksumAnchor: true,
     },
@@ -72,15 +72,15 @@ function makeUpdateState(
 
 function makeMeta(overrides: Partial<AppMeta> = {}): AppMeta {
   return {
-    appName: "AppKiln",
+    appName: "Fictil",
     version: "0.1.0",
     buildArch: "x86_64",
     osPlatform: "windows",
     license: "Apache-2.0",
-    repoUrl: "https://github.com/plumbauris/AppKiln",
-    releasesUrl: "https://github.com/plumbauris/AppKiln/releases",
-    issuesUrl: "https://github.com/plumbauris/AppKiln/issues",
-    licenseUrl: "https://github.com/plumbauris/AppKiln/blob/main/LICENSE",
+    repoUrl: "https://github.com/plumbauris/Fictil",
+    releasesUrl: "https://github.com/plumbauris/Fictil/releases",
+    issuesUrl: "https://github.com/plumbauris/Fictil/issues",
+    licenseUrl: "https://github.com/plumbauris/Fictil/blob/main/LICENSE",
     ...overrides,
   };
 }
@@ -283,7 +283,7 @@ describe("buildDiagnosticsSummary", () => {
       pid: 4321,
       gateway_port: 49152,
       pac_url: "http://127.0.0.1:49152/pac?secret=pac-leak",
-      kiln_root: "D:\\Users\\AlicePrivate\\AppKiln",
+      fictil_root: "D:\\Users\\AlicePrivate\\Fictil",
       active_clients: 2,
       running_apps: ["flatnotes"],
     };
@@ -293,14 +293,14 @@ describe("buildDiagnosticsSummary", () => {
         version: "22.14.0",
         installed: true,
         installed_version: "22.14.0",
-        binary_path: "D:\\Users\\AlicePrivate\\AppKiln\\runtimes\\node\\node.exe",
+        binary_path: "D:\\Users\\AlicePrivate\\Fictil\\runtimes\\node\\node.exe",
       },
       {
         kind: "uv",
         version: "0.6.0",
         installed: false,
         installed_version: null,
-        binary_path: "D:\\Users\\AlicePrivate\\AppKiln\\runtimes\\uv\\uv.exe",
+        binary_path: "D:\\Users\\AlicePrivate\\Fictil\\runtimes\\uv\\uv.exe",
       },
     ];
     const summary = buildDiagnosticsSummary({
@@ -317,7 +317,7 @@ describe("buildDiagnosticsSummary", () => {
       runningAppCount: 1,
     });
 
-    expect(summary).toContain("AppKiln");
+    expect(summary).toContain("Fictil");
     expect(summary).toContain("0.1.0");
     expect(summary).toContain("preview");
     expect(summary).toContain("windows");
@@ -333,7 +333,7 @@ describe("buildDiagnosticsSummary", () => {
 
     // Must never leak full personal paths, secret key names, API URLs, or proxy credentials
     expect(summary).not.toContain("AlicePrivate");
-    expect(summary).not.toContain("\\AppKiln");
+    expect(summary).not.toContain("\\Fictil");
     expect(summary).not.toContain("node.exe");
     expect(summary).not.toContain("OPENAI_API_KEY");
     expect(summary).not.toContain("supersecret");
@@ -343,7 +343,7 @@ describe("buildDiagnosticsSummary", () => {
     expect(summary).not.toContain("Downloads");
   });
 
-  it("handles null appMeta, null updateState, and unconfigured KilnRoot cleanly", () => {
+  it("handles null appMeta, null updateState, and unconfigured FictilRoot cleanly", () => {
     const summary = buildDiagnosticsSummary({
       appMeta: null,
       updateState: null,
@@ -352,7 +352,7 @@ describe("buildDiagnosticsSummary", () => {
         pid: 0,
         gateway_port: 0,
         pac_url: "",
-        kiln_root: null,
+        fictil_root: null,
         active_clients: 0,
         running_apps: [],
       },
@@ -361,7 +361,7 @@ describe("buildDiagnosticsSummary", () => {
       runningAppCount: 0,
     });
 
-    expect(summary).toContain("AppKiln");
+    expect(summary).toContain("Fictil");
     expect(summary).toContain("stable");
     expect(summary).toContain("not configured");
     expect(summary).toContain("off");

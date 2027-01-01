@@ -1,18 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/kiln-core",
-    "crates/kiln-ipc",
-    "crates/kiln-gateway",
-    "crates/kiln-sandbox",
-    "crates/kiln-snapshot",
-    "crates/kiln-window",
-    "crates/kiln-host",
-    "crates/kiln-agent",
-    "apps/appkilnd",
-    "apps/appkiln-launcher",
-    "apps/appkiln-runner",
-    "apps/appkiln-studio",
+    "crates/fictil-core",
+    "crates/fictil-ipc",
+    "crates/fictil-gateway",
+    "crates/fictil-sandbox",
+    "crates/fictil-snapshot",
+    "crates/fictil-window",
+    "crates/fictil-host",
+    "crates/fictil-agent",
+    "apps/fictild",
+    "apps/fictil-launcher",
+    "apps/fictil-runner",
+    "apps/fictil-studio",
 ]
 
 [workspace.package]

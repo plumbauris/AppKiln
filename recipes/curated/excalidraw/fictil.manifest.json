@@ -1,0 +1,39 @@
+{
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "excalidraw",
+  "name": "Excalidraw",
+  "kind": "web",
+  "runtimes": {
+    "node": "22",
+    "python": null
+  },
+  "requiredSecrets": [],
+  "setup": [
+    {
+      "cmd": "pnpm",
+      "args": ["install", "--ignore-scripts"]
+    }
+  ],
+  "start": {
+    "cmd": "pnpm",
+    "args": ["--dir", "excalidraw-app", "exec", "vite", "--host", "127.0.0.1", "--port", "{{PORT}}"],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "http",
+    "url": "http://127.0.0.1:{{PORT}}/",
+    "timeoutSec": 90
+  },
+  "window": {
+    "width": 1320,
+    "height": 840,
+    "title": "Excalidraw"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "recipe",
+    "url": "https://github.com/excalidraw/excalidraw",
+    "importedAt": "2026-12-31T00:00:00Z"
+  }
+}

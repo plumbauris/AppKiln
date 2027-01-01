@@ -5,7 +5,7 @@ import en from "./locales/en.json";
 
 export type SupportedLocale = "zh-CN" | "en";
 
-const STORAGE_KEY = "appkiln.lang";
+const STORAGE_KEY = "fictil.lang";
 
 export function detectInitialLocale(): SupportedLocale {
   if (typeof window !== "undefined") {

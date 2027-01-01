@@ -1,0 +1,53 @@
+{
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "sqlite-web",
+  "name": "SQLite Web",
+  "kind": "web",
+  "runtimes": {
+    "node": null,
+    "python": "3.12"
+  },
+  "requiredSecrets": [],
+  "setup": [
+    {
+      "cmd": "uv",
+      "args": ["venv"]
+    },
+    {
+      "cmd": "uv",
+      "args": ["pip", "install", "-e", "."]
+    }
+  ],
+  "start": {
+    "cmd": "uv",
+    "args": [
+      "run",
+      "sqlite_web",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "{{PORT}}",
+      "--no-browser",
+      "--enable-load",
+      "data/workspace.db"
+    ],
+    "cwd": "."
+  },
+  "readiness": {
+    "type": "http",
+    "url": "http://127.0.0.1:{{PORT}}/",
+    "timeoutSec": 60
+  },
+  "window": {
+    "width": 1240,
+    "height": 820,
+    "title": "SQLite Web"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "recipe",
+    "url": "https://github.com/coleifer/sqlite-web",
+    "importedAt": "2027-01-01T00:00:00Z"
+  }
+}

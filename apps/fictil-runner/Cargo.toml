@@ -1,0 +1,39 @@
+[package]
+name = "fictil-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+ico = "0.6"
+fictil-core = { path = "../../crates/fictil-core" }
+fictil-ipc = { path = "../../crates/fictil-ipc" }
+fictil-window = { path = "../../crates/fictil-window" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+webview2-com = "0.39"
+windows = { workspace = true, features = [
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows_wv2 = { package = "windows", version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+wry = { version = "0.58.2", default-features = false }
+
+[dev-dependencies]
+fictil-gateway = { path = "../../crates/fictil-gateway" }
+tempfile.workspace = true

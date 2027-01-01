@@ -12,21 +12,21 @@ import {
 import {
   BYOK_SECRET_KEYS,
   CHINA_MIRROR_URLS,
-  configureKilnRoot,
+  configureFictilRoot,
   extractErrorMessage,
-  getKilnRootValidationError,
+  getFictilRootValidationError,
   saveByokSecret,
   saveSettings,
-  suggestKilnRoot,
-  validateKilnRoot,
-} from "../lib/kilnApi";
+  suggestFictilRoot,
+  validateFictilRoot,
+} from "../lib/fictilApi";
 import type {
   ByokProvider,
   DaemonStatus,
   MirrorPreset,
   Settings,
   UiLanguage,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 type StepIndex = 0 | 1 | 2;
 
@@ -40,7 +40,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   const [step, setStep] = useState<StepIndex>(0);
   const [highestStep, setHighestStep] = useState<StepIndex>(0);
 
-  // Step 1: KilnRoot
+  // Step 1: FictilRoot
   const [suggestedPath, setSuggestedPath] = useState<string | null>(null);
   const [rootPath, setRootPath] = useState("");
   const [rootTouched, setRootTouched] = useState(false);
@@ -75,7 +75,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
 
   useEffect(() => {
     let active = true;
-    void suggestKilnRoot()
+    void suggestFictilRoot()
       .then((suggested) => {
         if (!active) return;
         setSuggestedPath(suggested ?? null);
@@ -101,7 +101,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
   }, [step]);
 
   function clientRootErrorMessage(raw: string): string | null {
-    const code = getKilnRootValidationError(raw);
+    const code = getFictilRootValidationError(raw);
     if (!code) return null;
     return t(`wizard.root.errors.${code}`);
   }
@@ -115,7 +115,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
       return false;
     }
     try {
-      const serverCheck = await validateKilnRoot(raw);
+      const serverCheck = await validateFictilRoot(raw);
       if (reqId !== validateSeqRef.current) {
         return false;
       }
@@ -126,7 +126,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         return false;
       }
     } catch {
-      // If backend validation call fails transiently, let configureKilnRoot enforce it on submit.
+      // If backend validation call fails transiently, let configureFictilRoot enforce it on submit.
     }
     if (reqId === validateSeqRef.current) {
       setRootError(null);
@@ -147,7 +147,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
 
     setSubmitting(true);
     try {
-      const status = await configureKilnRoot(rootPath);
+      const status = await configureFictilRoot(rootPath);
       setConfiguredStatus(status);
       setStep(1);
       setHighestStep((prev) => (prev < 1 ? 1 : prev));
@@ -207,7 +207,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
     // Fallback refresh if state wasn't cached.
     setSubmitting(true);
     try {
-      const status = configuredStatus ?? (await configureKilnRoot(rootPath));
+      const status = configuredStatus ?? (await configureFictilRoot(rootPath));
       const settings =
         savedSettings ??
         (await saveSettings({
@@ -242,8 +242,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         <span
           className="inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-xs font-semibold tracking-wide"
           style={{
-            backgroundColor: "var(--kiln-accent-soft)",
-            color: "var(--kiln-accent)",
+            backgroundColor: "var(--fictil-accent-soft)",
+            color: "var(--fictil-accent)",
           }}
         >
           {t("wizard.badge")}
@@ -251,7 +251,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         <h1 className="mt-2 text-2xl font-bold tracking-tight">
           {t("wizard.title")}
         </h1>
-        <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+        <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
           {t("wizard.subtitle")}
         </p>
       </div>
@@ -272,28 +272,28 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   className="flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-55"
                   style={{
                     backgroundColor: isCurrent
-                      ? "var(--kiln-surface)"
-                      : "var(--kiln-surface-muted)",
+                      ? "var(--fictil-surface)"
+                      : "var(--fictil-surface-muted)",
                     borderColor: isCurrent
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-border)",
-                    color: isCurrent ? "var(--kiln-ink)" : "var(--kiln-ink-muted)",
-                    boxShadow: isCurrent ? "var(--kiln-shadow)" : "none",
+                      ? "var(--fictil-accent)"
+                      : "var(--fictil-border)",
+                    color: isCurrent ? "var(--fictil-ink)" : "var(--fictil-ink-muted)",
+                    boxShadow: isCurrent ? "var(--fictil-shadow)" : "none",
                   }}
                 >
                   <span
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums"
                     style={{
                       backgroundColor: isDone
-                        ? "var(--kiln-sage-soft)"
+                        ? "var(--fictil-sage-soft)"
                         : isCurrent
-                          ? "var(--kiln-accent)"
-                          : "var(--kiln-surface)",
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-surface)",
                       color: isDone
-                        ? "var(--kiln-sage)"
+                        ? "var(--fictil-sage)"
                         : isCurrent
-                          ? "var(--kiln-accent-ink)"
-                          : "var(--kiln-ink-muted)",
+                          ? "var(--fictil-accent-ink)"
+                          : "var(--fictil-ink-muted)",
                     }}
                   >
                     {isDone ? <CheckIcon className="h-3.5 w-3.5" /> : idx + 1}
@@ -312,15 +312,15 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
         </ol>
       </nav>
 
-      <section className="kiln-card rounded-2xl p-5 sm:p-6">
+      <section className="fictil-card rounded-2xl p-5 sm:p-6">
         {submitError && (
           <div
             role="alert"
             className="mb-5 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm"
             style={{
-              backgroundColor: "var(--kiln-danger-soft)",
-              borderColor: "var(--kiln-danger)",
-              color: "var(--kiln-danger)",
+              backgroundColor: "var(--fictil-danger-soft)",
+              borderColor: "var(--fictil-danger)",
+              color: "var(--fictil-danger)",
             }}
           >
             <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -338,7 +338,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
             >
               {t("wizard.steps.root.title")}
             </h2>
-            <p className="mt-1.5 text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="mt-1.5 text-sm" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("wizard.steps.root.description")}
             </p>
 
@@ -361,8 +361,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     }}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
                     style={{
-                      color: "var(--kiln-accent)",
-                      backgroundColor: "var(--kiln-accent-soft)",
+                      color: "var(--fictil-accent)",
+                      backgroundColor: "var(--fictil-accent-soft)",
                     }}
                   >
                     {t("wizard.root.useSuggested")}: <span className="font-mono-tech">{suggestedPath}</span>
@@ -372,10 +372,10 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               <input
                 ref={rootInputRef}
                 id={rootInputId}
-                name="kilnRoot"
+                name="fictilRoot"
                 type="text"
                 value={rootPath}
-                placeholder="D:\AppKiln"
+                placeholder="D:\Fictil"
                 required
                 spellCheck={false}
                 autoComplete="off"
@@ -399,13 +399,13 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   setRootTouched(true);
                   void validateRootField(rootPath, true);
                 }}
-                className="kiln-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="fictil-input font-mono-tech w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
-              <p id={rootHintId} className="mt-1.5 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p id={rootHintId} className="mt-1.5 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("wizard.root.hint")}
               </p>
               {!suggestedPath && (
-                <p className="mt-1 text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                <p className="mt-1 text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                   {t("wizard.root.noSuggestionHint")}
                 </p>
               )}
@@ -415,7 +415,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   <p
                     id={rootErrorId}
                     className="flex items-center gap-1.5 text-xs font-medium"
-                    style={{ color: "var(--kiln-danger)" }}
+                    style={{ color: "var(--fictil-danger)" }}
                   >
                     <AlertIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{rootError}</span>
@@ -425,7 +425,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   !clientErrorNow && (
                     <p
                       className="flex items-center gap-1.5 text-xs font-medium"
-                      style={{ color: "var(--kiln-sage)" }}
+                      style={{ color: "var(--fictil-sage)" }}
                     >
                       <CheckIcon className="h-3.5 w-3.5 shrink-0" />
                       <span>{t("wizard.root.validBadge")}</span>
@@ -442,8 +442,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 enterKeyHint="next"
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {submitting ? t("common.saving") : t("wizard.root.submit")}
@@ -462,7 +462,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
             >
               {t("wizard.steps.network.title")}
             </h2>
-            <p className="mt-1.5 text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="mt-1.5 text-sm" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("wizard.steps.network.description")}
             </p>
 
@@ -474,12 +474,12 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 style={{
                   borderColor:
                     mirrorPreset === "global"
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-border)",
+                      ? "var(--fictil-accent)"
+                      : "var(--fictil-border)",
                   backgroundColor:
                     mirrorPreset === "global"
-                      ? "var(--kiln-accent-soft)"
-                      : "var(--kiln-surface)",
+                      ? "var(--fictil-accent-soft)"
+                      : "var(--fictil-surface)",
                 }}
               >
                 <input
@@ -492,13 +492,13 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     setSavedSettings(null);
                     setHighestStep((prev) => (prev > 1 ? 1 : prev));
                   }}
-                  className="kiln-accent-check mt-1 h-4 w-4 shrink-0"
+                  className="fictil-accent-check mt-1 h-4 w-4 shrink-0"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold">
                     {t("wizard.network.globalTitle")}
                   </span>
-                  <span className="mt-0.5 block text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <span className="mt-0.5 block text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("wizard.network.globalDesc")}
                   </span>
                 </span>
@@ -509,12 +509,12 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 style={{
                   borderColor:
                     mirrorPreset === "china"
-                      ? "var(--kiln-accent)"
-                      : "var(--kiln-border)",
+                      ? "var(--fictil-accent)"
+                      : "var(--fictil-border)",
                   backgroundColor:
                     mirrorPreset === "china"
-                      ? "var(--kiln-accent-soft)"
-                      : "var(--kiln-surface)",
+                      ? "var(--fictil-accent-soft)"
+                      : "var(--fictil-surface)",
                 }}
               >
                 <input
@@ -527,20 +527,20 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     setSavedSettings(null);
                     setHighestStep((prev) => (prev > 1 ? 1 : prev));
                   }}
-                  className="kiln-accent-check mt-1 h-4 w-4 shrink-0"
+                  className="fictil-accent-check mt-1 h-4 w-4 shrink-0"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold">
                     {t("wizard.network.chinaTitle")}
                   </span>
-                  <span className="mt-0.5 block text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <span className="mt-0.5 block text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("wizard.network.chinaDesc")}
                   </span>
                   <span
                     className="font-mono-tech mt-2 block overflow-x-auto whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     PyPI: {CHINA_MIRROR_URLS.pypi}
@@ -556,8 +556,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
             <div
               className="mt-3 rounded-xl border p-3"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface-muted)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface-muted)",
               }}
             >
               <label className="flex cursor-pointer items-start gap-3">
@@ -570,13 +570,13 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     setSavedSettings(null);
                     setHighestStep((prev) => (prev > 1 ? 1 : prev));
                   }}
-                  className="kiln-accent-check mt-0.5 h-4 w-4 shrink-0"
+                  className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
                 />
                 <span>
                   <span className="block text-sm font-medium">
                     {t("wizard.network.proxyLabel")}
                   </span>
-                  <span className="mt-0.5 block text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+                  <span className="mt-0.5 block text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
                     {t("wizard.network.proxyHint")}
                   </span>
                 </span>
@@ -589,7 +589,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 onClick={() => setStep(0)}
                 disabled={submitting}
                 className="min-h-11 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
-                style={{ borderColor: "var(--kiln-border-strong)" }}
+                style={{ borderColor: "var(--fictil-border-strong)" }}
               >
                 {t("common.back")}
               </button>
@@ -599,8 +599,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 enterKeyHint="next"
                 className="min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--kiln-accent)",
-                  color: "var(--kiln-accent-ink)",
+                  backgroundColor: "var(--fictil-accent)",
+                  color: "var(--fictil-accent-ink)",
                 }}
               >
                 {submitting ? t("common.saving") : t("wizard.network.submit")}
@@ -625,7 +625,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
             >
               {t("wizard.steps.byok.title")}
             </h2>
-            <p className="mt-1.5 text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="mt-1.5 text-sm" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("wizard.steps.byok.description")}
             </p>
 
@@ -638,10 +638,10 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                     key={item}
                     className="flex cursor-pointer flex-col gap-1 rounded-xl border p-3.5 transition"
                     style={{
-                      borderColor: active ? "var(--kiln-accent)" : "var(--kiln-border)",
+                      borderColor: active ? "var(--fictil-accent)" : "var(--fictil-border)",
                       backgroundColor: active
-                        ? "var(--kiln-accent-soft)"
-                        : "var(--kiln-surface)",
+                        ? "var(--fictil-accent-soft)"
+                        : "var(--fictil-surface)",
                     }}
                   >
                     <span className="flex items-center gap-2 text-sm font-semibold">
@@ -651,11 +651,11 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                         value={item}
                         checked={active}
                         onChange={() => setProvider(item)}
-                        className="kiln-accent-check h-4 w-4 shrink-0"
+                        className="fictil-accent-check h-4 w-4 shrink-0"
                       />
                       <span>{t(`wizard.byok.${item}`)}</span>
                     </span>
-                    <span className="text-xs leading-snug" style={{ color: "var(--kiln-ink-muted)" }}>
+                    <span className="text-xs leading-snug" style={{ color: "var(--fictil-ink-muted)" }}>
                       {t(`wizard.byok.${item}Hint`)}
                     </span>
                   </label>
@@ -681,7 +681,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   aria-describedby={keyHintId}
                   enterKeyHint="done"
                   onChange={(e) => setApiKey(e.target.value)}
-                  className="kiln-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-sm"
+                  className="fictil-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-sm"
                 />
                 <button
                   type="button"
@@ -690,8 +690,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   onClick={() => setShowKey((prev) => !prev)}
                   className="inline-flex min-w-11 items-center justify-center rounded-xl border px-3 transition"
                   style={{
-                    borderColor: "var(--kiln-border-strong)",
-                    backgroundColor: "var(--kiln-surface-muted)",
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface-muted)",
                   }}
                 >
                   <EyeIcon off={showKey} className="h-4 w-4" />
@@ -700,7 +700,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
               <p
                 id={keyHintId}
                 className="mt-2 flex items-center gap-1.5 text-xs"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 <ShieldKeyIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("wizard.byok.securityNote")}</span>
@@ -713,7 +713,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                 onClick={() => setStep(1)}
                 disabled={submitting}
                 className="min-h-11 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
-                style={{ borderColor: "var(--kiln-border-strong)" }}
+                style={{ borderColor: "var(--fictil-border-strong)" }}
               >
                 {t("common.back")}
               </button>
@@ -723,7 +723,7 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   disabled={submitting}
                   onClick={() => void finalizeWizard(false)}
                   className="min-h-11 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
-                  style={{ borderColor: "var(--kiln-border-strong)" }}
+                  style={{ borderColor: "var(--fictil-border-strong)" }}
                 >
                   {t("wizard.byok.skip")}
                 </button>
@@ -732,8 +732,8 @@ export function OnboardingWizard({ language, onComplete }: OnboardingWizardProps
                   disabled={submitting}
                   className="min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:opacity-60"
                   style={{
-                    backgroundColor: "var(--kiln-accent)",
-                    color: "var(--kiln-accent-ink)",
+                    backgroundColor: "var(--fictil-accent)",
+                    color: "var(--fictil-accent-ink)",
                   }}
                 >
                   {submitting ? t("common.saving") : t("wizard.byok.saveAndEnter")}

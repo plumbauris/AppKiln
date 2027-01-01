@@ -4,7 +4,7 @@ import type {
   RuntimeStatus,
   Settings,
   UpdateStateSnapshot,
-} from "./kilnApi";
+} from "./fictilApi";
 
 const RUNNING_APPS_CONFIRM_RE =
   /RUNNING_APPS_CONFIRM_REQUIRED:(\d+):([^\r\n]*)/;
@@ -72,8 +72,8 @@ export function parseRunningAppsInstallError(
   return { count, names };
 }
 
-function describeKilnRootDriveOnly(kilnRoot: string | null): string {
-  const trimmed = kilnRoot?.trim();
+function describeFictilRootDriveOnly(fictilRoot: string | null): string {
+  const trimmed = fictilRoot?.trim();
   if (!trimmed) {
     return "not configured";
   }
@@ -92,7 +92,7 @@ function describeKilnRootDriveOnly(kilnRoot: string | null): string {
 export function buildDiagnosticsSummary(
   input: DiagnosticsSummaryInput,
 ): string {
-  const appName = input.appMeta?.appName ?? "AppKiln";
+  const appName = input.appMeta?.appName ?? "Fictil";
   const version =
     input.appMeta?.version ?? input.updateState?.currentVersion ?? "0.3.0-beta.1";
   const channel =
@@ -129,7 +129,7 @@ export function buildDiagnosticsSummary(
     `License: ${license}`,
     `Daemon: ${daemonLine}`,
     `Gateway: ${gatewayLine}`,
-    `KilnRoot: ${describeKilnRootDriveOnly(input.status.kiln_root)}`,
+    `FictilRoot: ${describeFictilRootDriveOnly(input.status.fictil_root)}`,
     `Runtimes: ${runtimesLine}`,
     `Apps: ${input.appCount} total, ${input.runningAppCount} running`,
     `Mirror Preset: ${input.settings.mirrorPreset}`,

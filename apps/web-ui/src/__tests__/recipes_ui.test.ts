@@ -4,8 +4,8 @@ import en from "../i18n/locales/en.json";
 import {
   filterRecipesByCategory,
   validateImportSource,
-} from "../lib/kilnApi";
-import type { CuratedRecipeInfo, RecipeCategory } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { CuratedRecipeInfo, RecipeCategory } from "../lib/fictilApi";
 
 const SAMPLE_RECIPES: readonly CuratedRecipeInfo[] = [
   {

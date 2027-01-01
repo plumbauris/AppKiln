@@ -9,7 +9,7 @@ import {
   setWidgetLayer,
   setWidgetLocked,
   updateWidgetLayout,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 describe("M6 desktop widgets helpers and i18n", () => {
   it("keeps widget i18n entries populated in both zh-CN and en", () => {

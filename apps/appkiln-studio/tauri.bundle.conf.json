@@ -1,9 +1,0 @@
-{
-  "bundle": {
-    "externalBin": [
-      "bin/appkilnd",
-      "bin/appkiln-runner",
-      "bin/appkiln-launcher"
-    ]
-  }
-}

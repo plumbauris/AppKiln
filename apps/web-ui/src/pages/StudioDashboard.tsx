@@ -67,7 +67,7 @@ import {
   setWidgetLocked,
   stopApp,
   takePendingStudioAction,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AppMeta,
   AppRecord,
@@ -93,7 +93,7 @@ import type {
   UpdateStateSnapshot,
   WidgetLayer,
   WidgetSummary,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import { reconcileStartedJobFromAssistant } from "../lib/studioAssistant";
 import { EVENT_THEME_UPDATED } from "../lib/theme";
 
@@ -104,7 +104,7 @@ const APP_FILTER_ORDER: readonly AppFilterTab[] = [
   "pending",
 ] as const;
 
-const WIDGET_SURFACE_HINT_STORAGE_KEY = "appkiln.widgetSurfaceHintDismissed";
+const WIDGET_SURFACE_HINT_STORAGE_KEY = "fictil.widgetSurfaceHintDismissed";
 
 function indexWidgetsByApp(list: readonly WidgetSummary[]): Record<string, WidgetSummary> {
   const map: Record<string, WidgetSummary> = {};
@@ -611,10 +611,10 @@ export function StudioDashboard({
     register<ThemeTokensResponse>(EVENT_THEME_UPDATED, (payload) => {
       setThemePreview(payload);
     });
-    register<PillStateSnapshot>("kiln://pill-state", (payload) => {
+    register<PillStateSnapshot>("fictil://pill-state", (payload) => {
       setPillState(payload);
     });
-    register<{ action?: string }>("kiln://studio-action", (payload) => {
+    register<{ action?: string }>("fictil://studio-action", (payload) => {
       applyStudioAction(payload?.action);
     });
 
@@ -1377,7 +1377,7 @@ export function StudioDashboard({
         ) : (
           <div
             ref={homeScrollRef}
-            className="kiln-scroll min-h-0 flex-1 overflow-y-auto"
+            className="fictil-scroll min-h-0 flex-1 overflow-y-auto"
           >
             <div className="mx-auto max-w-6xl space-y-7 px-5 py-6 sm:px-8 sm:py-7">
           {actionError && (
@@ -1385,9 +1385,9 @@ export function StudioDashboard({
               role="alert"
               className="flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1425,18 +1425,18 @@ export function StudioDashboard({
             dismissedUpdateVersion !== updateState.availableRelease.version && (
               <section
                 aria-label={t("home.updateBanner.ariaLabel")}
-                className="kiln-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2"
+                className="fictil-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2"
                 style={{
                   borderColor:
-                    "color-mix(in oklab, var(--kiln-accent) 32%, var(--kiln-border))",
+                    "color-mix(in oklab, var(--fictil-accent) 32%, var(--fictil-border))",
                   backgroundColor:
-                    "color-mix(in oklab, var(--kiln-accent-soft) 52%, var(--kiln-surface))",
+                    "color-mix(in oklab, var(--fictil-accent-soft) 52%, var(--fictil-surface))",
                 }}
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                   <SparkIcon
                     className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: "var(--kiln-accent)" }}
+                    style={{ color: "var(--fictil-accent)" }}
                   />
                   <span className="font-semibold">
                     {updateState.status === "ready_to_install"
@@ -1451,8 +1451,8 @@ export function StudioDashboard({
                     <span
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-amber-soft)",
-                        color: "var(--kiln-amber)",
+                        backgroundColor: "var(--fictil-amber-soft)",
+                        color: "var(--fictil-amber)",
                       }}
                     >
                       {t("home.updateBanner.prereleaseBadge")}
@@ -1469,8 +1469,8 @@ export function StudioDashboard({
                     }}
                     className="inline-flex min-h-7 items-center rounded-lg px-2.5 py-1 text-xs font-semibold transition"
                     style={{
-                      backgroundColor: "var(--kiln-accent)",
-                      color: "var(--kiln-accent-ink)",
+                      backgroundColor: "var(--fictil-accent)",
+                      color: "var(--fictil-accent-ink)",
                     }}
                   >
                     {t("home.updateBanner.viewAction")}
@@ -1483,8 +1483,8 @@ export function StudioDashboard({
                         updateState.availableRelease?.version ?? null,
                       )
                     }
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface)]"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--fictil-surface)]"
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     <CloseIcon className="h-3.5 w-3.5" />
                   </button>
@@ -1496,13 +1496,13 @@ export function StudioDashboard({
           {pendingItems.length > 0 && (
             <section
               aria-label={t("home.pendingBanner.title")}
-              className="kiln-surface-elevated space-y-2.5 rounded-2xl px-4 py-3"
+              className="fictil-surface-elevated space-y-2.5 rounded-2xl px-4 py-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold">
                   <SparkIcon
                     className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: "var(--kiln-amber)" }}
+                    style={{ color: "var(--fictil-amber)" }}
                   />
                   <span>{t("home.pendingBanner.title")}</span>
                 </div>
@@ -1510,8 +1510,8 @@ export function StudioDashboard({
                   <span
                     className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-surface-muted)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {t("home.pendingBanner.moreCount", {
@@ -1571,19 +1571,19 @@ export function StudioDashboard({
                           handleOpenProgress(item.jobId, item.appId);
                         }
                       }}
-                      className="kiln-glass-btn inline-flex min-h-9 max-w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-xs disabled:opacity-60"
+                      className="fictil-glass-btn inline-flex min-h-9 max-w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-xs disabled:opacity-60"
                     >
                       <span
                         className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
                         style={
                           isApproval
                             ? {
-                                backgroundColor: "var(--kiln-amber-soft)",
-                                color: "var(--kiln-amber)",
+                                backgroundColor: "var(--fictil-amber-soft)",
+                                color: "var(--fictil-amber)",
                               }
                             : {
-                                backgroundColor: "var(--kiln-accent-soft)",
-                                color: "var(--kiln-accent)",
+                                backgroundColor: "var(--fictil-accent-soft)",
+                                color: "var(--fictil-accent)",
                               }
                         }
                       >
@@ -1592,7 +1592,7 @@ export function StudioDashboard({
                       <span className="shrink-0 font-semibold">{item.appName}</span>
                       <span
                         className="min-w-0 max-w-[200px] truncate"
-                        style={{ color: "var(--kiln-ink-muted)" }}
+                        style={{ color: "var(--fictil-ink-muted)" }}
                       >
                         {detailText}
                       </span>
@@ -1608,12 +1608,12 @@ export function StudioDashboard({
             {showWidgetSurfaceHint && (
               <div
                 role="status"
-                className="kiln-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs"
+                className="fictil-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs"
                 style={{
                   borderColor:
-                    "color-mix(in oklab, var(--kiln-accent) 28%, var(--kiln-border))",
+                    "color-mix(in oklab, var(--fictil-accent) 28%, var(--fictil-border))",
                   backgroundColor:
-                    "color-mix(in oklab, var(--kiln-accent-soft) 40%, var(--kiln-surface))",
+                    "color-mix(in oklab, var(--fictil-accent-soft) 40%, var(--fictil-surface))",
                 }}
               >
                 <span className="min-w-0 flex-1 leading-relaxed">
@@ -1622,7 +1622,7 @@ export function StudioDashboard({
                 <button
                   type="button"
                   onClick={handleDismissWidgetSurfaceHint}
-                  className="kiln-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                  className="fictil-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
                 >
                   {t("widgets.dismissHint")}
                 </button>
@@ -1655,12 +1655,12 @@ export function StudioDashboard({
                         style={
                           active
                             ? {
-                                backgroundColor: "var(--kiln-accent)",
-                                color: "var(--kiln-accent-ink)",
+                                backgroundColor: "var(--fictil-accent)",
+                                color: "var(--fictil-accent-ink)",
                               }
                             : {
-                                backgroundColor: "var(--kiln-surface-muted)",
-                                color: "var(--kiln-ink-muted)",
+                                backgroundColor: "var(--fictil-surface-muted)",
+                                color: "var(--fictil-ink-muted)",
                               }
                         }
                       >
@@ -1670,8 +1670,8 @@ export function StudioDashboard({
                             className="h-1.5 w-1.5 shrink-0 rounded-full"
                             style={{
                               backgroundColor: active
-                                ? "var(--kiln-accent-ink)"
-                                : "var(--kiln-sage)",
+                                ? "var(--fictil-accent-ink)"
+                                : "var(--fictil-sage)",
                               forcedColorAdjust: "none",
                             }}
                           />
@@ -1695,7 +1695,7 @@ export function StudioDashboard({
                       onSettingsSectionChange("runtimes");
                       onViewModeChange("settings");
                     }}
-                    className="kiln-glass-btn font-mono-tech inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium"
+                    className="fictil-glass-btn font-mono-tech inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium"
                   >
                     <HardDriveIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{formatBytes(storageUsage.total_bytes)}</span>
@@ -1708,7 +1708,7 @@ export function StudioDashboard({
                   aria-label={t("common.refresh")}
                   title={t("common.refresh")}
                   onClick={handleRefreshAll}
-                  className="kiln-win-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl disabled:opacity-60"
+                  className="fictil-win-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl disabled:opacity-60"
                 >
                   <RefreshIcon
                     className={`h-4 w-4 ${refreshing ? "motion-safe:animate-spin" : ""}`}
@@ -1719,22 +1719,22 @@ export function StudioDashboard({
 
             {appsLoading ? (
               <div
-                className="kiln-surface-elevated flex items-center justify-center gap-2.5 rounded-2xl p-10 text-sm"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                className="fictil-surface-elevated flex items-center justify-center gap-2.5 rounded-2xl p-10 text-sm"
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 <RefreshIcon
                   className="h-4 w-4 motion-safe:animate-spin"
-                  style={{ color: "var(--kiln-accent)" }}
+                  style={{ color: "var(--fictil-accent)" }}
                 />
                 <span>{t("common.loading")}</span>
               </div>
             ) : apps.length === 0 ? (
-              <div className="kiln-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center">
+              <div className="fictil-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center">
                 <div
                   className="flex h-12 w-12 items-center justify-center rounded-2xl"
                   style={{
-                    backgroundColor: "var(--kiln-accent-soft)",
-                    color: "var(--kiln-accent)",
+                    backgroundColor: "var(--fictil-accent-soft)",
+                    color: "var(--fictil-accent)",
                   }}
                 >
                   <SparkIcon className="h-6 w-6" />
@@ -1744,7 +1744,7 @@ export function StudioDashboard({
                 </h2>
                 <p
                   className="mt-1.5 max-w-md text-sm leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("home.library.emptyBody")}
                 </p>
@@ -1756,8 +1756,8 @@ export function StudioDashboard({
                   }}
                   className="mt-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
                   style={{
-                    backgroundColor: "var(--kiln-accent)",
-                    color: "var(--kiln-accent-ink)",
+                    backgroundColor: "var(--fictil-accent)",
+                    color: "var(--fictil-accent-ink)",
                   }}
                 >
                   <PlusIcon className="h-4 w-4" />
@@ -1765,12 +1765,12 @@ export function StudioDashboard({
                 </button>
               </div>
             ) : filteredApps.length === 0 ? (
-              <div className="kiln-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-10 text-center">
+              <div className="fictil-surface-elevated flex flex-col items-center justify-center rounded-2xl px-6 py-10 text-center">
                 <div
                   className="flex h-11 w-11 items-center justify-center rounded-2xl"
                   style={{
-                    backgroundColor: "var(--kiln-surface-muted)",
-                    color: "var(--kiln-ink-muted)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: "var(--fictil-ink-muted)",
                   }}
                 >
                   <SearchIcon className="h-5 w-5" />
@@ -1780,14 +1780,14 @@ export function StudioDashboard({
                 </h2>
                 <p
                   className="mt-1 max-w-sm text-xs leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("home.library.noMatchBody")}
                 </p>
                 <button
                   type="button"
                   onClick={handleClearFilters}
-                  className="kiln-glass-btn mt-4 inline-flex h-9 items-center justify-center rounded-xl px-4 text-xs font-semibold"
+                  className="fictil-glass-btn mt-4 inline-flex h-9 items-center justify-center rounded-xl px-4 text-xs font-semibold"
                 >
                   {t("home.filters.clearFilters")}
                 </button>
@@ -2008,7 +2008,7 @@ export function StudioDashboard({
       >
         <div
           className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4"
-          style={{ borderColor: "var(--kiln-border)" }}
+          style={{ borderColor: "var(--fictil-border)" }}
         >
           <div className="min-w-0">
             <h1
@@ -2022,7 +2022,7 @@ export function StudioDashboard({
             {logsTarget && (
               <p
                 className="font-mono-tech mt-0.5 truncate text-xs"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {logsTarget.name} ({logsTarget.id})
               </p>
@@ -2036,8 +2036,8 @@ export function StudioDashboard({
                 onClick={() => void loadAppLogs(logsTarget.id)}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-60"
                 style={{
-                  borderColor: "var(--kiln-border-strong)",
-                  backgroundColor: "var(--kiln-surface)",
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
                 }}
               >
                 <RefreshIcon
@@ -2052,8 +2052,8 @@ export function StudioDashboard({
               onClick={() => setLogsTarget(null)}
               className="inline-flex h-9 w-9 items-center justify-center rounded-xl border"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface-muted)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface-muted)",
               }}
             >
               <CloseIcon className="h-4 w-4" />
@@ -2061,33 +2061,33 @@ export function StudioDashboard({
           </div>
         </div>
 
-        <div className="kiln-scroll min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="fictil-scroll min-h-0 flex-1 overflow-y-auto p-5">
           {logsError ? (
             <div
               role="alert"
               className="rounded-xl border px-3.5 py-2.5 text-xs"
               style={{
-                backgroundColor: "var(--kiln-danger-soft)",
-                borderColor: "var(--kiln-danger)",
-                color: "var(--kiln-danger)",
+                backgroundColor: "var(--fictil-danger-soft)",
+                borderColor: "var(--fictil-danger)",
+                color: "var(--fictil-danger)",
               }}
             >
               {logsError}
             </div>
           ) : logsLoading && logLines.length === 0 ? (
-            <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("apps.logsModal.loading")}
             </p>
           ) : logLines.length === 0 ? (
-            <p className="text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
+            <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
               {t("apps.logsModal.empty")}
             </p>
           ) : (
             <div
-              className="kiln-scroll font-mono-tech max-h-[55dvh] overflow-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-[11px] leading-relaxed"
+              className="fictil-scroll font-mono-tech max-h-[55dvh] overflow-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-[11px] leading-relaxed"
               style={{
-                backgroundColor: "var(--kiln-surface-muted)",
-                borderColor: "var(--kiln-border)",
+                backgroundColor: "var(--fictil-surface-muted)",
+                borderColor: "var(--fictil-border)",
               }}
             >
               {logLines.map((line, i) => (

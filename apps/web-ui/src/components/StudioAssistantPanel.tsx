@@ -37,14 +37,14 @@ import {
   respondStudioAssistantApproval,
   saveSettings,
   sendStudioAssistantMessage,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import type {
   AppRecord,
   OnboardingPhase,
   Settings,
   StudioAssistantSessionSnapshot,
   StudioStartedJobRef,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 import {
   buildStudioQuickPrompts,
   buildTroubleshootPrompt,
@@ -701,18 +701,18 @@ export function StudioAssistantPanel({
         onToggle={handleToolsToggle}
         className="rounded-xl border px-3 py-2 text-xs"
         style={{
-          backgroundColor: "var(--kiln-surface-muted)",
+          backgroundColor: "var(--fictil-surface-muted)",
           borderColor: hasToolErrors
-            ? "var(--kiln-danger)"
-            : "var(--kiln-border)",
+            ? "var(--fictil-danger)"
+            : "var(--fictil-border)",
         }}
       >
-        <summary className="kiln-summary flex min-h-7 items-center gap-1.5 text-[11px] font-semibold">
-          <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+        <summary className="fictil-summary flex min-h-7 items-center gap-1.5 text-[11px] font-semibold">
+          <ChevronDownIcon className="fictil-chevron h-3.5 w-3.5 shrink-0" />
           {hasToolErrors && (
             <AlertIcon
               className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--kiln-danger)" }}
+              style={{ color: "var(--fictil-danger)" }}
             />
           )}
           <span>
@@ -734,12 +734,12 @@ export function StudioAssistantPanel({
               {item.is_error ? (
                 <AlertIcon
                   className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 />
               ) : (
                 <CheckIcon
                   className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                  style={{ color: "var(--kiln-sage)" }}
+                  style={{ color: "var(--fictil-sage)" }}
                 />
               )}
               <div className="min-w-0 flex-1 space-y-0.5">
@@ -748,8 +748,8 @@ export function StudioAssistantPanel({
                     className="font-mono-tech font-semibold"
                     style={{
                       color: item.is_error
-                        ? "var(--kiln-danger)"
-                        : "var(--kiln-ink)",
+                        ? "var(--fictil-danger)"
+                        : "var(--fictil-ink)",
                     }}
                   >
                     {item.tool_name}
@@ -757,8 +757,8 @@ export function StudioAssistantPanel({
                   <span
                     className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                     style={{
-                      backgroundColor: "var(--kiln-surface)",
-                      color: "var(--kiln-ink-muted)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink-muted)",
                     }}
                   >
                     {item.target_app_id ||
@@ -769,8 +769,8 @@ export function StudioAssistantPanel({
                   className="break-words leading-snug"
                   style={{
                     color: item.is_error
-                      ? "var(--kiln-danger)"
-                      : "var(--kiln-ink-muted)",
+                      ? "var(--fictil-danger)"
+                      : "var(--fictil-ink-muted)",
                   }}
                 >
                   {item.summary}
@@ -785,17 +785,17 @@ export function StudioAssistantPanel({
   const statusBadgeStyle =
     status === "error"
       ? {
-          backgroundColor: "var(--kiln-danger-soft)",
-          color: "var(--kiln-danger)",
+          backgroundColor: "var(--fictil-danger-soft)",
+          color: "var(--fictil-danger)",
         }
       : status === "awaiting_approval"
         ? {
-            backgroundColor: "var(--kiln-amber-soft)",
-            color: "var(--kiln-amber)",
+            backgroundColor: "var(--fictil-amber-soft)",
+            color: "var(--fictil-amber)",
           }
         : {
-            backgroundColor: "var(--kiln-accent-soft)",
-            color: "var(--kiln-accent)",
+            backgroundColor: "var(--fictil-accent-soft)",
+            color: "var(--fictil-accent)",
           };
 
   const panelContent = (
@@ -804,8 +804,8 @@ export function StudioAssistantPanel({
       <div
         className="shrink-0 space-y-2 border-b px-3.5 py-2.5"
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <div className="flex items-center justify-between gap-2">
@@ -813,8 +813,8 @@ export function StudioAssistantPanel({
             <span
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
               style={{
-                backgroundColor: "var(--kiln-accent-soft)",
-                color: "var(--kiln-accent)",
+                backgroundColor: "var(--fictil-accent-soft)",
+                color: "var(--fictil-accent)",
               }}
             >
               <SparkIcon className="h-4 w-4" />
@@ -822,7 +822,7 @@ export function StudioAssistantPanel({
             <h2
               id={titleId}
               className="truncate text-sm font-bold leading-tight"
-              style={{ color: "var(--kiln-ink)" }}
+              style={{ color: "var(--fictil-ink)" }}
             >
               {t("studioAssistant.title")}
             </h2>
@@ -864,7 +864,7 @@ export function StudioAssistantPanel({
                   ? t("studioAssistant.resetting")
                   : t("studioAssistant.reset")
               }
-              className="kiln-assistant-btn-subtle inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg px-2 text-xs font-medium disabled:opacity-50"
+              className="fictil-assistant-btn-subtle inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg px-2 text-xs font-medium disabled:opacity-50"
             >
               {resetting ? (
                 <RefreshIcon className="h-4 w-4 motion-safe:animate-spin" />
@@ -878,7 +878,7 @@ export function StudioAssistantPanel({
               onClick={onClose}
               aria-label={t("studioAssistant.close")}
               title={t("studioAssistant.close")}
-              className="kiln-assistant-btn-subtle inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg disabled:opacity-50"
+              className="fictil-assistant-btn-subtle inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg disabled:opacity-50"
             >
               <CloseIcon className="h-4 w-4" />
             </button>
@@ -899,9 +899,9 @@ export function StudioAssistantPanel({
                 : ""
             }
             onChange={(e) => void handleModelSelectionChange(e.target.value)}
-            className="kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-60"
+            className="fictil-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-60"
             style={{
-              backgroundColor: "var(--kiln-bg)",
+              backgroundColor: "var(--fictil-bg)",
             }}
           >
             {(!activeProvider || !activeModel) && (
@@ -941,9 +941,9 @@ export function StudioAssistantPanel({
                   onChange={(e) =>
                     void handleReasoningLevelChange(e.target.value)
                   }
-                  className="kiln-input min-h-9 max-w-[116px] shrink-0 rounded-lg px-2 py-1 text-xs disabled:opacity-60"
+                  className="fictil-input min-h-9 max-w-[116px] shrink-0 rounded-lg px-2 py-1 text-xs disabled:opacity-60"
                   style={{
-                    backgroundColor: "var(--kiln-bg)",
+                    backgroundColor: "var(--fictil-bg)",
                   }}
                 >
                   {activeModel.reasoningLevels.map((opt) => (
@@ -963,7 +963,7 @@ export function StudioAssistantPanel({
           <label
             htmlFor={focusSelectId}
             className="shrink-0 text-[11px] font-semibold"
-            style={{ color: "var(--kiln-ink-muted)" }}
+            style={{ color: "var(--fictil-ink-muted)" }}
           >
             {t("studioAssistant.focus.label")}
           </label>
@@ -982,13 +982,13 @@ export function StudioAssistantPanel({
               adoptedInitialFocusRef.current = true;
               setFocusedAppId(e.target.value);
             }}
-            className={`kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs disabled:opacity-60 ${
+            className={`fictil-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs disabled:opacity-60 ${
               focusedAppId ? "font-semibold" : ""
             }`}
             style={{
               backgroundColor: focusedAppId
-                ? "var(--kiln-accent-soft)"
-                : "var(--kiln-bg)",
+                ? "var(--fictil-accent-soft)"
+                : "var(--fictil-bg)",
             }}
           >
             <option value="">{t("studioAssistant.focus.globalOption")}</option>
@@ -1008,7 +1008,7 @@ export function StudioAssistantPanel({
                 adoptedInitialFocusRef.current = true;
                 setFocusedAppId("");
               }}
-              className="kiln-assistant-btn-subtle inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-45"
+              className="fictil-assistant-btn-subtle inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-45"
             >
               <CloseIcon className="h-3.5 w-3.5" />
             </button>
@@ -1025,8 +1025,8 @@ export function StudioAssistantPanel({
             el.scrollHeight - el.scrollTop - el.clientHeight <
             AUTO_SCROLL_THRESHOLD_PX;
         }}
-        className="kiln-scroll flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
-        style={{ backgroundColor: "var(--kiln-bg)" }}
+        className="fictil-scroll flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
+        style={{ backgroundColor: "var(--fictil-bg)" }}
       >
         {/* Missing AI Key Guidance Banner */}
         {!aiKeyConfigured && (
@@ -1034,26 +1034,26 @@ export function StudioAssistantPanel({
             role="note"
             className="rounded-2xl border p-3.5"
             style={{
-              backgroundColor: "var(--kiln-amber-soft)",
-              borderColor: "var(--kiln-amber)",
+              backgroundColor: "var(--fictil-amber-soft)",
+              borderColor: "var(--fictil-amber)",
             }}
           >
             <div className="flex items-start gap-2.5">
               <AlertIcon
                 className="mt-0.5 h-4 w-4 shrink-0"
-                style={{ color: "var(--kiln-amber)" }}
+                style={{ color: "var(--fictil-amber)" }}
               />
               <div className="min-w-0 flex-1 space-y-2">
                 <div>
                   <p
                     className="text-xs font-bold"
-                    style={{ color: "var(--kiln-ink)" }}
+                    style={{ color: "var(--fictil-ink)" }}
                   >
                     {t("studioAssistant.missingKey.title")}
                   </p>
                   <p
                     className="mt-1 text-xs leading-relaxed"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                   >
                     {t("studioAssistant.missingKey.body")}
                   </p>
@@ -1062,7 +1062,7 @@ export function StudioAssistantPanel({
                   ref={missingKeyActionRef}
                   type="button"
                   onClick={onOpenAiSettings}
-                  className="kiln-assistant-primary-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                  className="fictil-assistant-primary-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
                 >
                   <SettingsIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("studioAssistant.missingKey.action")}</span>
@@ -1077,32 +1077,32 @@ export function StudioAssistantPanel({
           <div
             className="rounded-2xl border px-4 py-5"
             style={{
-              backgroundColor: "var(--kiln-surface)",
-              borderColor: "var(--kiln-border)",
+              backgroundColor: "var(--fictil-surface)",
+              borderColor: "var(--fictil-border)",
             }}
           >
             <div className="flex items-center gap-2">
               <SparkIcon
                 className="h-5 w-5 shrink-0"
-                style={{ color: "var(--kiln-accent)" }}
+                style={{ color: "var(--fictil-accent)" }}
               />
               <p
                 className="text-sm font-semibold"
-                style={{ color: "var(--kiln-ink)" }}
+                style={{ color: "var(--fictil-ink)" }}
               >
                 {t("studioAssistant.empty.title")}
               </p>
             </div>
             <p
               className="mt-1.5 text-xs leading-relaxed"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               {t("studioAssistant.empty.body")}
             </p>
             <div className="mt-3.5 space-y-1.5">
               <p
                 className="text-[11px] font-semibold"
-                style={{ color: "var(--kiln-ink-muted)" }}
+                style={{ color: "var(--fictil-ink-muted)" }}
               >
                 {t("studioAssistant.empty.quickPromptsLabel")}
               </p>
@@ -1126,7 +1126,7 @@ export function StudioAssistantPanel({
                         clearComposer: false,
                       });
                     }}
-                    className="kiln-assistant-chip inline-flex min-h-9 items-center rounded-xl px-3 py-1.5 text-left text-xs font-medium disabled:opacity-50"
+                    className="fictil-assistant-chip inline-flex min-h-9 items-center rounded-xl px-3 py-1.5 text-left text-xs font-medium disabled:opacity-50"
                   >
                     <span>{item.label}</span>
                   </button>
@@ -1151,14 +1151,14 @@ export function StudioAssistantPanel({
                 style={
                   isUser
                     ? {
-                        borderColor: "var(--kiln-accent)",
-                        backgroundColor: "var(--kiln-accent-soft)",
-                        color: "var(--kiln-ink)",
+                        borderColor: "var(--fictil-accent)",
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-ink)",
                       }
                     : {
-                        borderColor: "var(--kiln-border)",
-                        backgroundColor: "var(--kiln-surface)",
-                        color: "var(--kiln-ink)",
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink)",
                       }
                 }
               >
@@ -1166,8 +1166,8 @@ export function StudioAssistantPanel({
                   <span
                     style={{
                       color: isUser
-                        ? "var(--kiln-accent)"
-                        : "var(--kiln-ink-muted)",
+                        ? "var(--fictil-accent)"
+                        : "var(--fictil-ink-muted)",
                     }}
                   >
                     {isUser
@@ -1178,8 +1178,8 @@ export function StudioAssistantPanel({
                     <span
                       className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
                       style={{
-                        backgroundColor: "var(--kiln-surface)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink-muted)",
                       }}
                     >
                       {msg.focused_app_name}
@@ -1203,19 +1203,19 @@ export function StudioAssistantPanel({
             aria-live="polite"
             className="me-5 rounded-2xl border px-3 py-2.5 text-xs"
             style={{
-              borderColor: "var(--kiln-accent)",
-              backgroundColor: "var(--kiln-surface)",
-              color: "var(--kiln-ink)",
+              borderColor: "var(--fictil-accent)",
+              backgroundColor: "var(--fictil-surface)",
+              color: "var(--fictil-ink)",
             }}
           >
             <div
               className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold"
-              style={{ color: "var(--kiln-accent)" }}
+              style={{ color: "var(--fictil-accent)" }}
             >
               <span
                 aria-hidden="true"
                 className="h-2 w-2 rounded-full motion-safe:animate-pulse"
-                style={{ backgroundColor: "var(--kiln-accent)" }}
+                style={{ backgroundColor: "var(--fictil-accent)" }}
               />
               <span>{t("studioAssistant.messages.streaming")}</span>
             </div>
@@ -1233,14 +1233,14 @@ export function StudioAssistantPanel({
               role="status"
               className="me-5 flex items-center gap-2 rounded-2xl border px-3 py-2.5 text-xs"
               style={{
-                borderColor: "var(--kiln-border)",
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-ink-muted)",
+                borderColor: "var(--fictil-border)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-ink-muted)",
               }}
             >
               <RefreshIcon
                 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
-                style={{ color: "var(--kiln-accent)" }}
+                style={{ color: "var(--fictil-accent)" }}
               />
               <span>{t("studioAssistant.messages.thinking")}</span>
             </div>
@@ -1265,9 +1265,9 @@ export function StudioAssistantPanel({
             <span
               className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium"
               style={{
-                backgroundColor: "var(--kiln-sage-soft)",
-                borderColor: "var(--kiln-sage)",
-                color: "var(--kiln-sage)",
+                backgroundColor: "var(--fictil-sage-soft)",
+                borderColor: "var(--fictil-sage)",
+                color: "var(--fictil-sage)",
               }}
             >
               <HistoryIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1286,9 +1286,9 @@ export function StudioAssistantPanel({
             role="alert"
             className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
             style={{
-              borderColor: "var(--kiln-danger)",
-              backgroundColor: "var(--kiln-danger-soft)",
-              color: "var(--kiln-danger)",
+              borderColor: "var(--fictil-danger)",
+              backgroundColor: "var(--fictil-danger-soft)",
+              color: "var(--fictil-danger)",
             }}
           >
             <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -1299,7 +1299,7 @@ export function StudioAssistantPanel({
                   type="button"
                   onClick={onOpenAiSettings}
                   className="inline-flex min-h-7 items-center gap-1 text-[11px] font-semibold underline"
-                  style={{ color: "var(--kiln-danger)" }}
+                  style={{ color: "var(--fictil-danger)" }}
                 >
                   <SettingsIcon className="h-3 w-3 shrink-0" />
                   <span>{t("studioAssistant.errors.openSettings")}</span>
@@ -1318,7 +1318,7 @@ export function StudioAssistantPanel({
                   }
                 }}
                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded"
-                style={{ color: "var(--kiln-danger)" }}
+                style={{ color: "var(--fictil-danger)" }}
               >
                 <CloseIcon className="h-3.5 w-3.5" />
               </button>
@@ -1335,8 +1335,8 @@ export function StudioAssistantPanel({
         }}
         className="shrink-0 border-t px-3.5 py-3"
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <div className="flex items-end gap-2">
@@ -1358,7 +1358,7 @@ export function StudioAssistantPanel({
             }
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleComposerKeyDown}
-            className="kiln-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs leading-relaxed"
+            className="fictil-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs leading-relaxed"
           />
           {isBusy ? (
             <button
@@ -1367,9 +1367,9 @@ export function StudioAssistantPanel({
               onClick={() => void handleCancel()}
               className="inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-60"
               style={{
-                borderColor: "var(--kiln-danger)",
-                backgroundColor: "var(--kiln-surface)",
-                color: "var(--kiln-danger)",
+                borderColor: "var(--fictil-danger)",
+                backgroundColor: "var(--fictil-surface)",
+                color: "var(--fictil-danger)",
               }}
             >
               <StopIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1383,7 +1383,7 @@ export function StudioAssistantPanel({
             <button
               type="submit"
               disabled={sending || !draft.trim() || !aiKeyConfigured}
-              className="kiln-assistant-primary-btn inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-50"
+              className="fictil-assistant-primary-btn inline-flex min-h-[52px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-50"
             >
               {sending ? (
                 <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
@@ -1406,7 +1406,7 @@ export function StudioAssistantPanel({
     return (
       <aside
         aria-label={t("studioAssistant.panelAria")}
-        className="kiln-assistant-pane flex h-full w-[390px] xl:w-[420px] shrink-0 flex-col border-l overflow-hidden"
+        className="fictil-assistant-pane flex h-full w-[390px] xl:w-[420px] shrink-0 flex-col border-l overflow-hidden"
       >
         {panelContent}
       </aside>
@@ -1421,7 +1421,7 @@ export function StudioAssistantPanel({
       lightDismiss
       labelledBy={titleId}
       initialFocusRef={closeButtonRef}
-      panelClassName="kiln-assistant-pane kiln-assistant-drawer"
+      panelClassName="fictil-assistant-pane fictil-assistant-drawer"
     >
       {panelContent}
     </StageOverlay>

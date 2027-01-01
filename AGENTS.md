@@ -1,4 +1,4 @@
-# AppKiln（软陶）仓库协作约定
+# Fictil（软陶）仓库协作约定
 
 ## Git 提交规范
 
@@ -22,4 +22,4 @@
 - 目标平台：Windows 10 1903+ / Windows 11 x64（完整兼容家庭版，零管理员权限、无内核驱动、无 DLL 注入）。
 - 本地 Git 仓库使用 **SHA-256** 对象格式。
 - UI 国际化的 `apps/web-ui/src/i18n/locales/zh-CN.json` 与 `en.json` 必须保持严格键对齐。
-- 读取用户或外部仓库的 JSON 文件（如 `kiln.manifest.json`、`package.json`、`settings.json`、`bootstrap.json`）时，必须先剥离可选前导 UTF-8 BOM（`\u{feff}`），兼容 Windows PowerShell 5.1 等工具写入的文件。
+- 读取用户或外部仓库的 JSON 文件（如 `fictil.manifest.json`、`package.json`、`settings.json`、`bootstrap.json`）时，必须先剥离可选前导 UTF-8 BOM（`\u{feff}`），兼容 Windows PowerShell 5.1 等工具写入的文件。

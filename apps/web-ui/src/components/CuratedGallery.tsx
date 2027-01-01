@@ -14,7 +14,7 @@ import type {
   AppRecord,
   CuratedRecipeInfo,
   RecipeCategory,
-} from "../lib/kilnApi";
+} from "../lib/fictilApi";
 
 const CATEGORY_ORDER: readonly (RecipeCategory | "all")[] = [
   "all",
@@ -71,7 +71,7 @@ export function CuratedGallery({
       id="curated-gallery"
       aria-labelledby={headingId}
       className="space-y-4 border-t pt-7"
-      style={{ borderColor: "var(--kiln-border)" }}
+      style={{ borderColor: "var(--fictil-border)" }}
     >
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -80,7 +80,7 @@ export function CuratedGallery({
           </h2>
           <p
             className="mt-0.5 text-sm"
-            style={{ color: "var(--kiln-ink-muted)" }}
+            style={{ color: "var(--fictil-ink-muted)" }}
           >
             {t("home.gallery.subtitle")}
           </p>
@@ -103,12 +103,12 @@ export function CuratedGallery({
                 style={
                   active
                     ? {
-                        backgroundColor: "var(--kiln-accent)",
-                        color: "var(--kiln-accent-ink)",
+                        backgroundColor: "var(--fictil-accent)",
+                        color: "var(--fictil-accent-ink)",
                       }
                     : {
-                        backgroundColor: "var(--kiln-surface-muted)",
-                        color: "var(--kiln-ink-muted)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
                       }
                 }
               >
@@ -121,12 +121,12 @@ export function CuratedGallery({
 
       {loading ? (
         <div
-          className="kiln-surface-elevated flex items-center justify-center gap-2.5 rounded-2xl p-8 text-sm"
-          style={{ color: "var(--kiln-ink-muted)" }}
+          className="fictil-surface-elevated flex items-center justify-center gap-2.5 rounded-2xl p-8 text-sm"
+          style={{ color: "var(--fictil-ink-muted)" }}
         >
           <RefreshIcon
             className="h-4 w-4 motion-safe:animate-spin"
-            style={{ color: "var(--kiln-accent)" }}
+            style={{ color: "var(--fictil-accent)" }}
           />
           <span>{t("import.fields.recipeLoading")}</span>
         </div>
@@ -135,10 +135,10 @@ export function CuratedGallery({
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm"
           style={{
-            backgroundColor: "var(--kiln-danger-soft)",
+            backgroundColor: "var(--fictil-danger-soft)",
             borderColor:
-              "color-mix(in oklab, var(--kiln-danger) 42%, transparent)",
-            color: "var(--kiln-danger)",
+              "color-mix(in oklab, var(--fictil-danger) 42%, transparent)",
+            color: "var(--fictil-danger)",
           }}
         >
           <div className="flex min-w-0 items-start gap-2">
@@ -152,8 +152,8 @@ export function CuratedGallery({
           <button
             type="button"
             onClick={onRetryLoad}
-            className="kiln-glass-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
-            style={{ color: "var(--kiln-ink)" }}
+            className="fictil-glass-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
+            style={{ color: "var(--fictil-ink)" }}
           >
             <RefreshIcon className="h-3.5 w-3.5" />
             <span>{t("import.fields.recipeRetry")}</span>
@@ -161,8 +161,8 @@ export function CuratedGallery({
         </div>
       ) : filteredRecipes.length === 0 ? (
         <div
-          className="kiln-surface-elevated rounded-2xl px-6 py-8 text-center text-sm"
-          style={{ color: "var(--kiln-ink-muted)" }}
+          className="fictil-surface-elevated rounded-2xl px-6 py-8 text-center text-sm"
+          style={{ color: "var(--fictil-ink-muted)" }}
         >
           {t("home.gallery.emptyMatch")}
         </div>
@@ -180,7 +180,7 @@ export function CuratedGallery({
             return (
               <article
                 key={recipe.id}
-                className="kiln-surface-elevated flex flex-col justify-between gap-3.5 rounded-2xl p-4"
+                className="fictil-surface-elevated flex flex-col justify-between gap-3.5 rounded-2xl p-4"
               >
                 <div className="space-y-2.5">
                   <div className="space-y-1.5">
@@ -195,8 +195,8 @@ export function CuratedGallery({
                       <span
                         className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={{
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
                         }}
                       >
                         {t(`apps.kind.${recipe.kind}`)}
@@ -204,8 +204,8 @@ export function CuratedGallery({
                       <span
                         className="font-mono-tech rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={{
-                          backgroundColor: "var(--kiln-surface-muted)",
-                          color: "var(--kiln-ink-muted)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
                         }}
                       >
                         {recipe.license}
@@ -215,7 +215,7 @@ export function CuratedGallery({
 
                   <p
                     className="line-clamp-2 text-xs leading-relaxed"
-                    style={{ color: "var(--kiln-ink-muted)" }}
+                    style={{ color: "var(--fictil-ink-muted)" }}
                     title={displayDesc}
                   >
                     {displayDesc}
@@ -229,8 +229,8 @@ export function CuratedGallery({
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-sage-soft)",
-                            color: "var(--kiln-sage)",
+                            backgroundColor: "var(--fictil-sage-soft)",
+                            color: "var(--fictil-sage)",
                           }}
                         >
                           {t("import.badges.staticBuild")}
@@ -240,8 +240,8 @@ export function CuratedGallery({
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-accent-soft)",
-                            color: "var(--kiln-accent)",
+                            backgroundColor: "var(--fictil-accent-soft)",
+                            color: "var(--fictil-accent)",
                           }}
                         >
                           {t("import.badges.byok")}
@@ -251,8 +251,8 @@ export function CuratedGallery({
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{
-                            backgroundColor: "var(--kiln-amber-soft)",
-                            color: "var(--kiln-amber)",
+                            backgroundColor: "var(--fictil-amber-soft)",
+                            color: "var(--fictil-amber)",
                           }}
                         >
                           {t("import.badges.apiKeyRequired")}
@@ -269,10 +269,10 @@ export function CuratedGallery({
                       onClick={() => onFocusLibraryApp(match.app)}
                       className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition"
                       style={{
-                        backgroundColor: "var(--kiln-sage-soft)",
+                        backgroundColor: "var(--fictil-sage-soft)",
                         borderColor:
-                          "color-mix(in oklab, var(--kiln-sage) 34%, transparent)",
-                        color: "var(--kiln-sage)",
+                          "color-mix(in oklab, var(--fictil-sage) 34%, transparent)",
+                        color: "var(--fictil-sage)",
                       }}
                     >
                       <CheckIcon className="h-3.5 w-3.5 shrink-0" />
@@ -284,10 +284,10 @@ export function CuratedGallery({
                       onClick={() => onOpenProgress(match.jobId, match.app.id)}
                       className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition"
                       style={{
-                        backgroundColor: "var(--kiln-amber-soft)",
+                        backgroundColor: "var(--fictil-amber-soft)",
                         borderColor:
-                          "color-mix(in oklab, var(--kiln-amber) 36%, transparent)",
-                        color: "var(--kiln-amber)",
+                          "color-mix(in oklab, var(--fictil-amber) 36%, transparent)",
+                        color: "var(--fictil-amber)",
                       }}
                     >
                       <RefreshIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
@@ -297,7 +297,7 @@ export function CuratedGallery({
                     <button
                       type="button"
                       onClick={() => onRetryOnboarding(match.app.id)}
-                      className="kiln-glass-btn-accent inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
+                      className="fictil-glass-btn-accent inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
                     >
                       <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
                       <span>{t("home.gallery.resumeSetup")}</span>
@@ -307,7 +307,7 @@ export function CuratedGallery({
                       type="button"
                       disabled={anyInstalling}
                       onClick={() => onInstallRecipe(recipe)}
-                      className="kiln-glass-btn inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-55"
+                      className="fictil-glass-btn inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       {isThisInstalling ? (
                         <>

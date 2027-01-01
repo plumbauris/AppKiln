@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertIcon, ChevronDownIcon, ShieldKeyIcon } from "./Icons";
-import { extractErrorMessage, respondApproval } from "../lib/kilnApi";
-import type { ApprovalDecision, ApprovalRequest } from "../lib/kilnApi";
+import { extractErrorMessage, respondApproval } from "../lib/fictilApi";
+import type { ApprovalDecision, ApprovalRequest } from "../lib/fictilApi";
 import { isHighRiskApproval } from "../lib/studioAssistant";
 
 interface ApprovalCardProps {
@@ -57,23 +57,23 @@ export function ApprovalCard({
       className="rounded-2xl border p-4 sm:p-5"
       style={{
         backgroundColor: highRisk
-          ? "var(--kiln-danger-soft)"
-          : "var(--kiln-amber-soft)",
-        borderColor: highRisk ? "var(--kiln-danger)" : "var(--kiln-amber)",
+          ? "var(--fictil-danger-soft)"
+          : "var(--fictil-amber-soft)",
+        borderColor: highRisk ? "var(--fictil-danger)" : "var(--fictil-amber)",
       }}
     >
       <div className="flex flex-wrap items-center gap-2">
         <span
           className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold"
           style={{
-            backgroundColor: "var(--kiln-surface)",
-            color: highRisk ? "var(--kiln-danger)" : "var(--kiln-amber)",
+            backgroundColor: "var(--fictil-surface)",
+            color: highRisk ? "var(--fictil-danger)" : "var(--fictil-amber)",
           }}
         >
           <ShieldKeyIcon className="h-3.5 w-3.5" />
           <span>{t("approval.badge")}</span>
         </span>
-        <span className="text-[11px] font-medium" style={{ color: "var(--kiln-ink-muted)" }}>
+        <span className="text-[11px] font-medium" style={{ color: "var(--fictil-ink-muted)" }}>
           {t("approval.actionKindLabel")}: {actionKindDisplay}
         </span>
       </div>
@@ -81,14 +81,14 @@ export function ApprovalCard({
       <h3
         id={`approval-title-${request.id}`}
         className="mt-2.5 text-base font-semibold"
-        style={{ color: "var(--kiln-ink)" }}
+        style={{ color: "var(--fictil-ink)" }}
       >
         {title}
       </h3>
-      <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--kiln-ink)" }}>
+      <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--fictil-ink)" }}>
         {summary}
       </p>
-      <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--kiln-ink-muted)" }}>
+      <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
         {impact}
       </p>
 
@@ -97,9 +97,9 @@ export function ApprovalCard({
           role="note"
           className="mt-2.5 flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium"
           style={{
-            backgroundColor: "var(--kiln-surface)",
-            borderColor: "var(--kiln-danger)",
-            color: "var(--kiln-danger)",
+            backgroundColor: "var(--fictil-surface)",
+            borderColor: "var(--fictil-danger)",
+            color: "var(--fictil-danger)",
           }}
         >
           <AlertIcon className="h-3.5 w-3.5 shrink-0" />
@@ -110,19 +110,19 @@ export function ApprovalCard({
       <details
         className="mt-3 rounded-xl border px-3 py-2"
         style={{
-          backgroundColor: "var(--kiln-surface)",
-          borderColor: "var(--kiln-border)",
+          backgroundColor: "var(--fictil-surface)",
+          borderColor: "var(--fictil-border)",
         }}
       >
-        <summary className="kiln-summary flex items-center gap-1.5 text-xs font-semibold">
-          <ChevronDownIcon className="kiln-chevron h-3.5 w-3.5 shrink-0" />
+        <summary className="fictil-summary flex items-center gap-1.5 text-xs font-semibold">
+          <ChevronDownIcon className="fictil-chevron h-3.5 w-3.5 shrink-0" />
           <span>{t("approval.rawCommandToggle")}</span>
         </summary>
         <pre
           className="font-mono-tech mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg p-2.5 text-[11px]"
           style={{
-            backgroundColor: "var(--kiln-surface-muted)",
-            color: "var(--kiln-ink)",
+            backgroundColor: "var(--fictil-surface-muted)",
+            color: "var(--fictil-ink)",
           }}
         >
           {request.raw_command}
@@ -134,7 +134,7 @@ export function ApprovalCard({
           <p
             role="alert"
             className="flex items-center gap-1.5 text-xs font-medium"
-            style={{ color: "var(--kiln-danger)" }}
+            style={{ color: "var(--fictil-danger)" }}
           >
             <AlertIcon className="h-3.5 w-3.5 shrink-0" />
             <span>{error}</span>
@@ -149,9 +149,9 @@ export function ApprovalCard({
           onClick={() => void decide("deny")}
           className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
           style={{
-            borderColor: "var(--kiln-danger)",
-            backgroundColor: "var(--kiln-surface)",
-            color: "var(--kiln-danger)",
+            borderColor: "var(--fictil-danger)",
+            backgroundColor: "var(--fictil-surface)",
+            color: "var(--fictil-danger)",
           }}
         >
           {submitting === "deny" ? t("approval.submitting") : t("approval.deny")}
@@ -163,9 +163,9 @@ export function ApprovalCard({
             onClick={() => void decide("trust_session")}
             className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
             style={{
-              borderColor: "var(--kiln-border-strong)",
-              backgroundColor: "var(--kiln-surface)",
-              color: "var(--kiln-ink)",
+              borderColor: "var(--fictil-border-strong)",
+              backgroundColor: "var(--fictil-surface)",
+              color: "var(--fictil-ink)",
             }}
           >
             {submitting === "trust_session"
@@ -180,11 +180,11 @@ export function ApprovalCard({
           className="min-h-10 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
           style={{
             backgroundColor: highRisk
-              ? "var(--kiln-danger)"
-              : "var(--kiln-accent)",
+              ? "var(--fictil-danger)"
+              : "var(--fictil-accent)",
             color: highRisk
-              ? "var(--kiln-danger-ink)"
-              : "var(--kiln-accent-ink)",
+              ? "var(--fictil-danger-ink)"
+              : "var(--fictil-accent-ink)",
           }}
         >
           {submitting === "allow_once"

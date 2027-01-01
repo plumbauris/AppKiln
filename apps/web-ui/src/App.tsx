@@ -6,7 +6,7 @@ import {
   AlertIcon,
   ArrowLeftIcon,
   CloseIcon,
-  KilnMark,
+  FictilMark,
   RefreshIcon,
   SettingsIcon,
   SparkIcon,
@@ -24,8 +24,8 @@ import {
   listSecretKeys,
   parseCompanionParams,
   saveSettings,
-} from "./lib/kilnApi";
-import type { DaemonStatus, RuntimeStatus, Settings } from "./lib/kilnApi";
+} from "./lib/fictilApi";
+import type { DaemonStatus, RuntimeStatus, Settings } from "./lib/fictilApi";
 import { stageOverlayStack } from "./lib/overlayStack";
 import { shouldToggleStudioAssistantShortcut } from "./lib/studioAssistant";
 import { subscribeDesktopTheme } from "./lib/theme";
@@ -83,9 +83,9 @@ export function App() {
   const isStandaloneCompanion =
     route === "/companion" && companionParams.standalone;
   const isPillRoute = route === "/pill";
-  const kilnRoot = status?.kiln_root ?? null;
+  const fictilRoot = status?.fictil_root ?? null;
   const isConfigured = Boolean(
-    inDesktop && !loading && !loadError && status && settings && kilnRoot,
+    inDesktop && !loading && !loadError && status && settings && fictilRoot,
   );
   const aiKeyConfigured = hasConfiguredAiKey(settings, configuredSecretKeys);
 
@@ -182,14 +182,14 @@ export function App() {
         setSettings(nextSettings);
         if (
           isInitial &&
-          !window.localStorage.getItem("appkiln.lang") &&
+          !window.localStorage.getItem("fictil.lang") &&
           (nextSettings.language === "zh-CN" || nextSettings.language === "en")
         ) {
           applyDocumentLang(nextSettings.language);
           void i18nRef.current.changeLanguage(nextSettings.language);
         }
 
-        if (nextStatus.kiln_root) {
+        if (nextStatus.fictil_root) {
           const [nextRuntimes] = await Promise.all([
             listRuntimeStatus(),
             isInitial ? Promise.resolve() : refreshSecretKeys(),
@@ -220,9 +220,9 @@ export function App() {
     [inDesktop, refreshSecretKeys],
   );
 
-  // Fetch secret key names strictly after KilnRoot is initialized.
+  // Fetch secret key names strictly after FictilRoot is initialized.
   useEffect(() => {
-    if (isStandaloneCompanion || isPillRoute || !inDesktop || !kilnRoot) {
+    if (isStandaloneCompanion || isPillRoute || !inDesktop || !fictilRoot) {
       secretKeysSeqRef.current += 1;
       setConfiguredSecretKeys([]);
       setStudioView("home");
@@ -232,7 +232,7 @@ export function App() {
       return;
     }
     void refreshSecretKeys();
-  }, [isStandaloneCompanion, isPillRoute, inDesktop, kilnRoot, refreshSecretKeys]);
+  }, [isStandaloneCompanion, isPillRoute, inDesktop, fictilRoot, refreshSecretKeys]);
 
   // Toggle Studio Home AI Assistant with bare Ctrl+J outside editable controls.
   useEffect(() => {
@@ -241,7 +241,7 @@ export function App() {
       if (event.defaultPrevented || !stageOverlayStack.isEmpty()) return;
       const target = event.target as HTMLElement | null;
       const hasActiveHotkeyRecorder = Boolean(
-        document.querySelector('[data-kiln-hotkey-recording="true"]'),
+        document.querySelector('[data-fictil-hotkey-recording="true"]'),
       );
       if (
         shouldToggleStudioAssistantShortcut(
@@ -287,7 +287,7 @@ export function App() {
   // Sync saved language preference for standalone Companion or Pill window without blocking render.
   useEffect(() => {
     if ((!isStandaloneCompanion && !isPillRoute) || !inDesktop) return;
-    if (window.localStorage.getItem("appkiln.lang")) return;
+    if (window.localStorage.getItem("fictil.lang")) return;
     let active = true;
     void getSettings()
       .then((nextSettings) => {
@@ -308,7 +308,7 @@ export function App() {
     if (!inDesktop) return;
     let active = true;
     let unlisten: (() => void) | null = null;
-    void listen<Settings>("kiln://settings-updated", (event) => {
+    void listen<Settings>("fictil://settings-updated", (event) => {
       if (!active || !event.payload) return;
       if (!isStandaloneCompanion && !isPillRoute) {
         setSettings(event.payload);
@@ -372,7 +372,7 @@ export function App() {
     async (nextLang: SupportedLocale) => {
       persistLocalePreference(nextLang);
       await i18n.changeLanguage(nextLang);
-      if (inDesktop && status?.kiln_root) {
+      if (inDesktop && status?.fictil_root) {
         try {
           const updated = await saveSettings({ language: nextLang });
           if (mountedRef.current) {
@@ -383,7 +383,7 @@ export function App() {
         }
       }
     },
-    [i18n, inDesktop, status?.kiln_root],
+    [i18n, inDesktop, status?.fictil_root],
   );
 
   function handleWizardComplete(nextStatus: DaemonStatus, nextSettings: Settings) {
@@ -394,7 +394,7 @@ export function App() {
     void refreshState(false);
   }
 
-  // Transparent floating Kiln Pill route (no Studio header).
+  // Transparent floating Fictil Pill route (no Studio header).
   if (isPillRoute) {
     return <PillView />;
   }
@@ -405,19 +405,19 @@ export function App() {
       return (
         <main
           className="flex h-dvh w-full items-center justify-center p-5"
-          style={{ backgroundColor: "var(--kiln-bg)" }}
+          style={{ backgroundColor: "var(--fictil-bg)" }}
         >
-          <section className="kiln-card max-w-sm rounded-2xl p-6 text-center">
+          <section className="fictil-card max-w-sm rounded-2xl p-6 text-center">
             <AlertIcon
               className="mx-auto h-7 w-7"
-              style={{ color: "var(--kiln-amber)" }}
+              style={{ color: "var(--fictil-amber)" }}
             />
             <h1 className="mt-3 text-base font-bold">
               {t("companion.missingAppTitle")}
             </h1>
             <p
               className="mt-1.5 text-xs leading-relaxed"
-              style={{ color: "var(--kiln-ink-muted)" }}
+              style={{ color: "var(--fictil-ink-muted)" }}
             >
               {t("companion.missingAppBody")}
             </p>
@@ -439,11 +439,11 @@ export function App() {
           if ((e.target as HTMLElement | null)?.closest("button, a, input")) return;
           void getCurrentWindow().toggleMaximize();
         }}
-        className="kiln-drag-strip relative z-50 shrink-0 border-b backdrop-blur-md"
+        className="fictil-drag-strip relative z-50 shrink-0 border-b backdrop-blur-md"
         style={{
           backgroundColor:
-            "color-mix(in oklab, var(--kiln-surface) 90%, transparent)",
-          borderColor: "var(--kiln-border)",
+            "color-mix(in oklab, var(--fictil-surface) 90%, transparent)",
+          borderColor: "var(--fictil-border)",
         }}
       >
         <div
@@ -455,7 +455,7 @@ export function App() {
               <button
                 type="button"
                 onClick={handleBackToHome}
-                className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
+                className="fictil-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
               >
                 <ArrowLeftIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("settings.backToHome")}</span>
@@ -463,7 +463,7 @@ export function App() {
               <span
                 aria-hidden="true"
                 className="h-4 w-px shrink-0"
-                style={{ backgroundColor: "var(--kiln-border)" }}
+                style={{ backgroundColor: "var(--fictil-border)" }}
               />
               <span
                 data-tauri-drag-region
@@ -474,7 +474,7 @@ export function App() {
             </div>
           ) : (
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2.5">
-              <KilnMark className="pointer-events-none h-7 w-7 shrink-0" />
+              <FictilMark className="pointer-events-none h-7 w-7 shrink-0" />
               <div
                 data-tauri-drag-region
                 className="flex items-baseline gap-1.5 leading-none"
@@ -488,7 +488,7 @@ export function App() {
                 <span
                   data-tauri-drag-region
                   className="text-xs font-medium"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   · {t("brand.subtitle")}
                 </span>
@@ -503,8 +503,8 @@ export function App() {
                 aria-label={t("nav.switchLanguage")}
                 className="flex items-center rounded-xl border p-0.5"
                 style={{
-                  borderColor: "var(--kiln-border)",
-                  backgroundColor: "var(--kiln-surface-muted)",
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
                 }}
               >
                 {(
@@ -524,11 +524,11 @@ export function App() {
                       style={
                         active
                           ? {
-                              backgroundColor: "var(--kiln-accent)",
-                              color: "var(--kiln-accent-ink)",
+                              backgroundColor: "var(--fictil-accent)",
+                              color: "var(--fictil-accent-ink)",
                             }
                           : {
-                              color: "var(--kiln-ink-muted)",
+                              color: "var(--fictil-ink-muted)",
                             }
                       }
                     >
@@ -552,14 +552,14 @@ export function App() {
                     }
                     title={t("studioAssistant.toggleAria")}
                     onClick={() => setAssistantOpen((prev) => !prev)}
-                    className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold"
+                    className="fictil-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold"
                     style={
                       assistantOpen
                         ? {
-                            backgroundColor: "var(--kiln-accent-soft)",
+                            backgroundColor: "var(--fictil-accent-soft)",
                             borderColor:
-                              "color-mix(in oklab, var(--kiln-accent) 32%, transparent)",
-                            color: "var(--kiln-accent)",
+                              "color-mix(in oklab, var(--fictil-accent) 32%, transparent)",
+                            color: "var(--fictil-accent)",
                           }
                         : { borderColor: "transparent" }
                     }
@@ -571,7 +571,7 @@ export function App() {
                         aria-hidden="true"
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{
-                          backgroundColor: "var(--kiln-amber)",
+                          backgroundColor: "var(--fictil-amber)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -580,7 +580,7 @@ export function App() {
                         aria-hidden="true"
                         className="h-2 w-2 shrink-0 rounded-full motion-safe:animate-pulse"
                         style={{
-                          backgroundColor: "var(--kiln-accent)",
+                          backgroundColor: "var(--fictil-accent)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -598,7 +598,7 @@ export function App() {
                             ? `${t("settings.openAria")} (${t("settings.updateAvailableAria")})`
                             : t("settings.openAria")
                     }
-                    className="kiln-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
+                    className="fictil-win-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
                   >
                     <SettingsIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t("settings.openLabel")}</span>
@@ -607,7 +607,7 @@ export function App() {
                         aria-hidden="true"
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{
-                          backgroundColor: "var(--kiln-amber)",
+                          backgroundColor: "var(--fictil-amber)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -616,7 +616,7 @@ export function App() {
                         aria-hidden="true"
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{
-                          backgroundColor: "var(--kiln-accent)",
+                          backgroundColor: "var(--fictil-accent)",
                           forcedColorAdjust: "none",
                         }}
                       />
@@ -631,7 +631,7 @@ export function App() {
                 <span
                   aria-hidden="true"
                   className="mx-0.5 h-5 w-px shrink-0"
-                  style={{ backgroundColor: "var(--kiln-border)" }}
+                  style={{ backgroundColor: "var(--fictil-border)" }}
                 />
                 <div className="flex items-center gap-0.5">
                   <button
@@ -639,7 +639,7 @@ export function App() {
                     title={t("nav.window.minimize")}
                     aria-label={t("nav.window.minimize")}
                     onClick={() => void getCurrentWindow().minimize()}
-                    className="kiln-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                    className="fictil-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
                   >
                     <svg
                       viewBox="0 0 16 16"
@@ -666,7 +666,7 @@ export function App() {
                         : t("nav.window.maximize")
                     }
                     onClick={() => void getCurrentWindow().toggleMaximize()}
-                    className="kiln-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                    className="fictil-win-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
                   >
                     {windowMaximized ? (
                       <svg
@@ -698,7 +698,7 @@ export function App() {
                     title={t("nav.window.closeToTray")}
                     aria-label={t("nav.window.closeToTray")}
                     onClick={() => void getCurrentWindow().close()}
-                    className="kiln-win-btn-close inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                    className="fictil-win-btn-close inline-flex h-8 w-8 items-center justify-center rounded-lg"
                   >
                     <CloseIcon className="h-3.5 w-3.5" />
                   </button>
@@ -711,27 +711,27 @@ export function App() {
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <main
-          id="kiln-main-content"
+          id="fictil-main-content"
           ref={mainScrollRef}
           className={
             isConfigured
               ? "flex min-h-0 flex-1 overflow-hidden"
-              : "kiln-scroll min-h-0 flex-1 overflow-y-auto"
+              : "fictil-scroll min-h-0 flex-1 overflow-y-auto"
           }
         >
           {!inDesktop ? (
             <div className="mx-auto max-w-xl px-5 py-14">
-              <section className="kiln-card rounded-2xl p-7 text-center">
+              <section className="fictil-card rounded-2xl p-7 text-center">
                 <AlertIcon
                   className="mx-auto h-8 w-8"
-                  style={{ color: "var(--kiln-amber)" }}
+                  style={{ color: "var(--fictil-amber)" }}
                 />
                 <h1 className="mt-3 text-lg font-semibold">
                   {t("common.browserPreviewTitle")}
                 </h1>
                 <p
                   className="mt-2 text-sm leading-relaxed"
-                  style={{ color: "var(--kiln-ink-muted)" }}
+                  style={{ color: "var(--fictil-ink-muted)" }}
                 >
                   {t("common.browserPreviewBody")}
                 </p>
@@ -741,9 +741,9 @@ export function App() {
             <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 px-5">
               <RefreshIcon
                 className="h-6 w-6 animate-spin"
-                style={{ color: "var(--kiln-accent)" }}
+                style={{ color: "var(--fictil-accent)" }}
               />
-              <p className="text-sm" style={{ color: "var(--kiln-ink-muted)" }}>
+              <p className="text-sm" style={{ color: "var(--fictil-ink-muted)" }}>
                 {t("common.loading")}
               </p>
             </div>
@@ -751,13 +751,13 @@ export function App() {
             <div className="mx-auto max-w-xl px-5 py-14">
               <section
                 role="alert"
-                className="kiln-card rounded-2xl border p-6"
-                style={{ borderColor: "var(--kiln-danger)" }}
+                className="fictil-card rounded-2xl border p-6"
+                style={{ borderColor: "var(--fictil-danger)" }}
               >
                 <div className="flex items-start gap-3">
                   <AlertIcon
                     className="mt-0.5 h-5 w-5 shrink-0"
-                    style={{ color: "var(--kiln-danger)" }}
+                    style={{ color: "var(--fictil-danger)" }}
                   />
                   <div className="min-w-0 flex-1">
                     <h1 className="text-base font-semibold">
@@ -765,7 +765,7 @@ export function App() {
                     </h1>
                     <p
                       className="font-mono-tech mt-1 break-words text-xs"
-                      style={{ color: "var(--kiln-ink-muted)" }}
+                      style={{ color: "var(--fictil-ink-muted)" }}
                     >
                       {loadError ?? "Unknown daemon error"}
                     </p>
@@ -774,8 +774,8 @@ export function App() {
                       onClick={() => void refreshState(true)}
                       className="mt-4 inline-flex min-h-10 items-center rounded-xl px-4 py-2 text-sm font-semibold"
                       style={{
-                        backgroundColor: "var(--kiln-accent)",
-                        color: "var(--kiln-accent-ink)",
+                        backgroundColor: "var(--fictil-accent)",
+                        color: "var(--fictil-accent-ink)",
                       }}
                     >
                       {t("common.retry")}
@@ -784,7 +784,7 @@ export function App() {
                 </div>
               </section>
             </div>
-          ) : !status.kiln_root ? (
+          ) : !status.fictil_root ? (
             <OnboardingWizard
               language={currentLocale}
               onComplete={handleWizardComplete}
@@ -814,7 +814,7 @@ export function App() {
           )}
         </main>
         <div
-          id="kiln-stage-overlay"
+          id="fictil-stage-overlay"
           className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
         />
       </div>

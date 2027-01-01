@@ -1,12 +1,12 @@
-# `kiln.manifest.json` v1 字段规范与配方投稿指南 / Manifest Schema Reference
+# `fictil.manifest.json` v1 字段规范与配方投稿指南 / Manifest Schema Reference
 
-本文档与 `crates/kiln-core/src/manifest.rs` 保持严格一致，描述 AppKiln（软陶）应用清单 `kiln.manifest.json`（v1）的完整结构、校验规则、环境变量边界及精选配方提交流程。
+本文档与 `crates/fictil-core/src/manifest.rs` 保持严格一致，描述 Fictil（软陶）应用清单 `fictil.manifest.json`（v1）的完整结构、校验规则、环境变量边界及精选配方提交流程。
 
-This document mirrors `crates/kiln-core/src/manifest.rs` and describes the `kiln.manifest.json` v1 format, validation rules, protected environment keys, and curated recipe submission workflow.
+This document mirrors `crates/fictil-core/src/manifest.rs` and describes the `fictil.manifest.json` v1 format, validation rules, protected environment keys, and curated recipe submission workflow.
 
-- **Schema URL**：`https://appkiln.dev/schemas/manifest-v1.json`
+- **Schema URL**：`https://fictil.dev/schemas/manifest-v1.json`
 - **Schema Version**：`1`（`MANIFEST_SCHEMA_VERSION`）
-- **编码要求 / Encoding**：UTF-8。`KilnManifest::load` 在解析前会自动剥离可选前导 UTF-8 BOM（`\u{feff}`），兼容 Windows PowerShell 5.1 等工具生成的文件。
+- **编码要求 / Encoding**：UTF-8。`FictilManifest::load` 在解析前会自动剥离可选前导 UTF-8 BOM（`\u{feff}`），兼容 Windows PowerShell 5.1 等工具生成的文件。
 
 ---
 
@@ -16,9 +16,9 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 
 | 字段 / Field | 类型 / Type | 必填 / Required | 说明 / Description |
 | :--- | :--- | :---: | :--- |
-| `$schema` | `string` | 是 / Yes | 固定推荐值 `"https://appkiln.dev/schemas/manifest-v1.json"` |
+| `$schema` | `string` | 是 / Yes | 固定推荐值 `"https://fictil.dev/schemas/manifest-v1.json"` |
 | `schemaVersion` | `number` (`u32`) | 是 / Yes | 必须等于 `1` |
-| `id` | `string` | 是 / Yes | 应用唯一标识。长度 `1..=64`，以 ASCII 字母或数字开头，仅允许 ASCII 字母、数字、`-`、`_`（确保 `AppKiln.App.<id>` 远低于 Windows AUMID 128 字符上限） |
+| `id` | `string` | 是 / Yes | 应用唯一标识。长度 `1..=64`，以 ASCII 字母或数字开头，仅允许 ASCII 字母、数字、`-`、`_`（确保 `Fictil.App.<id>` 远低于 Windows AUMID 128 字符上限） |
 | `name` | `string` | 是 / Yes | 展示名称（`trim()` 后不可为空） |
 | `kind` | `"web" \| "native_gui"` | 是 / Yes | `"web"`：由独立 WebView2 窗口与本地网关托管；`"native_gui"`：原生桌面 GUI（如 Tkinter / CustomTkinter），无 Web 端口 |
 | `runtimes` | `RuntimeSpec` | 是 / Yes | `{ "node": string \| null, "python": string \| null }`，声明所需的便携运行时版本 |
@@ -51,7 +51,7 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 | `env` | `string` | 是 | — | 环境变量名（如 `"OPENAI_API_KEY"`） |
 | `label` | `string` | 是 | — | 弹窗展示给用户的友好名称 |
 | `optional` | `boolean` | 否 | `false` | 是否允许跳过配置 |
-| `supportsByokProxy` | `boolean` | 否 | `false` | 是否支持通过 AppKiln 本地可撤销令牌 BYOK 代理复用用户模型配置 |
+| `supportsByokProxy` | `boolean` | 否 | `false` | 是否支持通过 Fictil 本地可撤销令牌 BYOK 代理复用用户模型配置 |
 | `byokBaseUrlEnv` | `string` | 否 | 省略 | 可选额外环境变量名（如 NextChat 使用的 `"BASE_URL"`）；启用 BYOK 代理时除 `OPENAI_BASE_URL` 外同时注入本地代理地址（禁止覆盖受保护系统/运行时键） |
 
 ### `ManifestCommand`（用于 `setup[*]` 与 `start`）
@@ -103,9 +103,9 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 
 ## 3. 受保护的环境变量 / Protected Manifest Environment Keys
 
-清单中的 `setup[*].env` 与 `start.env` **禁止设置或覆盖**以下键（ASCII 不区分大小写匹配，定义于 `PROTECTED_MANIFEST_ENV_KEYS`）。AppKiln 的密钥库与 BYOK 代理会通过受信任层单独注入：
+清单中的 `setup[*].env` 与 `start.env` **禁止设置或覆盖**以下键（ASCII 不区分大小写匹配，定义于 `PROTECTED_MANIFEST_ENV_KEYS`）。Fictil 的密钥库与 BYOK 代理会通过受信任层单独注入：
 
-- **系统与路径**：`PATH`, `PATHEXT`, `COMSPEC`, `SYSTEMROOT`, `WINDIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `APPKILN_DATA_DIR`
+- **系统与路径**：`PATH`, `PATHEXT`, `COMSPEC`, `SYSTEMROOT`, `WINDIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `FICTIL_DATA_DIR`
 - **包管理器缓存与镜像**：`UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_CACHE_DIR`, `PIP_INDEX_URL`, `NPM_CONFIG_CACHE`, `NPM_CONFIG_REGISTRY`, `PNPM_HOME`, `PNPM_STORE_DIR`, `PNPM_STORE_PATH`, `COREPACK_HOME`
 - **网络代理与 TLS 根证书**：`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
 - **运行时注入与动态加载**：`NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONPATH`, `PYTHONUSERBASE`, `PYTHONNOUSERSITE`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`
@@ -120,7 +120,7 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 
 ```json
 {
-  "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
   "schemaVersion": 1,
   "id": "omni-tools",
   "name": "Omni-Tools",
@@ -153,7 +153,7 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 
 ```json
 {
-  "$schema": "https://appkiln.dev/schemas/manifest-v1.json",
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
   "schemaVersion": 1,
   "id": "customtkinter-showcase",
   "name": "CustomTkinter Showcase",
@@ -185,7 +185,7 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
 ## 5. 精选配方投稿流程 / Recipe Submission Guide
 
 1. **确认兼容边界 / Check compatibility**：仅提交符合 v0.1 免编译沙盒边界的项目（Web / 全栈或预编译 Wheel Python GUI；不依赖 Docker / Postgres / Redis / MSVC / `node-gyp`）。
-2. **创建清单文件 / Add manifest**：新增 `recipes/curated/<id>/kiln.manifest.json`（Python 配方建议在 `setup` 中先执行 `uv venv` 再安装依赖，并用 `uv run` 启动）。
+2. **创建清单文件 / Add manifest**：新增 `recipes/curated/<id>/fictil.manifest.json`（Python 配方建议在 `setup` 中先执行 `uv venv` 再安装依赖，并用 `uv run` 启动）。
 3. **注册配方目录 / Register catalog entry**：在 `recipes/curated/catalog.json` 追加条目：
    - `id`（与清单 `id` 完全一致）
    - `name_zh` / `name_en`
@@ -194,11 +194,11 @@ JSON 顶层使用 `camelCase` 键名（`kind` 与 `readiness.type` 枚举值使�
    - `kind`（`web` 或 `native_gui`）
    - `stack`、`license`（须位于 `ALLOWED_LICENSES`：`MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`）、`repo_url`（须以 `https://github.com/` 开头）
    - `requires_secrets`、`supports_byok_proxy`、`supports_static_build`
-4. **注册编译期清单 / Register compile-time manifest**：在 `crates/kiln-agent/src/recipes.rs` 的 `EMBEDDED_RECIPE_MANIFESTS` 数组中追加 `("<id>", include_str!("../../../recipes/curated/<id>/kiln.manifest.json"))`。仅更新 `catalog.json` 不足以让 `find_curated_recipe()` 加载新配方。
+4. **注册编译期清单 / Register compile-time manifest**：在 `crates/fictil-agent/src/recipes.rs` 的 `EMBEDDED_RECIPE_MANIFESTS` 数组中追加 `("<id>", include_str!("../../../recipes/curated/<id>/fictil.manifest.json"))`。仅更新 `catalog.json` 不足以让 `find_curated_recipe()` 加载新配方。
 5. **遵守命令与环境变量白名单 / Satisfy enforced allowlists**：`parse_catalog_json` 与 `parse_and_validate_recipe_manifest` 会强制校验：
    - `ALLOWED_LICENSES`：`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`
    - `ALLOWED_CATEGORIES`：`frontend_tool`, `local_fullstack`, `ai_web`, `python_gui`
    - `TRUSTED_CMD_STEMS`（`setup[*].cmd`、`start.cmd`、`build.cmd`）：`pnpm`, `npm`, `node`, `uv`, `python`
    - `repo_url` 前缀：必须以 `https://github.com/` 开头
    - `setup[*].env` 与 `start.env` 不得包含第 3 节列出的 `PROTECTED_MANIFEST_ENV_KEYS`
-6. **运行验证 / Verify**：运行 `cargo test -p kiln-agent --test curated_recipes` 与 `cargo test --workspace`，确保目录校验、编译期嵌入清单解析与离线回归测试全部通过。
+6. **运行验证 / Verify**：运行 `cargo test -p fictil-agent --test curated_recipes` 与 `cargo test --workspace`，确保目录校验、编译期嵌入清单解析与离线回归测试全部通过。

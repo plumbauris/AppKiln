@@ -5,8 +5,8 @@ import {
   computeStorageCategoryBytes,
   detectShortcutPresence,
   formatBytes,
-} from "../lib/kilnApi";
-import type { StorageBreakdown } from "../lib/kilnApi";
+} from "../lib/fictilApi";
+import type { StorageBreakdown } from "../lib/fictilApi";
 
 function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -58,7 +58,7 @@ describe("detectShortcutPresence", () => {
   it("recognizes standard Windows Desktop and Start Menu shortcut paths", () => {
     const desktopPath = "C:\\Users\\alice\\Desktop\\App.lnk";
     const startMenuPath =
-      "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\AppKiln\\App.lnk";
+      "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Fictil\\App.lnk";
 
     expect(detectShortcutPresence([desktopPath])).toEqual({
       hasDesktop: true,
@@ -91,13 +91,13 @@ describe("detectShortcutPresence", () => {
       hasDesktop: false,
       hasStartMenu: true,
     });
-    expect(detectShortcutPresence(["D:\\tmp\\Programs\\AppKiln\\MyApp.lnk"])).toEqual({
+    expect(detectShortcutPresence(["D:\\tmp\\Programs\\Fictil\\MyApp.lnk"])).toEqual({
       hasDesktop: false,
       hasStartMenu: true,
     });
     expect(
       detectShortcutPresence([
-        "C:\\Users\\desktop-user\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\AppKiln\\App.lnk",
+        "C:\\Users\\desktop-user\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Fictil\\App.lnk",
       ]),
     ).toEqual({
       hasDesktop: false,
@@ -108,7 +108,7 @@ describe("detectShortcutPresence", () => {
       hasStartMenu: false,
     });
     expect(
-      detectShortcutPresence(["C:\\Users\\desktop\\Start Menu\\Programs\\AppKiln\\App.lnk"]),
+      detectShortcutPresence(["C:\\Users\\desktop\\Start Menu\\Programs\\Fictil\\App.lnk"]),
     ).toEqual({
       hasDesktop: false,
       hasStartMenu: true,

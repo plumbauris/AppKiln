@@ -2,7 +2,7 @@ import {
   isLocalCliProtocol,
   isTerminalOnboardingPhase,
   validateImportSource,
-} from "./kilnApi";
+} from "./fictilApi";
 import {
   isOpenAiLoopbackUrl,
   resolveActiveAiSelection,
@@ -17,7 +17,7 @@ import type {
   PillPendingApproval,
   RecipeCategory,
   Settings,
-} from "./kilnApi";
+} from "./fictilApi";
 import { classifyOmniInput } from "./theme";
 
 export type AppFilterTab = "all" | "running" | "ready" | "pending";

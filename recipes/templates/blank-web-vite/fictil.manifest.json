@@ -1,0 +1,43 @@
+{
+  "$schema": "https://fictil.dev/schemas/manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "blank-web-vite",
+  "name": "Blank Web App",
+  "kind": "web",
+  "runtimes": {
+    "node": "22",
+    "python": null
+  },
+  "requiredSecrets": [],
+  "setup": [
+    {
+      "cmd": "pnpm",
+      "args": ["install"]
+    }
+  ],
+  "start": {
+    "cmd": "pnpm",
+    "args": ["dev", "--host", "127.0.0.1", "--port", "{{PORT}}"],
+    "cwd": "."
+  },
+  "build": {
+    "cmd": "pnpm",
+    "args": ["build"],
+    "staticDist": "dist"
+  },
+  "readiness": {
+    "type": "http",
+    "url": "http://127.0.0.1:{{PORT}}/",
+    "timeoutSec": 45
+  },
+  "window": {
+    "width": 1180,
+    "height": 780,
+    "title": "Blank Web App"
+  },
+  "userdataPaths": ["data"],
+  "source": {
+    "type": "template",
+    "importedAt": "2026-12-30T00:00:00Z"
+  }
+}
