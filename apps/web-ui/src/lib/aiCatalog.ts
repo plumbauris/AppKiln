@@ -75,35 +75,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "openai_compatible",
     baseUrl: null,
     secretKeyName: "OPENAI_API_KEY",
-    models: [
-      {
-        id: "gpt-4o-mini",
-        displayName: "GPT-4o mini",
-        contextWindow: 128_000,
-        maxOutputTokens: 16_384,
-        inputs: { text: true, image: true },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "gpt-4.1",
-        displayName: "GPT-4.1",
-        contextWindow: 1_000_000,
-        maxOutputTokens: 32_768,
-        inputs: { text: true, image: true },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "o4-mini",
-        displayName: "o4-mini",
-        contextWindow: 200_000,
-        maxOutputTokens: 100_000,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "anthropic",
@@ -112,26 +84,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "anthropic",
     baseUrl: null,
     secretKeyName: "ANTHROPIC_API_KEY",
-    models: [
-      {
-        id: "claude-sonnet-4-5",
-        displayName: "Claude Sonnet 4.5",
-        contextWindow: 200_000,
-        maxOutputTokens: 64_000,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-      {
-        id: "claude-opus-4-1",
-        displayName: "Claude Opus 4.1",
-        contextWindow: 200_000,
-        maxOutputTokens: 32_000,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "gemini",
@@ -140,26 +93,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "gemini",
     baseUrl: null,
     secretKeyName: "GEMINI_API_KEY",
-    models: [
-      {
-        id: "gemini-2.5-flash",
-        displayName: "Gemini 2.5 Flash",
-        contextWindow: 1_000_000,
-        maxOutputTokens: 65_536,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-      {
-        id: "gemini-2.5-pro",
-        displayName: "Gemini 2.5 Pro",
-        contextWindow: 1_000_000,
-        maxOutputTokens: 65_536,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "deepseek",
@@ -168,26 +102,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "openai_compatible",
     baseUrl: "https://api.deepseek.com/v1",
     secretKeyName: "AI_PROVIDER_KEY_DEEPSEEK",
-    models: [
-      {
-        id: "deepseek-chat",
-        displayName: "DeepSeek Chat",
-        contextWindow: 65_536,
-        maxOutputTokens: 8_192,
-        inputs: { text: true, image: false },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "deepseek-reasoner",
-        displayName: "DeepSeek Reasoner",
-        contextWindow: 65_536,
-        maxOutputTokens: 32_768,
-        inputs: { text: true, image: false },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "openrouter",
@@ -196,26 +111,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "openai_compatible",
     baseUrl: "https://openrouter.ai/api/v1",
     secretKeyName: "AI_PROVIDER_KEY_OPENROUTER",
-    models: [
-      {
-        id: "openai/gpt-4o-mini",
-        displayName: "GPT-4o mini (OpenRouter)",
-        contextWindow: 128_000,
-        maxOutputTokens: 16_384,
-        inputs: { text: true, image: true },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "anthropic/claude-sonnet-4-5",
-        displayName: "Claude Sonnet 4.5 (OpenRouter)",
-        contextWindow: 200_000,
-        maxOutputTokens: 64_000,
-        inputs: { text: true, image: true },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "siliconflow",
@@ -224,26 +120,7 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "openai_compatible",
     baseUrl: "https://api.siliconflow.cn/v1",
     secretKeyName: "AI_PROVIDER_KEY_SILICONFLOW",
-    models: [
-      {
-        id: "Qwen/Qwen2.5-72B-Instruct",
-        displayName: "Qwen2.5 72B Instruct",
-        contextWindow: 131_072,
-        maxOutputTokens: 8_192,
-        inputs: { text: true, image: false },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "deepseek-ai/DeepSeek-R1",
-        displayName: "DeepSeek R1 (SiliconFlow)",
-        contextWindow: 65_536,
-        maxOutputTokens: 16_384,
-        inputs: { text: true, image: false },
-        reasoningEnabled: true,
-        reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
-      },
-    ],
+    models: [],
   },
   {
     templateId: "ollama",
@@ -252,30 +129,10 @@ export const AI_PROVIDER_TEMPLATES: readonly AiProviderTemplate[] = [
     protocol: "openai_compatible",
     baseUrl: "http://127.0.0.1:11434/v1",
     secretKeyName: "AI_PROVIDER_KEY_OLLAMA",
-    models: [
-      {
-        id: "qwen2.5-coder:7b",
-        displayName: "Qwen2.5 Coder 7B",
-        contextWindow: 32_768,
-        maxOutputTokens: 8_192,
-        inputs: { text: true, image: false },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-      {
-        id: "llama3.2-vision",
-        displayName: "Llama 3.2 Vision",
-        contextWindow: 131_072,
-        maxOutputTokens: 8_192,
-        inputs: { text: true, image: true },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      },
-    ],
+    models: [],
   },
 ] as const;
 
-const CORE_TEMPLATE_IDS = new Set(["openai", "anthropic", "gemini"]);
 const TOKEN_COUNT_RE = /^(\d+(?:\.\d+)?)\s*([KkMm])?$/;
 const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const DELETABLE_PROVIDER_KEY_RE = /^AI_PROVIDER_KEY_[A-Za-z0-9_-]+$/;
@@ -427,13 +284,22 @@ export function isOpenAiLoopbackUrl(
   return octets[0] === 127;
 }
 
-/**
- * Creates the 3 default core provider profiles (`openai`, `anthropic`, `gemini`).
- */
-export function createDefaultCoreProviders(): AiProviderProfile[] {
-  return AI_PROVIDER_TEMPLATES.filter((tpl) =>
-    CORE_TEMPLATE_IDS.has(tpl.templateId),
-  ).map((tpl) => templateToProfile(tpl));
+function blankProviderForProtocol(protocol: AiProviderKind): AiProviderProfile {
+  const id = defaultProviderIdForProtocol(protocol);
+  const tpl = AI_PROVIDER_TEMPLATES.find((item) => item.templateId === id);
+  if (tpl) {
+    return templateToProfile(tpl);
+  }
+  return {
+    id,
+    displayName: id,
+    protocol,
+    baseUrl: null,
+    secretKeyName: AI_PROVIDER_SECRET_KEYS[protocol],
+    retryPolicy: "default_transient",
+    templateId: id,
+    models: [],
+  };
 }
 
 /**
@@ -442,49 +308,61 @@ export function createDefaultCoreProviders(): AiProviderProfile[] {
 export function normalizeAiConfigForUi(
   ai: AiConfig | undefined,
 ): NormalizedAiConfig {
-  const coreDefaults = createDefaultCoreProviders();
-
   if (!ai) {
-    const firstProvider = coreDefaults[0];
     return {
-      provider: firstProvider.protocol,
-      model: firstProvider.models[0].id,
-      baseUrl: firstProvider.baseUrl,
-      activeProviderId: firstProvider.id,
-      activeModelId: firstProvider.models[0].id,
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
       activeReasoningLevel: null,
-      providers: coreDefaults,
+      providers: [],
     };
   }
 
+  const protocolFallback = ai.provider ?? "openai_compatible";
   let providers: AiProviderProfile[];
   let initialActiveProviderId = (ai.activeProviderId ?? "").trim();
   let initialActiveModelId = (ai.activeModelId ?? "").trim();
+  const flatModel = (ai.model ?? "").trim();
+  const flatBaseUrl = cleanOptionalString(ai.baseUrl);
 
   if (!ai.providers || ai.providers.length === 0) {
-    providers = coreDefaults;
-    const targetId = defaultProviderIdForProtocol(ai.provider);
-    const target = providers.find((p) => p.id === targetId) ?? providers[0];
-    target.baseUrl = cleanOptionalString(ai.baseUrl);
+    const shouldUpgradeLegacy =
+      !initialActiveProviderId &&
+      !initialActiveModelId &&
+      (Boolean(flatModel) || Boolean(flatBaseUrl));
 
-    const legacyModel = (ai.model ?? "").trim();
-    if (legacyModel) {
-      if (!target.models.some((m) => m.id === legacyModel)) {
-        target.models.unshift({
-          id: legacyModel,
-          displayName: legacyModel,
-          contextWindow: null,
-          maxOutputTokens: null,
-          inputs: { text: true, image: true },
-          reasoningEnabled: false,
-          reasoningLevels: [],
-        });
-      }
-      initialActiveModelId = legacyModel;
-    } else if (target.models[0]) {
-      initialActiveModelId = target.models[0].id;
+    if (!shouldUpgradeLegacy) {
+      return {
+        provider: protocolFallback,
+        model: "",
+        baseUrl: null,
+        activeProviderId: "",
+        activeModelId: "",
+        activeReasoningLevel: null,
+        providers: [],
+      };
+    }
+
+    const target = blankProviderForProtocol(protocolFallback);
+    target.baseUrl = flatBaseUrl;
+    if (flatModel) {
+      target.models.push({
+        id: flatModel,
+        displayName: flatModel,
+        contextWindow: null,
+        maxOutputTokens: null,
+        inputs: { text: true, image: true },
+        reasoningEnabled: false,
+        reasoningLevels: [],
+      });
+      initialActiveModelId = flatModel;
+    } else {
+      initialActiveModelId = "";
     }
     initialActiveProviderId = target.id;
+    providers = [target];
   } else {
     const seenProviderIds = new Set<string>();
     providers = ai.providers.map((raw, idx) => {
@@ -537,14 +415,6 @@ export function normalizeAiConfigForUi(
         });
       }
 
-      if (models.length === 0) {
-        const fallbackModel = coreDefaults.find((p) => p.protocol === protocol)
-          ?.models[0];
-        if (fallbackModel) {
-          models.push(cloneModelEntry(fallbackModel));
-        }
-      }
-
       return {
         id,
         displayName,
@@ -560,23 +430,25 @@ export function normalizeAiConfigForUi(
 
   const activeProvider =
     providers.find((p) => p.id === initialActiveProviderId) ??
-    providers.find((p) => p.protocol === ai.provider) ??
+    providers.find((p) => p.protocol === protocolFallback) ??
     providers[0];
 
-  const flatModel = (ai.model ?? "").trim();
   const activeModel =
     activeProvider.models.find((m) => m.id === initialActiveModelId) ??
     activeProvider.models.find((m) => m.id === flatModel) ??
-    activeProvider.models[0];
+    activeProvider.models[0] ??
+    null;
 
-  const activeReasoningLevel = cleanOptionalString(ai.activeReasoningLevel);
+  const activeReasoningLevel = activeModel
+    ? cleanOptionalString(ai.activeReasoningLevel)
+    : null;
 
   return {
     provider: activeProvider.protocol,
-    model: activeModel.id,
+    model: activeModel ? activeModel.id : "",
     baseUrl: activeProvider.baseUrl,
     activeProviderId: activeProvider.id,
-    activeModelId: activeModel.id,
+    activeModelId: activeModel ? activeModel.id : "",
     activeReasoningLevel,
     providers,
   };
@@ -586,21 +458,31 @@ export function normalizeAiConfigForUi(
  * Resolves the active provider profile, active model entry, and active reasoning level from `AiConfig`.
  */
 export function resolveActiveAiSelection(ai: AiConfig | undefined): {
-  provider: AiProviderProfile;
-  model: AiModelEntry;
+  provider: AiProviderProfile | null;
+  model: AiModelEntry | null;
   reasoningLevel: string | null;
 } {
   const normalized = normalizeAiConfigForUi(ai);
+  if (normalized.providers.length === 0) {
+    return {
+      provider: null,
+      model: null,
+      reasoningLevel: null,
+    };
+  }
   const provider =
     normalized.providers.find((p) => p.id === normalized.activeProviderId) ??
-    normalized.providers[0];
-  const model =
-    provider.models.find((m) => m.id === normalized.activeModelId) ??
-    provider.models[0];
+    normalized.providers[0] ??
+    null;
+  const model = provider
+    ? (provider.models.find((m) => m.id === normalized.activeModelId) ??
+        provider.models[0] ??
+        null)
+    : null;
   return {
     provider,
     model,
-    reasoningLevel: normalized.activeReasoningLevel,
+    reasoningLevel: model ? normalized.activeReasoningLevel : null,
   };
 }
 
@@ -637,7 +519,7 @@ export function createProviderFromTemplate(
 }
 
 /**
- * Creates a fresh custom OpenAI-compatible provider with a unique `custom-N` slug and starter model.
+ * Creates a fresh custom OpenAI-compatible provider with a unique `custom-N` slug and zero models.
  */
 export function createCustomProvider(
   existingIds: readonly string[],
@@ -651,20 +533,6 @@ export function createCustomProvider(
     id = `custom-${index}`;
   }
   const trimmedName = displayName?.trim();
-  const openaiCore = AI_PROVIDER_TEMPLATES.find(
-    (tpl) => tpl.templateId === "openai",
-  );
-  const starterModel = openaiCore
-    ? cloneModelEntry(openaiCore.models[0])
-    : {
-        id: "gpt-4o-mini",
-        displayName: "GPT-4o mini",
-        contextWindow: 128_000,
-        maxOutputTokens: 16_384,
-        inputs: { text: true, image: true },
-        reasoningEnabled: false,
-        reasoningLevels: [],
-      };
 
   return {
     id,
@@ -674,31 +542,39 @@ export function createCustomProvider(
     secretKeyName: `AI_PROVIDER_KEY_CUSTOM_${index}`,
     retryPolicy: "default_transient",
     templateId: null,
-    models: [starterModel],
+    models: [],
   };
 }
 
 /**
- * Restores default models for a provider from its template, or a single starter model for its protocol.
+ * Toggles a fetched model in the catalog: appends a new entry if absent, or removes it if present,
+ * preserving all untouched rows and their customizations.
  */
-export function restoreDefaultModelsForProvider(
-  profile: AiProviderProfile,
-): AiModelEntry[] {
-  if (profile.templateId) {
-    const tpl = AI_PROVIDER_TEMPLATES.find(
-      (item) => item.templateId === profile.templateId,
-    );
-    if (tpl) {
-      return tpl.models.map(cloneModelEntry);
-    }
+export function toggleFetchedModelInCatalog(
+  existing: readonly AiModelEntry[],
+  item: FetchedModelInfo,
+): { models: AiModelEntry[]; added: boolean } {
+  const id = item.id.trim();
+  if (!id) {
+    return { models: existing.map(cloneModelEntry), added: false };
   }
-  const protocolCore = AI_PROVIDER_TEMPLATES.find(
-    (item) => item.protocol === profile.protocol,
-  );
-  if (protocolCore && protocolCore.models[0]) {
-    return [cloneModelEntry(protocolCore.models[0])];
+  if (existing.some((m) => m.id === id)) {
+    return {
+      models: existing.filter((m) => m.id !== id).map(cloneModelEntry),
+      added: false,
+    };
   }
-  return [];
+  const next = existing.map(cloneModelEntry);
+  next.push({
+    id,
+    displayName: item.displayName.trim() || id,
+    contextWindow: null,
+    maxOutputTokens: null,
+    inputs: { text: true, image: true },
+    reasoningEnabled: false,
+    reasoningLevels: cloneReasoningLevels(DEFAULT_REASONING_LEVELS),
+  });
+  return { models: next, added: true };
 }
 
 /**

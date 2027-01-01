@@ -529,8 +529,16 @@
     "catalogTitle": "模型目录",
     "catalogCustomized": "已自定义",
     "catalogCount": "共 {{count}} 个模型",
-    "restoreDefaults": "恢复默认模型",
-    "fetchModels": "拉取模型",
+    "emptyProvidersTitle": "尚未添加 AI 服务商",
+    "emptyProvidersDesc": "选择一个常用服务商模板或添加自定义 OpenAI 兼容端点，填写 API 密钥后将自动实时获取可用模型。",
+    "emptyProvidersTemplatesLabel": "快速添加服务商",
+    "emptyModelsHint": "尚未添加模型；填写 API 密钥后将自动获取可用模型，或点击下方「+ 添加模型」手动添加。",
+    "emptyModelsLoopbackHint": "检测到本机回环端点，正在或可随时点击右上角「获取可用模型」拉取本机已安装模型，或点击下方手动添加。",
+    "autoFetchingModels": "正在自动获取可用模型…",
+    "fetchModels": "获取可用模型",
+    "fetchModelsCollapse": "收起列表",
+    "fetchModelsCount": "可用模型 {{count}} 个（点击勾选即时加入目录）",
+    "fetchModelsRetry": "重试获取",
     "fetchingModels": "正在拉取…",
     "fetchModelsEmpty": "该接口未返回可用模型列表。",
     "fetchModelsImport": "导入所选（{{count}}）",
@@ -673,6 +681,7 @@
       "reasoningLabel": "思考强度",
       "reasoningOff": "关闭",
       "switching": "切换中…",
+      "emptyOption": "请先在设置中添加服务商和模型",
       "visionDisabledTitle": "当前模型不支持图片输入",
       "visionDisabledHint": "“{{model}}”未启用图片视觉输入。请切换支持视觉的模型，或先移除已附带截图后再发送。",
       "removeScreenshot": "移除截图"
@@ -998,7 +1007,8 @@
       "label": "切换 AI 模型",
       "reasoningLabel": "推理强度",
       "reasoningOff": "关闭",
-      "switching": "切换中…"
+      "switching": "切换中…",
+      "emptyOption": "请先在设置中添加服务商和模型"
     },
     "focus": {
       "label": "对话范围",

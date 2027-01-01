@@ -658,6 +658,100 @@ describe("hasConfiguredAiKey (Review Focus #5)", () => {
       true,
     );
   });
+
+  it("returns false when providers is empty or active provider has zero models even if key or loopback URL is set", () => {
+    const emptyProviders = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "",
+        baseUrl: null,
+        activeProviderId: "",
+        activeModelId: "",
+        activeReasoningLevel: null,
+        providers: [],
+      },
+    });
+    expect(
+      hasConfiguredAiKey(emptyProviders, [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+      ]),
+    ).toBe(false);
+
+    const keyWithoutModels = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "",
+        baseUrl: null,
+        activeProviderId: "openai",
+        activeModelId: "",
+        activeReasoningLevel: null,
+        providers: [
+          {
+            id: "openai",
+            displayName: "OpenAI",
+            protocol: "openai_compatible",
+            baseUrl: null,
+            secretKeyName: "OPENAI_API_KEY",
+            retryPolicy: "default_transient",
+            templateId: "openai",
+            models: [],
+          },
+        ],
+      },
+    });
+    expect(hasConfiguredAiKey(keyWithoutModels, ["OPENAI_API_KEY"])).toBe(false);
+
+    const loopbackWithoutModels = makeSettings({
+      ai: {
+        provider: "openai_compatible",
+        model: "",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        activeProviderId: "ollama",
+        activeModelId: "",
+        activeReasoningLevel: null,
+        providers: [
+          {
+            id: "ollama",
+            displayName: "Ollama",
+            protocol: "openai_compatible",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            secretKeyName: "AI_PROVIDER_KEY_OLLAMA",
+            retryPolicy: "default_transient",
+            templateId: "ollama",
+            models: [],
+          },
+        ],
+      },
+    });
+    expect(hasConfiguredAiKey(loopbackWithoutModels, [])).toBe(false);
+
+    const loopbackWithModel = makeSettings({
+      ai: {
+        ...loopbackWithoutModels.ai,
+        model: "qwen2.5-coder:7b",
+        activeModelId: "qwen2.5-coder:7b",
+        providers: [
+          {
+            ...loopbackWithoutModels.ai.providers![0],
+            models: [
+              {
+                id: "qwen2.5-coder:7b",
+                displayName: "Qwen2.5 Coder 7B",
+                contextWindow: null,
+                maxOutputTokens: null,
+                inputs: { text: true, image: false },
+                reasoningEnabled: false,
+                reasoningLevels: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(hasConfiguredAiKey(loopbackWithModel, [])).toBe(true);
+  });
 });
 
 describe("reconcileActiveJobs & reconcileJobTrackingWithSummary", () => {

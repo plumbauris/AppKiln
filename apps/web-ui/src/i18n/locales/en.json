@@ -529,8 +529,16 @@
     "catalogTitle": "Model catalog",
     "catalogCustomized": "Customized",
     "catalogCount": "{{count}} model(s)",
-    "restoreDefaults": "Restore defaults",
-    "fetchModels": "Fetch models",
+    "emptyProvidersTitle": "No AI providers yet",
+    "emptyProvidersDesc": "Pick a provider preset or add a custom OpenAI-compatible endpoint. Available models are fetched automatically after you enter an API key.",
+    "emptyProvidersTemplatesLabel": "Quick-add a provider",
+    "emptyModelsHint": "No models yet. Enter an API key to fetch available models automatically, or click “+ Add model” below.",
+    "emptyModelsLoopbackHint": "Local loopback endpoint detected. Click “Fetch available models” to discover local models, or add one manually below.",
+    "autoFetchingModels": "Fetching available models…",
+    "fetchModels": "Fetch available models",
+    "fetchModelsCollapse": "Hide list",
+    "fetchModelsCount": "{{count}} available model(s) — check to add immediately",
+    "fetchModelsRetry": "Retry",
     "fetchingModels": "Fetching…",
     "fetchModelsEmpty": "No models were returned by this endpoint.",
     "fetchModelsImport": "Import selected ({{count}})",
@@ -673,6 +681,7 @@
       "reasoningLabel": "Reasoning",
       "reasoningOff": "Off",
       "switching": "Switching…",
+      "emptyOption": "Add a provider & model in Settings",
       "visionDisabledTitle": "Active model does not accept images",
       "visionDisabledHint": "“{{model}}” has image input disabled. Switch to a vision-capable model or remove the attached screenshot before sending.",
       "removeScreenshot": "Remove screenshot"
@@ -998,7 +1007,8 @@
       "label": "Switch AI model",
       "reasoningLabel": "Reasoning",
       "reasoningOff": "Off",
-      "switching": "Switching…"
+      "switching": "Switching…",
+      "emptyOption": "Add a provider & model in Settings"
     },
     "focus": {
       "label": "Context scope",

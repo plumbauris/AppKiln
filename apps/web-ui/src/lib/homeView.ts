@@ -417,8 +417,8 @@ export function reconcileJobTrackingWithSummary(
 }
 
 /**
- * Returns whether the secret store contains the API key required by the currently active AI provider,
- * or if the active provider is an OpenAI-compatible local loopback endpoint.
+ * Returns whether the active AI provider has a selected model and either an OpenAI-compatible local
+ * loopback endpoint or the required API key present in the secret store.
  */
 export function hasConfiguredAiKey(
   settings: Settings | null | undefined,
@@ -427,7 +427,10 @@ export function hasConfiguredAiKey(
   if (!settings?.ai) {
     return false;
   }
-  const { provider } = resolveActiveAiSelection(settings.ai);
+  const { provider, model } = resolveActiveAiSelection(settings.ai);
+  if (!provider || !model || !model.id.trim()) {
+    return false;
+  }
   if (isOpenAiLoopbackUrl(provider.protocol, provider.baseUrl)) {
     return true;
   }

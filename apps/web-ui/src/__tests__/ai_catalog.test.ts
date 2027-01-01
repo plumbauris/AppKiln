@@ -19,7 +19,6 @@ import {
   DEFAULT_REASONING_LEVELS,
   buildAiConfigUpdate,
   createCustomProvider,
-  createDefaultCoreProviders,
   createProviderFromTemplate,
   formatTokenCount,
   isDeletableProviderSecretKey,
@@ -29,9 +28,38 @@ import {
   parseTokenCount,
   reorderModels,
   resolveActiveAiSelection,
-  restoreDefaultModelsForProvider,
+  toggleFetchedModelInCatalog,
 } from "../lib/aiCatalog";
-import type { AiConfig, AiModelEntry } from "../lib/kilnApi";
+import type { AiConfig, AiModelEntry, AiProviderProfile } from "../lib/kilnApi";
+
+function makeModel(id: string, displayName = id): AiModelEntry {
+  return {
+    id,
+    displayName,
+    contextWindow: null,
+    maxOutputTokens: null,
+    inputs: { text: true, image: true },
+    reasoningEnabled: false,
+    reasoningLevels: [],
+  };
+}
+
+function makeSampleProviders(): AiProviderProfile[] {
+  const openai = createProviderFromTemplate("openai", []);
+  openai.models = [
+    makeModel("gpt-4o-mini", "GPT-4o mini"),
+    makeModel("gpt-4.1", "GPT-4.1"),
+    makeModel("o4-mini", "o4-mini"),
+  ];
+  const anthropic = createProviderFromTemplate("anthropic", ["openai"]);
+  anthropic.models = [makeModel("claude-sonnet-4-5", "Claude Sonnet 4.5")];
+  const gemini = createProviderFromTemplate("gemini", ["openai", "anthropic"]);
+  gemini.models = [
+    makeModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
+    makeModel("gemini-2.5-pro", "Gemini 2.5 Pro"),
+  ];
+  return [openai, anthropic, gemini];
+}
 
 describe("aiCatalog constants & built-in templates", () => {
   it("exports the expected retry policies and default reasoning levels", () => {
@@ -74,19 +102,14 @@ describe("aiCatalog constants & built-in templates", () => {
     expect(byId.get("ollama")?.secretKeyName).toBe("AI_PROVIDER_KEY_OLLAMA");
     expect(byId.get("ollama")?.baseUrl).toBe("http://127.0.0.1:11434/v1");
 
-    const deepseekReasoner = byId
-      .get("deepseek")
-      ?.models.find((m) => m.id === "deepseek-reasoner");
-    expect(deepseekReasoner?.reasoningEnabled).toBe(true);
-
-    const o4Mini = byId.get("openai")?.models.find((m) => m.id === "o4-mini");
-    expect(o4Mini?.reasoningEnabled).toBe(true);
+    expect(AI_PROVIDER_TEMPLATES.every((t) => t.models.length === 0)).toBe(true);
   });
 
-  it("creates 3 default core providers (openai, anthropic, gemini)", () => {
-    const core = createDefaultCoreProviders();
-    expect(core.map((p) => p.id)).toEqual(["openai", "anthropic", "gemini"]);
-    expect(core.every((p) => p.models.length > 0)).toBe(true);
+  it("creates providers from templates and custom presets with zero hardcoded models", () => {
+    const deepseek = createProviderFromTemplate("deepseek", []);
+    expect(deepseek.models).toEqual([]);
+    const custom = createCustomProvider([]);
+    expect(custom.models).toEqual([]);
   });
 });
 
@@ -166,31 +189,120 @@ describe("isOpenAiLoopbackUrl (Design Ruling #3)", () => {
 });
 
 describe("normalizeAiConfigForUi & resolveActiveAiSelection", () => {
-  it("upgrades legacy flat AiConfig without providers into 3 core profiles preserving model & baseUrl", () => {
+  it("returns empty defaults for undefined and explicitly empty providers: []", () => {
+    const emptyExpected = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [],
+    };
+    expect(normalizeAiConfigForUi(undefined)).toEqual(emptyExpected);
+    expect(resolveActiveAiSelection(undefined)).toEqual({
+      provider: null,
+      model: null,
+      reasoningLevel: null,
+    });
+
+    const explicitEmpty: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
+      activeReasoningLevel: "high",
+      providers: [],
+    };
+    expect(normalizeAiConfigForUi(explicitEmpty)).toEqual(emptyExpected);
+    expect(resolveActiveAiSelection(explicitEmpty)).toEqual({
+      provider: null,
+      model: null,
+      reasoningLevel: null,
+    });
+
+    const stalePointersEmpty: AiConfig = {
+      provider: "anthropic",
+      model: "claude-stale",
+      baseUrl: "https://proxy.example.com",
+      activeProviderId: "anthropic",
+      activeModelId: "claude-stale",
+      activeReasoningLevel: "medium",
+      providers: [],
+    };
+    expect(normalizeAiConfigForUi(stalePointersEmpty)).toEqual({
+      ...emptyExpected,
+      provider: "anthropic",
+    });
+  });
+
+  it("upgrades legacy flat AiConfig without providers into strictly 1 matching provider", () => {
     const legacy: AiConfig = {
       provider: "anthropic",
       model: "claude-custom-test",
       baseUrl: "https://proxy.example.com",
     };
     const normalized = normalizeAiConfigForUi(legacy);
-    expect(normalized.providers.map((p) => p.id)).toEqual([
-      "openai",
-      "anthropic",
-      "gemini",
-    ]);
+    expect(normalized.providers.map((p) => p.id)).toEqual(["anthropic"]);
     expect(normalized.activeProviderId).toBe("anthropic");
     expect(normalized.activeModelId).toBe("claude-custom-test");
     expect(normalized.provider).toBe("anthropic");
     expect(normalized.model).toBe("claude-custom-test");
     expect(normalized.baseUrl).toBe("https://proxy.example.com");
 
-    const anthropic = normalized.providers.find((p) => p.id === "anthropic");
-    expect(anthropic?.models[0]?.id).toBe("claude-custom-test");
-    expect(anthropic?.baseUrl).toBe("https://proxy.example.com");
+    const anthropic = normalized.providers[0];
+    expect(anthropic.models).toHaveLength(1);
+    expect(anthropic.models[0]?.id).toBe("claude-custom-test");
+    expect(anthropic.baseUrl).toBe("https://proxy.example.com");
+
+    const legacyBaseUrlOnly: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      activeReasoningLevel: "high",
+    };
+    const normalizedBaseOnly = normalizeAiConfigForUi(legacyBaseUrlOnly);
+    expect(normalizedBaseOnly.providers.map((p) => p.id)).toEqual(["openai"]);
+    expect(normalizedBaseOnly.providers[0].models).toEqual([]);
+    expect(normalizedBaseOnly.activeModelId).toBe("");
+    expect(normalizedBaseOnly.model).toBe("");
+    expect(normalizedBaseOnly.baseUrl).toBe("http://127.0.0.1:11434/v1");
+    expect(normalizedBaseOnly.activeReasoningLevel).toBeNull();
+  });
+
+  it("keeps models: [] without injecting fallback models and clears activeReasoningLevel", () => {
+    const emptyOpenAi = createProviderFromTemplate("openai", []);
+    const normalized = normalizeAiConfigForUi({
+      provider: "openai_compatible",
+      model: "stale-model",
+      baseUrl: null,
+      activeProviderId: "openai",
+      activeModelId: "stale-model",
+      activeReasoningLevel: "high",
+      providers: [emptyOpenAi],
+    });
+    expect(normalized.providers).toHaveLength(1);
+    expect(normalized.providers[0].models).toEqual([]);
+    expect(normalized.activeProviderId).toBe("openai");
+    expect(normalized.activeModelId).toBe("");
+    expect(normalized.model).toBe("");
+    expect(normalized.activeReasoningLevel).toBeNull();
+
+    const selection = resolveActiveAiSelection(normalized);
+    expect(selection.provider?.id).toBe("openai");
+    expect(selection.model).toBeNull();
+    expect(selection.reasoningLevel).toBeNull();
+
+    const rebuilt = buildAiConfigUpdate([emptyOpenAi], "openai", "stale-model", "high");
+    expect(rebuilt.providers[0].models).toEqual([]);
+    expect(rebuilt.activeModelId).toBe("");
+    expect(rebuilt.model).toBe("");
+    expect(rebuilt.activeReasoningLevel).toBeNull();
   });
 
   it("falls back cleanly when activeProviderId or activeModelId is invalid", () => {
-    const providers = createDefaultCoreProviders();
+    const providers = makeSampleProviders();
     const normalized = normalizeAiConfigForUi({
       provider: "gemini",
       model: "gemini-2.5-pro",
@@ -205,13 +317,13 @@ describe("normalizeAiConfigForUi & resolveActiveAiSelection", () => {
     expect(normalized.activeReasoningLevel).toBe("high");
 
     const selection = resolveActiveAiSelection(normalized);
-    expect(selection.provider.id).toBe("gemini");
-    expect(selection.model.id).toBe("gemini-2.5-pro");
+    expect(selection.provider?.id).toBe("gemini");
+    expect(selection.model?.id).toBe("gemini-2.5-pro");
     expect(selection.reasoningLevel).toBe("high");
   });
 });
 
-describe("provider creation, model restore, merge, reorder, secret validation & update", () => {
+describe("provider creation, toggle, merge, reorder, secret validation & update", () => {
   it("generates non-colliding slugs and secretKeyNames when adding duplicate templates", () => {
     const first = createProviderFromTemplate("deepseek", ["openai", "anthropic", "gemini"]);
     expect(first.id).toBe("deepseek");
@@ -231,39 +343,63 @@ describe("provider creation, model restore, merge, reorder, secret validation & 
     expect(thirdOpenAi.secretKeyName).toBe("AI_PROVIDER_KEY_OPENAI_3");
   });
 
-  it("creates unique custom providers", () => {
+  it("creates unique custom providers starting with models: []", () => {
     const c1 = createCustomProvider(["openai", "anthropic"]);
     expect(c1.id).toBe("custom-1");
     expect(c1.secretKeyName).toBe("AI_PROVIDER_KEY_CUSTOM_1");
     expect(c1.protocol).toBe("openai_compatible");
-    expect(c1.models.length).toBeGreaterThanOrEqual(1);
+    expect(c1.models).toEqual([]);
 
     const c2 = createCustomProvider(["custom-1"], "My Proxy");
     expect(c2.id).toBe("custom-2");
     expect(c2.displayName).toBe("My Proxy");
     expect(c2.secretKeyName).toBe("AI_PROVIDER_KEY_CUSTOM_2");
+    expect(c2.models).toEqual([]);
   });
 
-  it("restores default models for template-backed and custom providers", () => {
-    const ds = createProviderFromTemplate("deepseek", []);
-    ds.models = [
+  it("toggleFetchedModelInCatalog adds new models, preserves existing customizations, removes on second toggle, and ignores blank IDs", () => {
+    const existing: AiModelEntry[] = [
       {
-        id: "custom-only",
-        displayName: "Custom Only",
-        contextWindow: null,
-        maxOutputTokens: null,
+        id: "gpt-4o-mini",
+        displayName: "My Tuned Mini",
+        contextWindow: 65_536,
+        maxOutputTokens: 4096,
         inputs: { text: true, image: false },
-        reasoningEnabled: false,
-        reasoningLevels: [],
+        reasoningEnabled: true,
+        reasoningLevels: [{ level: "low", apiValue: "low" }],
       },
     ];
-    const restoredDs = restoreDefaultModelsForProvider(ds);
-    expect(restoredDs.some((m) => m.id === "deepseek-reasoner")).toBe(true);
 
-    const custom = createCustomProvider([]);
-    custom.models = [];
-    const restoredCustom = restoreDefaultModelsForProvider(custom);
-    expect(restoredCustom.length).toBe(1);
+    const blankRes = toggleFetchedModelInCatalog(existing, {
+      id: "   ",
+      displayName: "Blank",
+    });
+    expect(blankRes.added).toBe(false);
+    expect(blankRes.models).toEqual(existing);
+
+    const addedRes = toggleFetchedModelInCatalog(existing, {
+      id: "  gpt-4.1-nano  ",
+      displayName: "  ",
+    });
+    expect(addedRes.added).toBe(true);
+    expect(addedRes.models).toHaveLength(2);
+    expect(addedRes.models[0]).toEqual(existing[0]);
+    expect(addedRes.models[1]).toEqual({
+      id: "gpt-4.1-nano",
+      displayName: "gpt-4.1-nano",
+      contextWindow: null,
+      maxOutputTokens: null,
+      inputs: { text: true, image: true },
+      reasoningEnabled: false,
+      reasoningLevels: [...DEFAULT_REASONING_LEVELS],
+    });
+
+    const removedRes = toggleFetchedModelInCatalog(addedRes.models, {
+      id: "gpt-4.1-nano",
+      displayName: "GPT-4.1 Nano",
+    });
+    expect(removedRes.added).toBe(false);
+    expect(removedRes.models).toEqual(existing);
   });
 
   it("mergeFetchedModels keeps existing customized fields and appends only new IDs", () => {
@@ -296,7 +432,7 @@ describe("provider creation, model restore, merge, reorder, secret validation & 
   });
 
   it("reorderModels performs immutable reorder and returns original array for invalid/equal indices", () => {
-    const models = createDefaultCoreProviders()[0].models;
+    const models = makeSampleProviders()[0].models;
     expect(reorderModels(models, 1, 1)).toBe(models);
     expect(reorderModels(models, -1, 1)).toBe(models);
     expect(reorderModels(models, 0, 99)).toBe(models);
@@ -322,9 +458,20 @@ describe("provider creation, model restore, merge, reorder, secret validation & 
     );
   });
 
-  it("buildAiConfigUpdate syncs flat legacy mirrors from active provider and model", () => {
+  it("buildAiConfigUpdate syncs flat legacy mirrors and handles empty providers cleanly", () => {
+    expect(buildAiConfigUpdate([], "", "", "high")).toEqual({
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [],
+    });
+
     const ds = createProviderFromTemplate("deepseek", []);
-    const providers = [...createDefaultCoreProviders(), ds];
+    ds.models = [makeModel("deepseek-reasoner", "DeepSeek Reasoner")];
+    const providers = [...makeSampleProviders(), ds];
     const updated = buildAiConfigUpdate(providers, "deepseek", "deepseek-reasoner", "high");
     expect(updated.activeProviderId).toBe("deepseek");
     expect(updated.activeModelId).toBe("deepseek-reasoner");
@@ -404,8 +551,16 @@ describe("aiSettings & companion.modelSwitcher i18n keys", () => {
       "catalogTitle",
       "catalogCustomized",
       "catalogCount",
-      "restoreDefaults",
+      "emptyProvidersTitle",
+      "emptyProvidersDesc",
+      "emptyProvidersTemplatesLabel",
+      "emptyModelsHint",
+      "emptyModelsLoopbackHint",
+      "autoFetchingModels",
       "fetchModels",
+      "fetchModelsCollapse",
+      "fetchModelsCount",
+      "fetchModelsRetry",
       "fetchingModels",
       "fetchModelsEmpty",
       "fetchModelsImport",
@@ -460,12 +615,17 @@ describe("aiSettings & companion.modelSwitcher i18n keys", () => {
     expect(en.aiSettings.protocols.openai_compatible).toBe("OpenAI Chat Completions");
     expect(en.aiSettings.protocols.anthropic).toBe("Anthropic Messages");
     expect(en.aiSettings.protocols.gemini).toBe("Google Gemini");
+    expect(zhCN.aiSettings.fetchModels).toBe("获取可用模型");
+    expect(en.aiSettings.fetchModels).toBe("Fetch available models");
+    expect("restoreDefaults" in zhCN.aiSettings).toBe(false);
+    expect("restoreDefaults" in en.aiSettings).toBe(false);
 
     const switcherKeys = [
       "label",
       "reasoningLabel",
       "reasoningOff",
       "switching",
+      "emptyOption",
       "visionDisabledTitle",
       "visionDisabledHint",
       "removeScreenshot",
@@ -490,5 +650,22 @@ describe("aiSettings & companion.modelSwitcher i18n keys", () => {
         `en companion.modelSwitcher.${k}`,
       ).toBeGreaterThan(0);
     }
+
+    const zhStudioEmpty = getPath(
+      (zhCN.studioAssistant as Record<string, unknown>).modelSwitcher as Record<string, unknown>,
+      "emptyOption",
+    );
+    const enStudioEmpty = getPath(
+      (en.studioAssistant as Record<string, unknown>).modelSwitcher as Record<string, unknown>,
+      "emptyOption",
+    );
+    expect(typeof zhStudioEmpty, "zh-CN studioAssistant.modelSwitcher.emptyOption").toBe(
+      "string",
+    );
+    expect(typeof enStudioEmpty, "en studioAssistant.modelSwitcher.emptyOption").toBe(
+      "string",
+    );
+    expect((zhStudioEmpty as string).trim().length).toBeGreaterThan(0);
+    expect((enStudioEmpty as string).trim().length).toBeGreaterThan(0);
   });
 });
