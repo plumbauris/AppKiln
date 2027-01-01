@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent, FormEvent } from "react";
+import type { FormEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertIcon,
@@ -405,9 +405,7 @@ export function AiProviderForm({
   const [fetchSearch, setFetchSearch] = useState("");
   const [selectedFetchIds, setSelectedFetchIds] = useState<Set<string>>(() => new Set());
 
-  const [dragArmedUid, setDragArmedUid] = useState<string | null>(null);
   const [draggedModelUid, setDraggedModelUid] = useState<string | null>(null);
-  const [dragOverModelUid, setDragOverModelUid] = useState<string | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
 
   const [saving, setSaving] = useState(false);
@@ -423,6 +421,8 @@ export function AiProviderForm({
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const modelRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pointerDragCleanupRef = useRef<(() => void) | null>(null);
   const lastResetTokenRef = useRef(resetToken);
   const isDirtyRef = useRef(false);
   const lastSyncedAiSnapshotRef = useRef<string>(
@@ -470,21 +470,11 @@ export function AiProviderForm({
       mountedRef.current = false;
       hintsSeqRef.current += 1;
       fetchSeqRef.current += 1;
+      pointerDragCleanupRef.current?.();
+      pointerDragCleanupRef.current = null;
       onSavingChangeRef.current?.(false);
     };
   }, [loadSecretHints]);
-
-  // Clear armed drag state on any global pointerup/pointercancel.
-  useEffect(() => {
-    if (!dragArmedUid) return;
-    const clearArm = () => setDragArmedUid(null);
-    window.addEventListener("pointerup", clearArm);
-    window.addEventListener("pointercancel", clearArm);
-    return () => {
-      window.removeEventListener("pointerup", clearArm);
-      window.removeEventListener("pointercancel", clearArm);
-    };
-  }, [dragArmedUid]);
 
   // Keep the "+ Add provider" popover horizontally inside the provider strip at all widths.
   useLayoutEffect(() => {
@@ -569,9 +559,8 @@ export function AiProviderForm({
     setFetchedModels([]);
     setFetchSearch("");
     setSelectedFetchIds(new Set());
-    setDragArmedUid(null);
+    pointerDragCleanupRef.current?.();
     setDraggedModelUid(null);
-    setDragOverModelUid(null);
     setReorderAnnouncement("");
     setError(null);
     setSavedMsg(null);
@@ -713,9 +702,8 @@ export function AiProviderForm({
       setFetchSearch("");
       setSelectedFetchIds(new Set());
     }
-    setDragArmedUid(null);
+    pointerDragCleanupRef.current?.();
     setDraggedModelUid(null);
-    setDragOverModelUid(null);
     clearFeedback();
   }
 
@@ -982,28 +970,153 @@ export function AiProviderForm({
     markDirty();
   }
 
-  function handleRowDragStart(event: DragEvent<HTMLDivElement>, modelUid: string) {
-    if (dragArmedUid !== modelUid) {
-      event.preventDefault();
+  function handleDragHandlePointerDown(
+    event: ReactPointerEvent<HTMLButtonElement>,
+    modelUid: string,
+  ) {
+    if (event.pointerType === "mouse" && event.button !== 0) {
       return;
     }
-    setDraggedModelUid(modelUid);
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", modelUid);
-  }
+    if (!selectedProvider || selectedProvider.models.length <= 1) {
+      return;
+    }
 
-  function handleRowDrop(event: DragEvent<HTMLDivElement>, targetUid: string) {
-    event.preventDefault();
-    if (!selectedProvider) return;
-    const sourceUid = draggedModelUid || event.dataTransfer.getData("text/plain");
-    setDraggedModelUid(null);
-    setDragOverModelUid(null);
-    setDragArmedUid(null);
-    if (!sourceUid || sourceUid === targetUid) return;
-    const fromIdx = selectedProvider.models.findIndex((m) => m._uid === sourceUid);
-    const toIdx = selectedProvider.models.findIndex((m) => m._uid === targetUid);
-    if (fromIdx === -1 || toIdx === -1) return;
-    handleMoveModel(fromIdx, toIdx);
+    pointerDragCleanupRef.current?.();
+
+    const providerId = selectedProvider.id;
+    const pointerId = event.pointerId;
+    const startY = event.clientY;
+    const initialOrder = [...selectedProvider.models];
+    const prevBodyCursor = document.body.style.cursor;
+    const prevBodyUserSelect = document.body.style.userSelect;
+    let active = false;
+    let moved = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (active) {
+        document.body.style.cursor = prevBodyCursor;
+        document.body.style.userSelect = prevBodyUserSelect;
+        setDraggedModelUid(null);
+      }
+      pointerDragCleanupRef.current = null;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!active) {
+        if (Math.abs(moveEvent.clientY - startY) < 4) {
+          return;
+        }
+        active = true;
+        setDraggedModelUid(modelUid);
+        document.body.style.cursor = "grabbing";
+        document.body.style.userSelect = "none";
+        window.getSelection()?.removeAllRanges();
+      }
+
+      moveEvent.preventDefault();
+      const currentProvider = providersRef.current.find((p) => p.id === providerId);
+      if (!currentProvider) return;
+      const currentIndex = currentProvider.models.findIndex(
+        (m) => m._uid === modelUid,
+      );
+      if (currentIndex === -1) return;
+
+      let targetIndex = currentIndex;
+      for (let i = currentIndex + 1; i < currentProvider.models.length; i += 1) {
+        const rowEl = modelRowRefs.current.get(currentProvider.models[i]._uid);
+        if (!rowEl) continue;
+        const rect = rowEl.getBoundingClientRect();
+        if (moveEvent.clientY > rect.top + rect.height / 2) {
+          targetIndex = i;
+        }
+      }
+      if (targetIndex === currentIndex) {
+        for (let i = currentIndex - 1; i >= 0; i -= 1) {
+          const rowEl = modelRowRefs.current.get(currentProvider.models[i]._uid);
+          if (!rowEl) continue;
+          const rect = rowEl.getBoundingClientRect();
+          if (moveEvent.clientY < rect.top + rect.height / 2) {
+            targetIndex = i;
+          }
+        }
+      }
+
+      if (targetIndex !== currentIndex) {
+        moved = true;
+        const reordered = reorderModels(
+          currentProvider.models,
+          currentIndex,
+          targetIndex,
+        ) as UiModelEntry[];
+        updateProvider(providerId, (p) => ({
+          ...p,
+          models: reordered,
+        }));
+      }
+    };
+
+    const finishDrag = (cancelled: boolean) => {
+      cleanup();
+      if (!moved) return;
+      if (cancelled) {
+        updateProvider(providerId, (p) => ({
+          ...p,
+          models: initialOrder,
+        }));
+        return;
+      }
+      const currentProvider = providersRef.current.find((p) => p.id === providerId);
+      const orderChanged =
+        !!currentProvider &&
+        (currentProvider.models.length !== initialOrder.length ||
+          currentProvider.models.some((m, idx) => m._uid !== initialOrder[idx]?._uid));
+      if (!orderChanged) return;
+      const finalIndex =
+        currentProvider.models.findIndex((m) => m._uid === modelUid);
+      const movedModel =
+        finalIndex >= 0 ? currentProvider.models[finalIndex] : undefined;
+      if (movedModel) {
+        setReorderAnnouncement(
+          `${movedModel.displayName || movedModel.id || t("aiSettings.catalogTitle")} -> ${finalIndex + 1} / ${currentProvider.models.length}`,
+        );
+      }
+      markDirty();
+    };
+
+    const onPointerUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      finishDrag(false);
+    };
+
+    const onPointerCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      finishDrag(true);
+    };
+
+    const onWindowBlur = () => {
+      finishDrag(false);
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") {
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        finishDrag(true);
+      }
+    };
+
+    pointerDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("keydown", onKeyDown, true);
   }
 
   function handleSetActiveModel(provider: UiProviderProfile, model: UiModelEntry) {
@@ -2037,44 +2150,28 @@ export function AiProviderForm({
                   invalidTokenMsg,
                   outputExceedsMsg,
                 );
-                const isDragOver =
-                  dragOverModelUid === model._uid && draggedModelUid !== model._uid;
+                const isDragging = draggedModelUid === model._uid;
 
                 return (
                   <div
                     key={model._uid}
-                    draggable={dragArmedUid === model._uid}
-                    onDragStart={(e) => handleRowDragStart(e, model._uid)}
-                    onDragOver={(e) => {
-                      if (!draggedModelUid) return;
-                      e.preventDefault();
-                      if (dragOverModelUid !== model._uid) {
-                        setDragOverModelUid(model._uid);
-                      }
+                    ref={(el) => {
+                      if (el) modelRowRefs.current.set(model._uid, el);
+                      else modelRowRefs.current.delete(model._uid);
                     }}
-                    onDragLeave={() => {
-                      if (dragOverModelUid === model._uid) {
-                        setDragOverModelUid(null);
-                      }
-                    }}
-                    onDrop={(e) => handleRowDrop(e, model._uid)}
-                    onDragEnd={() => {
-                      setDraggedModelUid(null);
-                      setDragOverModelUid(null);
-                      setDragArmedUid(null);
-                    }}
-                    className={`rounded-xl border transition ${
-                      draggedModelUid === model._uid ? "opacity-60" : ""
+                    className={`relative rounded-xl border transition ${
+                      isDragging ? "z-10" : ""
                     }`}
                     style={{
-                      borderColor: isDragOver
-                        ? "var(--kiln-accent)"
-                        : isActiveModel
+                      borderColor:
+                        isDragging || isActiveModel
                           ? "var(--kiln-accent)"
                           : "var(--kiln-border)",
-                      backgroundColor: "var(--kiln-surface)",
-                      boxShadow: isDragOver
-                        ? "0 -2px 0 0 var(--kiln-accent)"
+                      backgroundColor: isDragging
+                        ? "var(--kiln-accent-soft)"
+                        : "var(--kiln-surface)",
+                      boxShadow: isDragging
+                        ? "0 8px 20px color-mix(in oklab, var(--kiln-ink) 14%, transparent)"
                         : undefined,
                     }}
                   >
@@ -2111,10 +2208,12 @@ export function AiProviderForm({
                           else dragHandleRefs.current.delete(model._uid);
                         }}
                         type="button"
+                        draggable={false}
+                        disabled={selectedProvider.models.length <= 1}
                         aria-label={t("aiSettings.dragToReorder")}
                         title={t("aiSettings.dragToReorder")}
-                        onPointerDown={() => setDragArmedUid(model._uid)}
-                        onPointerUp={() => setDragArmedUid(null)}
+                        onDragStart={(e) => e.preventDefault()}
+                        onPointerDown={(e) => handleDragHandlePointerDown(e, model._uid)}
                         onKeyDown={(e) => {
                           if (e.key === "ArrowUp") {
                             e.preventDefault();
@@ -2124,9 +2223,11 @@ export function AiProviderForm({
                             handleMoveModel(index, index + 1, true);
                           }
                         }}
-                        className="inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] active:cursor-grabbing"
+                        className="inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg transition hover:bg-[var(--kiln-surface-muted)] active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-35"
                         style={{
-                          color: "var(--kiln-ink-muted)",
+                          color: isDragging
+                            ? "var(--kiln-accent)"
+                            : "var(--kiln-ink-muted)",
                           touchAction: "none",
                           userSelect: "none",
                           WebkitUserSelect: "none",
