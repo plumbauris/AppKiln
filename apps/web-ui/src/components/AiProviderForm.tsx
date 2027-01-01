@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -160,6 +160,22 @@ function mergeSyncedUiProviders(
       })),
     };
   });
+}
+
+function findActiveModelUid(
+  providers: readonly UiProviderProfile[],
+  activeProviderId: string,
+  activeModelId: string,
+): string | null {
+  const provider = providers.find((p) => p.id === activeProviderId);
+  if (!provider) return null;
+  const trimmedTarget = activeModelId.trim();
+  if (!trimmedTarget) return provider.models[0]?._uid ?? null;
+  return (
+    provider.models.find((m) => m.id.trim() === trimmedTarget)?._uid ??
+    provider.models[0]?._uid ??
+    null
+  );
 }
 
 function protocolShortBadge(protocol: AiProviderKind): string {
@@ -341,10 +357,16 @@ export function AiProviderForm({
         ...p,
         models: p.models.map(toUiModel),
       }));
+      const activeModelUid = findActiveModelUid(
+        uiProviders,
+        normalized.activeProviderId,
+        normalized.activeModelId,
+      );
       return {
         providers: uiProviders,
         activeProviderId: normalized.activeProviderId,
         activeModelId: normalized.activeModelId,
+        activeModelUid,
         activeReasoningLevel: normalized.activeReasoningLevel,
         selectedProviderId: normalized.activeProviderId,
       };
@@ -356,6 +378,9 @@ export function AiProviderForm({
   const [providers, setProviders] = useState<UiProviderProfile[]>(initialState.providers);
   const [activeProviderId, setActiveProviderId] = useState(initialState.activeProviderId);
   const [activeModelId, setActiveModelId] = useState(initialState.activeModelId);
+  const [activeModelUid, setActiveModelUid] = useState<string | null>(
+    initialState.activeModelUid,
+  );
   const [activeReasoningLevel, setActiveReasoningLevel] = useState<string | null>(
     initialState.activeReasoningLevel,
   );
@@ -371,6 +396,7 @@ export function AiProviderForm({
   const [expandedModelUids, setExpandedModelUids] = useState<Record<string, boolean>>({});
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [addMenuAlignEnd, setAddMenuAlignEnd] = useState(false);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
 
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -403,6 +429,8 @@ export function AiProviderForm({
   const lastSyncedAiSnapshotRef = useRef<string>(
     serializeAiConfigSnapshot(settings.ai),
   );
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
   const settingsAiRef = useRef(settings.ai);
   settingsAiRef.current = settings.ai;
   const onSavingChangeRef = useRef(onSavingChange);
@@ -459,6 +487,27 @@ export function AiProviderForm({
     };
   }, [dragArmedUid]);
 
+  // Keep the "+ Add provider" popover horizontally inside the provider strip at all widths.
+  useLayoutEffect(() => {
+    if (!addMenuOpen) return;
+    const updateAlign = () => {
+      const btn = addBtnRef.current;
+      if (!btn) return;
+      const btnRect = btn.getBoundingClientRect();
+      const container = btn.parentElement?.parentElement ?? bodyRef.current;
+      const bounds = container
+        ? container.getBoundingClientRect()
+        : { left: 0, right: window.innerWidth };
+      const menuWidth = 240; // w-60
+      const overflowsRight = btnRect.left + menuWidth > bounds.right;
+      const fitsFromEnd = btnRect.right - menuWidth >= bounds.left;
+      setAddMenuAlignEnd(overflowsRight && fitsFromEnd);
+    };
+    updateAlign();
+    window.addEventListener("resize", updateAlign);
+    return () => window.removeEventListener("resize", updateAlign);
+  }, [addMenuOpen]);
+
   // Dismiss the "+ Add provider" popover on outside click or Escape (without closing parent modal).
   useEffect(() => {
     if (!addMenuOpen) return;
@@ -506,6 +555,7 @@ export function AiProviderForm({
     setProviders(fresh.providers);
     setActiveProviderId(fresh.activeProviderId);
     setActiveModelId(fresh.activeModelId);
+    setActiveModelUid(fresh.activeModelUid);
     setActiveReasoningLevel(fresh.activeReasoningLevel);
     setSelectedProviderId(fresh.selectedProviderId);
     setKeyDrafts({});
@@ -541,9 +591,21 @@ export function AiProviderForm({
     }
     lastSyncedAiSnapshotRef.current = nextSnapshot;
     const synced = normalizeAiConfigForUi(settings.ai);
-    setProviders((prev) => mergeSyncedUiProviders(prev, synced.providers, nextUid));
+    const mergedProviders = mergeSyncedUiProviders(
+      providersRef.current,
+      synced.providers,
+      nextUid,
+    );
+    setProviders(mergedProviders);
     setActiveProviderId(synced.activeProviderId);
     setActiveModelId(synced.activeModelId);
+    setActiveModelUid(
+      findActiveModelUid(
+        mergedProviders,
+        synced.activeProviderId,
+        synced.activeModelId,
+      ),
+    );
     setActiveReasoningLevel(synced.activeReasoningLevel);
     setSelectedProviderId((prev) =>
       synced.providers.some((p) => p.id === prev)
@@ -553,6 +615,7 @@ export function AiProviderForm({
     setConfirmDeleteProviderId((prev) =>
       prev && synced.providers.some((p) => p.id === prev) ? prev : null,
     );
+    setError(null);
     setSavedMsg(null);
   }, [settings.ai, nextUid]);
 
@@ -694,8 +757,9 @@ export function AiProviderForm({
 
   function handleSetActiveProvider(provider: UiProviderProfile) {
     setActiveProviderId(provider.id);
-    const firstModelId = provider.models[0]?.id.trim() ?? "";
-    setActiveModelId(firstModelId);
+    const firstModel = provider.models[0];
+    setActiveModelId(firstModel?.id.trim() ?? "");
+    setActiveModelUid(firstModel?._uid ?? null);
     setActiveReasoningLevel(null);
     markDirty();
   }
@@ -732,7 +796,9 @@ export function AiProviderForm({
     }
     if (activeProviderId === target.id && fallback) {
       setActiveProviderId(fallback.id);
-      setActiveModelId(fallback.models[0]?.id.trim() ?? "");
+      const firstModel = fallback.models[0];
+      setActiveModelId(firstModel?.id.trim() ?? "");
+      setActiveModelUid(firstModel?._uid ?? null);
       setActiveReasoningLevel(null);
     }
     markDirty();
@@ -749,12 +815,17 @@ export function AiProviderForm({
       ...p,
       models: nextModels,
     }));
-    if (
-      activeProviderId === selectedProvider.id &&
-      !nextModels.some((m) => m.id === activeModelId)
-    ) {
-      setActiveModelId(nextModels[0]?.id ?? "");
-      setActiveReasoningLevel(null);
+    if (activeProviderId === selectedProvider.id) {
+      const matched = nextModels.find(
+        (m) => m.id.trim() === activeModelId.trim(),
+      );
+      if (matched) {
+        setActiveModelUid(matched._uid);
+      } else {
+        setActiveModelId(nextModels[0]?.id.trim() ?? "");
+        setActiveModelUid(nextModels[0]?._uid ?? null);
+        setActiveReasoningLevel(null);
+      }
     }
     setExpandedModelUids((prev) => {
       const next = { ...prev };
@@ -804,10 +875,19 @@ export function AiProviderForm({
 
     const existingPlain = selectedProvider.models.map(toPlainModel);
     const merged = mergeFetchedModels(existingPlain, chosen);
-    const existingById = new Map(selectedProvider.models.map((m) => [m.id.trim(), m]));
+    const existingBuckets = new Map<string, UiModelEntry[]>();
+    for (const model of selectedProvider.models) {
+      const key = model.id.trim();
+      const bucket = existingBuckets.get(key);
+      if (bucket) {
+        bucket.push(model);
+      } else {
+        existingBuckets.set(key, [model]);
+      }
+    }
     const nextModels: UiModelEntry[] = merged.map((item) => {
-      const existing = existingById.get(item.id);
-      return existing ? existing : toUiModel(item);
+      const existing = existingBuckets.get(item.id)?.shift();
+      return existing ?? toUiModel(item);
     });
 
     updateProvider(selectedProvider.id, (p) => ({
@@ -857,9 +937,11 @@ export function AiProviderForm({
     });
     if (
       activeProviderId === selectedProvider.id &&
-      model.id.trim() === activeModelId
+      model._uid === activeModelUid
     ) {
-      setActiveModelId(remaining[0]?.id.trim() ?? "");
+      const nextActive = remaining[0];
+      setActiveModelId(nextActive?.id.trim() ?? "");
+      setActiveModelUid(nextActive?._uid ?? null);
       setActiveReasoningLevel(null);
     }
     markDirty();
@@ -934,6 +1016,7 @@ export function AiProviderForm({
   function handleSetActiveModel(provider: UiProviderProfile, model: UiModelEntry) {
     setActiveProviderId(provider.id);
     setActiveModelId(model.id.trim());
+    setActiveModelUid(model._uid);
     setActiveReasoningLevel((prev) => {
       if (!model.reasoningEnabled || model.reasoningLevels.length === 0) {
         return null;
@@ -1097,9 +1180,14 @@ export function AiProviderForm({
       const nextSettings = await saveSettings({ ai: aiPayload });
 
       // 3. ONLY AFTER saveSettings succeeds: best-effort cleanup of unreferenced deletable orphan keys.
+      const persistedSecretKeys = new Set(
+        (nextSettings.ai?.providers ?? plainProviders).map(
+          (p) => p.secretKeyName,
+        ),
+      );
       const keysToDelete = [...pendingDeletedSecretKeysRef.current].filter(
         (key) =>
-          !remainingSecretKeys.has(key) && isDeletableProviderSecretKey(key),
+          !persistedSecretKeys.has(key) && isDeletableProviderSecretKey(key),
       );
       pendingDeletedSecretKeysRef.current.clear();
       if (keysToDelete.length > 0) {
@@ -1127,12 +1215,22 @@ export function AiProviderForm({
         setKeyDrafts({});
         setShowKey(false);
         const savedNormalized = normalizeAiConfigForUi(nextSettings.ai);
+        const mergedProviders = mergeSyncedUiProviders(
+          providersRef.current,
+          savedNormalized.providers,
+          nextUid,
+        );
         setActiveProviderId(savedNormalized.activeProviderId);
         setActiveModelId(savedNormalized.activeModelId);
-        setActiveReasoningLevel(savedNormalized.activeReasoningLevel);
-        setProviders((prev) =>
-          mergeSyncedUiProviders(prev, savedNormalized.providers, nextUid),
+        setActiveModelUid(
+          findActiveModelUid(
+            mergedProviders,
+            savedNormalized.activeProviderId,
+            savedNormalized.activeModelId,
+          ),
         );
+        setActiveReasoningLevel(savedNormalized.activeReasoningLevel);
+        setProviders(mergedProviders);
         setSavedMsg(t("aiSettings.savedToast"));
       }
 
@@ -1305,7 +1403,9 @@ export function AiProviderForm({
             <div
               role="menu"
               aria-label={t("aiSettings.addProvider")}
-              className="kiln-overflow-panel absolute start-0 top-full z-30 mt-1.5 w-60 rounded-xl p-1.5"
+              className={`kiln-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
+                addMenuAlignEnd ? "end-0" : "start-0"
+              }`}
             >
               {AI_PROVIDER_TEMPLATES.map((tpl) => (
                 <button
@@ -1840,7 +1940,7 @@ export function AiProviderForm({
                     <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                     <span className="break-words">{fetchError}</span>
                   </p>
-                ) : fetchedModels.length === 0 ? (
+                ) : filteredFetchedModels.length === 0 ? (
                   <p className="py-2 text-center text-xs" style={{ color: "var(--kiln-ink-muted)" }}>
                     {t("aiSettings.fetchModelsEmpty")}
                   </p>
@@ -1936,8 +2036,7 @@ export function AiProviderForm({
                 const trimmedId = model.id.trim();
                 const isActiveModel =
                   selectedProvider.id === activeProviderId &&
-                  trimmedId.length > 0 &&
-                  trimmedId === activeModelId;
+                  model._uid === activeModelUid;
                 const isDuplicate =
                   trimmedId.length > 0 && duplicateModelIdsForSelected.has(trimmedId);
                 const tokenValidation = validateModelTokens(
@@ -2006,11 +2105,10 @@ export function AiProviderForm({
                             : {
                                 borderColor: "var(--kiln-border-strong)",
                                 backgroundColor: "var(--kiln-surface)",
-                                color: "transparent",
                               }
                         }
                       >
-                        <CheckIcon className="h-3.5 w-3.5" />
+                        {isActiveModel && <CheckIcon className="h-3.5 w-3.5" />}
                       </button>
 
                       {/* Drag Handle */}
@@ -2041,14 +2139,13 @@ export function AiProviderForm({
                           placeholder={t("aiSettings.modelIdPlaceholder")}
                           onChange={(e) => {
                             const val = e.target.value;
-                            const oldTrimmed = model.id.trim();
                             updateModel(selectedProvider.id, model._uid, (m) => ({
                               ...m,
                               id: val,
                             }));
                             if (
                               selectedProvider.id === activeProviderId &&
-                              oldTrimmed === activeModelId
+                              model._uid === activeModelUid
                             ) {
                               setActiveModelId(val.trim());
                             }

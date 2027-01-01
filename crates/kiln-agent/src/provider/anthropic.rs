@@ -169,21 +169,27 @@ impl AnthropicProvider {
         if let Some(raw_reasoning) = self.resolved_reasoning_param.as_deref() {
             let normalized = raw_reasoning.to_ascii_lowercase();
             if !matches!(normalized.as_str(), "none" | "off" | "0") {
-                let requested_budget = normalized.parse::<u32>().unwrap_or(match normalized.as_str() {
-                    "low" => 2048,
-                    "medium" => 8192,
-                    "high" => 16384,
-                    _ => 8192,
-                });
-                if req.max_tokens.is_none() && self.max_output_tokens.is_none() {
-                    max_tokens = max_tokens.max(requested_budget.saturating_add(4096));
-                    thinking_budget = Some(requested_budget);
-                } else if max_tokens <= requested_budget {
-                    if max_tokens > 1024 {
-                        thinking_budget = Some(max_tokens.saturating_sub(512).max(1024));
+                let requested_budget = match normalized.parse::<u32>() {
+                    Ok(0) => None,
+                    Ok(n) => Some(n.clamp(1024, u32::MAX - 4096)),
+                    Err(_) => Some(match normalized.as_str() {
+                        "low" => 2048,
+                        "medium" => 8192,
+                        "high" => 16384,
+                        _ => 8192,
+                    }),
+                };
+                if let Some(requested_budget) = requested_budget {
+                    if req.max_tokens.is_none() && self.max_output_tokens.is_none() {
+                        max_tokens = max_tokens.max(requested_budget.saturating_add(4096));
+                        thinking_budget = Some(requested_budget);
+                    } else if max_tokens <= requested_budget {
+                        if max_tokens > 1024 {
+                            thinking_budget = Some(max_tokens.saturating_sub(512).max(1024));
+                        }
+                    } else {
+                        thinking_budget = Some(requested_budget);
                     }
-                } else {
-                    thinking_budget = Some(requested_budget);
                 }
             }
         }
@@ -578,5 +584,42 @@ mod tests {
         let tiny_body = clamped_tiny.build_payload(&base_req(None, Some(0.25)));
         assert!(tiny_body.get("thinking").is_none());
         assert_eq!(tiny_body["temperature"], 0.25);
+
+        let double_zero = AnthropicProvider::new_from_target(
+            &make_target(Some(8_192), Some("00")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let double_zero_body = double_zero.build_payload(&base_req(None, Some(0.5)));
+        assert!(double_zero_body.get("thinking").is_none());
+        assert_eq!(double_zero_body["temperature"], 0.5);
+
+        let below_min = AnthropicProvider::new_from_target(
+            &make_target(Some(16_384), Some("512")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let below_min_body = below_min.build_payload(&base_req(None, Some(0.2)));
+        assert_eq!(
+            below_min_body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 1024 })
+        );
+        assert_eq!(below_min_body["max_tokens"], 16_384);
+        assert!(below_min_body.get("temperature").is_none());
+
+        let u32_max = AnthropicProvider::new_from_target(
+            &make_target(None, Some("4294967295")),
+            "sk-ant-test".into(),
+            false,
+        )
+        .unwrap();
+        let u32_max_body = u32_max.build_payload(&base_req(None, Some(0.2)));
+        let max_budget = u32_max_body["thinking"]["budget_tokens"].as_u64().unwrap();
+        let max_tokens_out = u32_max_body["max_tokens"].as_u64().unwrap();
+        assert_eq!(max_budget, (u32::MAX - 4096) as u64);
+        assert!(max_tokens_out > max_budget);
+        assert!(u32_max_body.get("temperature").is_none());
     }
 }
