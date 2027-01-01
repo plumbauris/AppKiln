@@ -3,16 +3,18 @@
 mod control_ipc;
 mod overlay_mode;
 mod web_mode;
+mod widget_host_mode;
 
 use kiln_window::{
-    OverlayRunnerConfig, WebRunnerConfig, DEFAULT_BORDER_WIDTH_PX, DEFAULT_WINDOW_HEIGHT,
-    DEFAULT_WINDOW_WIDTH,
+    OverlayRunnerConfig, WebRunnerConfig, WidgetHostRunnerConfig, DEFAULT_BORDER_WIDTH_PX,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
 use std::path::PathBuf;
 
 enum RunnerConfig {
     Web(WebRunnerConfig),
     Overlay(OverlayRunnerConfig),
+    WidgetHost(WidgetHostRunnerConfig),
 }
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -43,6 +45,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
     let mut smoke_output: Option<PathBuf> = None;
     let mut target_hwnd: Option<usize> = None;
     let mut daemon_pipe: Option<String> = None;
+    let mut control_pipe: Option<String> = None;
     let mut border_width_px = DEFAULT_BORDER_WIDTH_PX;
     let mut border_visible = true;
     let mut download_dir: Option<PathBuf> = None;
@@ -80,6 +83,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
                 );
             }
             "--pipe" => daemon_pipe = Some(next_value(&mut args, "--pipe")?),
+            "--control-pipe" => control_pipe = Some(next_value(&mut args, "--control-pipe")?),
             "--border-width" => {
                 let raw = next_value(&mut args, "--border-width")?;
                 border_width_px = raw
@@ -102,7 +106,7 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage:\n  appkiln-runner --mode web --app-id <id> --title <title> --url <url> --user-data-dir <dir> --pac-url <pac> [--icon <ico>] [--width <px>] [--height <px>] [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>] [--download-dir <dir>] [--smoke-script <js> --smoke-output <file>]\n  appkiln-runner --mode overlay --app-id <id> --target-hwnd <usize> [--pipe <daemon_pipe>] [--border-width <1..4>] [--border-visible <true|false>]"
+                    "Usage:\n  appkiln-runner --mode web --app-id <id> --title <title> --url <url> --user-data-dir <dir> --pac-url <pac> [--icon <ico>] [--width <px>] [--height <px>] [--pipe <daemon_pipe>] [--border-width <1..8>] [--border-visible <true|false>] [--download-dir <dir>] [--smoke-script <js> --smoke-output <file>]\n  appkiln-runner --mode overlay --app-id <id> --target-hwnd <usize> [--pipe <daemon_pipe>] [--border-width <1..8>] [--border-visible <true|false>]\n  appkiln-runner --mode widget-host --user-data-dir <dir> --pac-url <pac> --control-pipe <pipe> [--pipe <daemon_pipe>]"
                 );
                 return Ok(None);
             }
@@ -164,8 +168,21 @@ fn parse_args() -> Result<Option<RunnerConfig>, String> {
             config.validate().map_err(|e| e.to_string())?;
             Ok(Some(RunnerConfig::Overlay(config)))
         }
+        "widget-host" => {
+            let config = WidgetHostRunnerConfig {
+                user_data_dir: user_data_dir
+                    .ok_or_else(|| "missing required argument --user-data-dir".to_string())?,
+                pac_url: pac_url
+                    .ok_or_else(|| "missing required argument --pac-url".to_string())?,
+                control_pipe: control_pipe
+                    .ok_or_else(|| "missing required argument --control-pipe".to_string())?,
+                daemon_pipe,
+            };
+            config.validate().map_err(|e| e.to_string())?;
+            Ok(Some(RunnerConfig::WidgetHost(config)))
+        }
         other => Err(format!(
-            "unsupported --mode value '{other}'; expected 'web' or 'overlay'"
+            "unsupported --mode value '{other}'; expected 'web', 'overlay', or 'widget-host'"
         )),
     }
 }
@@ -183,6 +200,7 @@ fn main() {
     let result = match config {
         RunnerConfig::Web(cfg) => web_mode::run(cfg),
         RunnerConfig::Overlay(cfg) => overlay_mode::run(cfg),
+        RunnerConfig::WidgetHost(cfg) => widget_host_mode::run(cfg),
     };
     if let Err(err) = result {
         eprintln!("appkiln-runner error: {err}");

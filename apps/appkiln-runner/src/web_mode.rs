@@ -303,7 +303,7 @@ fn spawn_capture_fallback(hwnd: usize, reply: oneshot::Sender<Result<CapturePrev
     }
 }
 
-fn capture_webview_preview(
+pub(crate) fn capture_webview_preview(
     webview: &WebView,
     hwnd: usize,
     reply: oneshot::Sender<Result<CapturePreviewReply, String>>,
