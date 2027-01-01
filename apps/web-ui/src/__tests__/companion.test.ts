@@ -2,12 +2,17 @@ import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import en from "../i18n/locales/en.json";
 import {
+  normalizeAiConfigForUi,
+  resolveActiveAiSelection,
+} from "../lib/aiCatalog";
+import { hasConfiguredAiKey } from "../lib/homeView";
+import {
   formatPickedElementSummary,
   normalizeAnnotationBox,
   parseCompanionParams,
   stripDataUrlPrefix,
 } from "../lib/kilnApi";
-import type { PickedElementInfo } from "../lib/kilnApi";
+import type { AiConfig, PickedElementInfo, Settings } from "../lib/kilnApi";
 
 function collectKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -192,5 +197,120 @@ describe("M2 i18n namespaces and key parity", () => {
     }
     expect(zhKeys).toContain("apps.actions.customize");
     expect(enKeys).toContain("apps.actions.customize");
+    expect(zhKeys).toContain("companion.modelSwitcher.emptyOption");
+    expect(enKeys).toContain("companion.modelSwitcher.emptyOption");
+    const zhEmpty = (
+      zhCN as { companion?: { modelSwitcher?: { emptyOption?: string } } }
+    ).companion?.modelSwitcher?.emptyOption;
+    const enEmpty = (
+      en as { companion?: { modelSwitcher?: { emptyOption?: string } } }
+    ).companion?.modelSwitcher?.emptyOption;
+    expect(typeof zhEmpty).toBe("string");
+    expect(typeof enEmpty).toBe("string");
+    expect(zhEmpty!.trim().length).toBeGreaterThan(0);
+    expect(enEmpty!.trim().length).toBeGreaterThan(0);
+  });
+});
+
+function makeSettingsWithAi(ai: AiConfig): Settings {
+  return {
+    language: "zh-CN",
+    mirrorPreset: "china",
+    mirrorConfig: {
+      npmRegistry: null,
+      pypiIndexUrl: null,
+      uvPythonMirror: null,
+      githubProxyPrefix: null,
+    },
+    ai,
+    inheritSystemProxy: true,
+    idleExitSecs: 0,
+    trayKeepAlive: true,
+    borderWidthPx: 2,
+    borderVisible: true,
+    downloadDir: null,
+    themeMode: "warm_clay",
+    pillEnabled: true,
+    pillAutoHide: false,
+    pillHotkey: "Ctrl+Shift+Space",
+    autostartEnabled: false,
+    autoTileCompanion: true,
+  };
+}
+
+describe("Companion empty AI provider/model null-safety", () => {
+  it("handles empty providers cleanly without throwing and produces no selectable models", () => {
+    const emptyAi: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [],
+    };
+
+    const normalized = normalizeAiConfigForUi(emptyAi);
+    const selectableProviders = normalized.providers.filter(
+      (p) => p.models.length > 0,
+    );
+    const selection = resolveActiveAiSelection(emptyAi);
+    const visionBlocked = Boolean(
+      selection.model && !selection.model.inputs.image && true,
+    );
+
+    expect(selection).toEqual({
+      provider: null,
+      model: null,
+      reasoningLevel: null,
+    });
+    expect(selectableProviders).toEqual([]);
+    expect(visionBlocked).toBe(false);
+    expect(
+      hasConfiguredAiKey(makeSettingsWithAi(emptyAi), ["OPENAI_API_KEY"]),
+    ).toBe(false);
+  });
+
+  it("handles a configured provider with zero models cleanly without throwing", () => {
+    const providerWithoutModels: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      activeProviderId: "ollama",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [
+        {
+          id: "ollama",
+          displayName: "Ollama",
+          protocol: "openai_compatible",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          secretKeyName: "AI_PROVIDER_KEY_OLLAMA",
+          retryPolicy: "default_transient",
+          templateId: "ollama",
+          models: [],
+        },
+      ],
+    };
+
+    const normalized = normalizeAiConfigForUi(providerWithoutModels);
+    const selectableProviders = normalized.providers.filter(
+      (p) => p.models.length > 0,
+    );
+    const selection = resolveActiveAiSelection(providerWithoutModels);
+    const visionBlocked = Boolean(
+      selection.model && !selection.model.inputs.image && true,
+    );
+
+    expect(selection.provider?.id).toBe("ollama");
+    expect(selection.model).toBeNull();
+    expect(selection.reasoningLevel).toBeNull();
+    expect(selectableProviders).toEqual([]);
+    expect(visionBlocked).toBe(false);
+    expect(
+      hasConfiguredAiKey(makeSettingsWithAi(providerWithoutModels), [
+        "AI_PROVIDER_KEY_OLLAMA",
+      ]),
+    ).toBe(false);
   });
 });

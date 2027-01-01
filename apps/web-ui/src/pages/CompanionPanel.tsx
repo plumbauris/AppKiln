@@ -439,7 +439,9 @@ export function CompanionPanel({
     const trimmed = textToSend.trim();
     const hasAttachedShot = Boolean(annotatedBase64 || baseCapture?.png_base64);
     const activeMod = resolveActiveAiSelection(aiSettings).model;
-    const isVisionBlocked = !activeMod.inputs.image && hasAttachedShot;
+    const isVisionBlocked = Boolean(
+      activeMod && !activeMod.inputs.image && hasAttachedShot,
+    );
     if (!trimmed || sending || isVisionBlocked) return;
     setActionError(null);
     setStatusNotice(null);
@@ -537,11 +539,12 @@ export function CompanionPanel({
   }
 
   async function handleModelSelectionChange(rawValue: string) {
-    if (switchingModelRef.current || !aiSettings) return;
+    if (switchingModelRef.current || !aiSettings || !rawValue) return;
     const sepIdx = rawValue.indexOf("::");
     if (sepIdx <= 0) return;
     const targetProviderId = rawValue.slice(0, sepIdx);
     const targetModelId = rawValue.slice(sepIdx + 2);
+    if (!targetProviderId.trim() || !targetModelId.trim()) return;
     const currentNormalized = normalizeAiConfigForUi(aiSettings);
     const targetProvider = currentNormalized.providers.find(
       (p) => p.id === targetProviderId,
@@ -593,6 +596,9 @@ export function CompanionPanel({
   async function handleReasoningLevelChange(nextLevel: string) {
     if (switchingModelRef.current || !aiSettings) return;
     const currentNormalized = normalizeAiConfigForUi(aiSettings);
+    if (!currentNormalized.activeProviderId || !currentNormalized.activeModelId) {
+      return;
+    }
     switchingModelRef.current = true;
     setSwitchingModel(true);
     setActionError(null);
@@ -628,15 +634,23 @@ export function CompanionPanel({
   const pickDisabled = session?.kind === "native_gui" || !pickSupported;
 
   const normalizedAi = normalizeAiConfigForUi(aiSettings);
+  const providersWithModels = normalizedAi.providers.filter(
+    (p) => p.models.length > 0,
+  );
+  const hasSelectableModels = providersWithModels.length > 0;
   const {
     provider: activeProvider,
     model: activeModel,
     reasoningLevel: activeReasoningLevel,
   } = resolveActiveAiSelection(aiSettings);
   const hasAttachedScreenshot = Boolean(displayScreenshot);
-  const visionBlocked = !activeModel.inputs.image && hasAttachedScreenshot;
+  const visionBlocked = Boolean(
+    activeModel && !activeModel.inputs.image && hasAttachedScreenshot,
+  );
   const activeReasoningValue =
-    activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0
+    activeModel &&
+    activeModel.reasoningEnabled &&
+    activeModel.reasoningLevels.length > 0
       ? activeModel.reasoningLevels.find(
           (opt) =>
             opt.level.toLowerCase() ===
@@ -1516,7 +1530,7 @@ export function CompanionPanel({
                 <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">
                   {t("companion.modelSwitcher.visionDisabledHint", {
-                    model: activeModel.displayName || activeModel.id,
+                    model: activeModel?.displayName || activeModel?.id || "",
                   })}
                 </span>
               </div>
@@ -1543,8 +1557,12 @@ export function CompanionPanel({
           <div className="mb-2 flex min-w-0 items-center gap-1.5">
             <select
               aria-label={t("companion.modelSwitcher.label")}
-              disabled={isBusy || switchingModel || !aiSettings}
-              value={`${activeProvider.id}::${activeModel.id}`}
+              disabled={isBusy || switchingModel || !aiSettings || !hasSelectableModels}
+              value={
+                activeProvider && activeModel
+                  ? `${activeProvider.id}::${activeModel.id}`
+                  : ""
+              }
               onChange={(e) => void handleModelSelectionChange(e.target.value)}
               className="kiln-input min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-[11px] font-medium disabled:opacity-60"
               style={{
@@ -1552,18 +1570,26 @@ export function CompanionPanel({
                 backgroundColor: "var(--kiln-bg)",
               }}
             >
-              {normalizedAi.providers.map((p) => (
-                <optgroup key={p.id} label={p.displayName || p.id}>
-                  {p.models.map((m) => (
-                    <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
-                      {m.displayName || m.id}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
+              {!hasSelectableModels ? (
+                <option value="">
+                  {t("companion.modelSwitcher.emptyOption")}
+                </option>
+              ) : (
+                providersWithModels.map((p) => (
+                  <optgroup key={p.id} label={p.displayName || p.id}>
+                    {p.models.map((m) => (
+                      <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
+                        {m.displayName || m.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))
+              )}
             </select>
 
-            {activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0 && (
+            {activeModel &&
+              activeModel.reasoningEnabled &&
+              activeModel.reasoningLevels.length > 0 && (
               <select
                 aria-label={t("companion.modelSwitcher.reasoningLabel")}
                 disabled={isBusy || switchingModel || !aiSettings}

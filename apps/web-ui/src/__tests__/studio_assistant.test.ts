@@ -11,14 +11,20 @@ import {
   shouldToggleStudioAssistantShortcut,
 } from "../lib/studioAssistant";
 import type { ShortcutEventLike } from "../lib/studioAssistant";
-import { buildPendingBannerItems } from "../lib/homeView";
+import {
+  normalizeAiConfigForUi,
+  resolveActiveAiSelection,
+} from "../lib/aiCatalog";
+import { buildPendingBannerItems, hasConfiguredAiKey } from "../lib/homeView";
 import type { OnboardingJobTrackingState } from "../lib/homeView";
 import type {
+  AiConfig,
   AppRecord,
   ApprovalRequest,
   OnboardingJobSnapshot,
   OnboardingPhase,
   PillPendingApproval,
+  Settings,
 } from "../lib/kilnApi";
 
 function makeApp(
@@ -351,6 +357,7 @@ describe("studioAssistant i18n parity", () => {
       "status.awaiting_approval",
       "status.error",
       "modelSwitcher.label",
+      "modelSwitcher.emptyOption",
       "modelSwitcher.reasoningLabel",
       "modelSwitcher.reasoningOff",
       "modelSwitcher.switching",
@@ -557,5 +564,100 @@ describe("buildPendingBannerItems studio_assistant support", () => {
     const enItems = buildPendingBannerItems([approvals[0]], [], apps, "en");
     expect(enItems[0].appName).toBe("Global");
     expect(enItems[0].label).toBe("Install portable Node runtime");
+  });
+});
+
+function makeSettingsWithAi(ai: AiConfig): Settings {
+  return {
+    language: "zh-CN",
+    mirrorPreset: "china",
+    mirrorConfig: {
+      npmRegistry: null,
+      pypiIndexUrl: null,
+      uvPythonMirror: null,
+      githubProxyPrefix: null,
+    },
+    ai,
+    inheritSystemProxy: true,
+    idleExitSecs: 0,
+    trayKeepAlive: true,
+    borderWidthPx: 2,
+    borderVisible: true,
+    downloadDir: null,
+    themeMode: "warm_clay",
+    pillEnabled: true,
+    pillAutoHide: false,
+    pillHotkey: "Ctrl+Shift+Space",
+    autostartEnabled: false,
+    autoTileCompanion: true,
+  };
+}
+
+describe("StudioAssistant empty AI provider/model null-safety", () => {
+  it("handles empty providers cleanly without throwing and reports no selectable models or configured key", () => {
+    const emptyAi: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: null,
+      activeProviderId: "",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [],
+    };
+
+    const normalized = normalizeAiConfigForUi(emptyAi);
+    const selectableProviders = normalized.providers.filter(
+      (p) => p.models.length > 0,
+    );
+    const selection = resolveActiveAiSelection(emptyAi);
+
+    expect(selection).toEqual({
+      provider: null,
+      model: null,
+      reasoningLevel: null,
+    });
+    expect(selectableProviders).toEqual([]);
+    expect(
+      hasConfiguredAiKey(makeSettingsWithAi(emptyAi), ["OPENAI_API_KEY"]),
+    ).toBe(false);
+  });
+
+  it("handles a configured provider with zero models cleanly and treats key readiness as false", () => {
+    const providerWithoutModels: AiConfig = {
+      provider: "openai_compatible",
+      model: "",
+      baseUrl: "https://api.openai.com/v1",
+      activeProviderId: "openai",
+      activeModelId: "",
+      activeReasoningLevel: null,
+      providers: [
+        {
+          id: "openai",
+          displayName: "OpenAI",
+          protocol: "openai_compatible",
+          baseUrl: "https://api.openai.com/v1",
+          secretKeyName: "OPENAI_API_KEY",
+          retryPolicy: "default_transient",
+          templateId: "openai",
+          models: [],
+        },
+      ],
+    };
+
+    const normalized = normalizeAiConfigForUi(providerWithoutModels);
+    const selectableProviders = normalized.providers.filter(
+      (p) => p.models.length > 0,
+    );
+    const selection = resolveActiveAiSelection(providerWithoutModels);
+
+    expect(selection.provider?.id).toBe("openai");
+    expect(selection.model).toBeNull();
+    expect(selection.reasoningLevel).toBeNull();
+    expect(selectableProviders).toEqual([]);
+    expect(
+      hasConfiguredAiKey(makeSettingsWithAi(providerWithoutModels), [
+        "OPENAI_API_KEY",
+      ]),
+    ).toBe(false);
   });
 });

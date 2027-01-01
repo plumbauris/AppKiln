@@ -525,11 +525,12 @@ export function StudioAssistantPanel({
   };
 
   const handleModelSelectionChange = async (rawValue: string) => {
-    if (savingModelRef.current) return;
+    if (savingModelRef.current || !rawValue) return;
     const sepIdx = rawValue.indexOf("::");
     if (sepIdx <= 0) return;
     const targetProviderId = rawValue.slice(0, sepIdx);
     const targetModelId = rawValue.slice(sepIdx + 2);
+    if (!targetProviderId.trim() || !targetModelId.trim()) return;
     const currentNormalized = normalizeAiConfigForUi(settings.ai);
     const targetProvider = currentNormalized.providers.find(
       (p) => p.id === targetProviderId,
@@ -580,6 +581,9 @@ export function StudioAssistantPanel({
   const handleReasoningLevelChange = async (nextLevel: string) => {
     if (savingModelRef.current) return;
     const currentNormalized = normalizeAiConfigForUi(settings.ai);
+    if (!currentNormalized.activeProviderId || !currentNormalized.activeModelId) {
+      return;
+    }
     savingModelRef.current = true;
     setSavingModel(true);
     setActionError(null);
@@ -635,6 +639,11 @@ export function StudioAssistantPanel({
     () => normalizeAiConfigForUi(settings.ai),
     [settings.ai],
   );
+  const providersWithModels = useMemo(
+    () => normalizedAi.providers.filter((p) => p.models.length > 0),
+    [normalizedAi.providers],
+  );
+  const hasSelectableModels = providersWithModels.length > 0;
   const {
     provider: activeProvider,
     model: activeModel,
@@ -642,7 +651,9 @@ export function StudioAssistantPanel({
   } = useMemo(() => resolveActiveAiSelection(settings.ai), [settings.ai]);
 
   const activeReasoningValue =
-    activeModel.reasoningEnabled && activeModel.reasoningLevels.length > 0
+    activeModel &&
+    activeModel.reasoningEnabled &&
+    activeModel.reasoningLevels.length > 0
       ? activeModel.reasoningLevels.find(
           (opt) =>
             opt.level.toLowerCase() ===
@@ -881,32 +892,43 @@ export function StudioAssistantPanel({
           </label>
           <select
             id={modelSelectId}
-            disabled={isBusy || savingModel}
-            value={`${activeProvider.id}::${activeModel.id}`}
+            disabled={isBusy || savingModel || !hasSelectableModels}
+            value={
+              activeProvider && activeModel
+                ? `${activeProvider.id}::${activeModel.id}`
+                : ""
+            }
             onChange={(e) => void handleModelSelectionChange(e.target.value)}
             className="kiln-input min-h-9 min-w-0 flex-1 truncate rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-60"
             style={{
               backgroundColor: "var(--kiln-bg)",
             }}
           >
-            {normalizedAi.providers.map((provider) => (
-              <optgroup
-                key={provider.id}
-                label={provider.displayName || provider.id}
-              >
-                {provider.models.map((model) => (
-                  <option
-                    key={`${provider.id}::${model.id}`}
-                    value={`${provider.id}::${model.id}`}
-                  >
-                    {model.displayName || model.id}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
+            {!hasSelectableModels ? (
+              <option value="">
+                {t("studioAssistant.modelSwitcher.emptyOption")}
+              </option>
+            ) : (
+              providersWithModels.map((provider) => (
+                <optgroup
+                  key={provider.id}
+                  label={provider.displayName || provider.id}
+                >
+                  {provider.models.map((model) => (
+                    <option
+                      key={`${provider.id}::${model.id}`}
+                      value={`${provider.id}::${model.id}`}
+                    >
+                      {model.displayName || model.id}
+                    </option>
+                  ))}
+                </optgroup>
+              ))
+            )}
           </select>
 
-          {activeModel.reasoningEnabled &&
+          {activeModel &&
+            activeModel.reasoningEnabled &&
             activeModel.reasoningLevels.length > 0 && (
               <>
                 <label htmlFor={reasoningSelectId} className="visually-hidden">
