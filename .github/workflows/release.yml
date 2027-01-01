@@ -97,7 +97,7 @@ jobs:
           cargo test --locked -p appkiln-studio --bin appkiln-studio
 
       - name: Build NSIS installer & SHA256SUMS.txt
-        run: pnpm run bundle:nsis
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-nsis.ps1
 
       - name: Prepare release notes from CHANGELOG.md
         id: notes

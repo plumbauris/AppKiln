@@ -69,7 +69,18 @@ try {
         throw "No *-setup.exe installer found under $NsisDir"
     }
     $Installer = $Installers[0]
-    $Sha256 = (Get-FileHash -Path $Installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Sha256Algo = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Stream = [System.IO.File]::OpenRead($Installer.FullName)
+        try {
+            $HashBytes = $Sha256Algo.ComputeHash($Stream)
+        } finally {
+            $Stream.Dispose()
+        }
+        $Sha256 = ([System.BitConverter]::ToString($HashBytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $Sha256Algo.Dispose()
+    }
     $ChecksumsPath = Join-Path $NsisDir 'SHA256SUMS.txt'
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($ChecksumsPath, "$Sha256  $($Installer.Name)`n", $Utf8NoBom)
