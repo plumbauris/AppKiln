@@ -37,6 +37,7 @@ const MAX_LOG_READ_BYTES: u64 = 256 * 1024;
 const MAX_LOG_TAIL_BYTES: usize = 32 * 1024;
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+const COMPILED_SETUP_TIMEOUT: Duration = Duration::from_secs(900);
 const MAX_TOOL_SUMMARY_CHARS: usize = 240;
 const OVERSIZED_LOG_LINE_PLACEHOLDER: &str =
     "...[single log line exceeded tail buffer; omitted for secret safety]...";
@@ -727,9 +728,9 @@ impl OnboardingOrchestrator {
             .map_err(|e| AttemptFailure::Fatal(AgentError::ToolExecution(format!("snapshot sync task failed: {e}"))))?
             .map_err(|e| AttemptFailure::Fatal(AgentError::ToolExecution(format!("snapshot sync failed: {e}"))))?;
 
-        // Provision runtimes if enabled and requested.
+        // Provision runtimes and internal compiler toolchains if enabled and requested.
         if self.deps.config.auto_install_runtimes
-            && (manifest.runtimes.node.is_some() || manifest.runtimes.python.is_some())
+            && !manifest.runtimes.effective_toolchains().is_empty()
         {
             ensure_not_cancelled(cancel).map_err(AttemptFailure::Fatal)?;
             self.emit_phase(OnboardingPhase::ProvisioningRuntimes);
@@ -849,12 +850,17 @@ impl OnboardingOrchestrator {
                     })
                 };
 
+                let setup_timeout = if is_compiled_build_step(&step.cmd, &step.args) {
+                    COMPILED_SETUP_TIMEOUT
+                } else {
+                    DEFAULT_SETUP_TIMEOUT
+                };
                 let cmd_spec = CommandSpec {
                     program: PathBuf::from(&step.cmd),
                     args: step.args.clone(),
                     cwd: cwd.clone(),
                     env: step_env.clone(),
-                    timeout: DEFAULT_SETUP_TIMEOUT,
+                    timeout: setup_timeout,
                     hide_window: true,
                 };
                 let exec_res = tokio::select! {
@@ -1811,7 +1817,27 @@ pub fn resolve_trusted_runtime_stem(
 
     if !matches!(
         stem.as_str(),
-        "python" | "python3" | "pythonw" | "node" | "pnpm" | "npm" | "npx" | "uv" | "git"
+        "python"
+            | "python3"
+            | "pythonw"
+            | "node"
+            | "pnpm"
+            | "npm"
+            | "npx"
+            | "uv"
+            | "git"
+            | "go"
+            | "cargo"
+            | "rustc"
+            | "rustup"
+            | "cmake"
+            | "ninja"
+            | "dotnet"
+            | "clang"
+            | "clang++"
+            | "gcc"
+            | "g++"
+            | "sccache"
     ) {
         return None;
     }
@@ -1836,6 +1862,11 @@ pub fn resolve_trusted_runtime_stem(
     }
     if let Ok(canon_uv_python) = fs::canonicalize(root.store_dir().join("uv-python")) {
         if canon_cmd.starts_with(&canon_uv_python) {
+            return Some(stem);
+        }
+    }
+    if let Ok(canon_cargo) = fs::canonicalize(root.store_dir().join("cargo")) {
+        if canon_cmd.starts_with(&canon_cargo) {
             return Some(stem);
         }
     }
@@ -2333,13 +2364,32 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     format!("{prefix}...")
 }
 
+fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
+    let stem = Path::new(cmd.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    if matches!(
+        stem.as_str(),
+        "cargo" | "rustc" | "go" | "cmake" | "ninja" | "dotnet" | "clang" | "clang++" | "gcc" | "g++"
+    ) {
+        return true;
+    }
+    args.iter()
+        .any(|a| a.to_ascii_lowercase().contains("tauri") || a.to_ascii_lowercase().contains("wails"))
+}
+
 fn build_system_prompt(app_id: &str) -> String {
     format!(
-        "You are Fictil's zero-config onboarding engineer. Configure and repair the imported app inside the isolated sandbox so it launches cleanly.\n\
+        "You are Fictil's zero-config onboarding engineer. Configure, build, and repair the imported app inside the isolated Windows x64 sandbox so it launches cleanly.\n\
          Rules:\n\
          - Always call write_manifest with id \"{app_id}\".\n\
          - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include persistent data patterns such as {DEFAULT_USERDATA_PATHS:?} as appropriate.\n\
+         - Declare all needed managed runtimes/compilers in manifest.runtimes (use runtimes.node / runtimes.python and/or runtimes.toolchains with IDs from: \"node\", \"uv\", \"go\", \"rust\", \"cmake\", \"ninja\", \"llvm-mingw\", \"msvc\", \"dotnet\").\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
+         - For compiled projects (Go, Rust, Tauri, Wails, C/C++ CMake, .NET): put build steps in manifest.setup and output the final Windows .exe INSIDE the workspace directory (note: CARGO_TARGET_DIR defaults to a temp dir outside workspace, so for Rust/Tauri pass `--target-dir ./target` or `--target-dir ./src-tauri/target`, and for Go pass `-o ./bin/app.exe`), then set start.cmd to that workspace-relative .exe path with kind \"native_gui\" and readiness `{{\"type\":\"window\",\"timeoutSec\":45}}` (or kind \"web\" with 127.0.0.1:{{{{PORT}}}} for HTTP servers).\n\
+         - For Tauri projects on Windows: build the frontend first (`pnpm install`, `pnpm build`), then compile the Rust desktop binary (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target`) or `pnpm tauri build --no-bundle` and launch the resulting `.exe`. If linking fails due to missing `link.exe` / Windows SDK, tell the user clearly to enable portable MSVC + Windows SDK in Settings -> Runtimes & Toolchains.\n\
          - Never read, write, or ask for secret/.env values; reference only environment variable names in requiredSecrets.\n\
          - Make minimal, surgical edits via patch_file/write_file and do not leave background server processes running."
     )

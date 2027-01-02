@@ -757,7 +757,7 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         other => panic!("expected Unsupported Maven repo with helper script, got {other:?}"),
     }
 
-    // Tier 2+: Tauri + Rust + Svelte/Express hybrid desktop repos (e.g. Seelen-UI) must be blocked as Unsupported.
+    // Tier 2 Compiled: Tauri + Rust + Svelte/Express hybrid desktop repos are now supported as NativeGui.
     let tauri_hybrid_dir = tmp.path().join("tauri-hybrid");
     write_file(
         &tauri_hybrid_dir.join("Cargo.toml"),
@@ -767,27 +767,25 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         &tauri_hybrid_dir.join("package.json"),
         r#"{"name":"seelen-like","scripts":{"tauri":"tauri"},"dependencies":{"@tauri-apps/api":"2.13.0","@tauri-apps/cli":"2.13.1"},"devDependencies":{"svelte":"5.55.4","express":"5.2.1"}}"#,
     );
-    match scan_workspace(&tauri_hybrid_dir).unwrap().verdict {
-        CompatibilityVerdict::Unsupported {
-            reason_zh,
-            reason_en,
-            detected_blockers,
+    let tauri_hybrid_report = scan_workspace(&tauri_hybrid_dir).unwrap();
+    match tauri_hybrid_report.verdict {
+        CompatibilityVerdict::Supported {
+            tier,
+            suggested_kind,
+            detected_stack,
+            ..
         } => {
-            assert!(reason_zh.contains("Tauri"));
-            assert!(reason_en.contains("Tauri"));
-            assert!(
-                detected_blockers.iter().any(|b| b.contains("@tauri-apps/api")),
-                "expected @tauri-apps/api blocker, got {detected_blockers:?}"
-            );
-            assert!(
-                detected_blockers.iter().any(|b| b.contains("Cargo.toml")),
-                "expected Cargo.toml blocker, got {detected_blockers:?}"
-            );
+            assert_eq!(tier, SupportTier::Tier2Compiled);
+            assert_eq!(suggested_kind, AppKind::NativeGui);
+            assert!(detected_stack.iter().any(|s| s == "tauri"));
+            assert!(detected_stack.iter().any(|s| s == "rust"));
+            assert!(tauri_hybrid_report.required_toolchains.iter().any(|t| t == "rust"));
+            assert!(tauri_hybrid_report.required_toolchains.iter().any(|t| t == "node"));
         }
-        other => panic!("expected Unsupported Tauri hybrid repo, got {other:?}"),
+        other => panic!("expected Tier2Compiled Supported for Tauri hybrid repo, got {other:?}"),
     }
 
-    // Tier 2+: Standard src-tauri project with React + Vite frontend must be blocked as Unsupported.
+    // Tier 2 Compiled: Standard src-tauri project with React + Vite frontend is supported as NativeGui.
     let src_tauri_dir = tmp.path().join("standard-tauri");
     write_file(
         &src_tauri_dir.join("package.json"),
@@ -797,12 +795,48 @@ fn scan_workspace_classifies_supported_tiers_blockers_and_secrets() {
         &src_tauri_dir.join("src-tauri/Cargo.toml"),
         "[package]\nname = \"app\"\n",
     );
-    assert!(matches!(
-        scan_workspace(&src_tauri_dir).unwrap().verdict,
-        CompatibilityVerdict::Unsupported { .. }
-    ));
+    let src_tauri_report = scan_workspace(&src_tauri_dir).unwrap();
+    match src_tauri_report.verdict {
+        CompatibilityVerdict::Supported {
+            tier,
+            suggested_kind,
+            detected_stack,
+            ..
+        } => {
+            assert_eq!(tier, SupportTier::Tier2Compiled);
+            assert_eq!(suggested_kind, AppKind::NativeGui);
+            assert!(detected_stack.iter().any(|s| s == "tauri"));
+            assert!(src_tauri_report.required_toolchains.iter().any(|t| t == "rust"));
+            assert!(src_tauri_report.required_toolchains.iter().any(|t| t == "node"));
+        }
+        other => panic!("expected Tier2Compiled Supported for standard src-tauri repo, got {other:?}"),
+    }
 
-    // Tier 2+: Electron app with React + Vite frontend must be blocked as Unsupported.
+    // Tier 2 Compiled: Wails (Go + WebView2) desktop project is supported as NativeGui.
+    let wails_dir = tmp.path().join("wails-app");
+    write_file(&wails_dir.join("wails.json"), r#"{"name":"demo"}"#);
+    write_file(&wails_dir.join("go.mod"), "module demo\n");
+    write_file(
+        &wails_dir.join("package.json"),
+        r#"{"dependencies":{"vue":"3.5.0"}}"#,
+    );
+    let wails_report = scan_workspace(&wails_dir).unwrap();
+    match wails_report.verdict {
+        CompatibilityVerdict::Supported {
+            tier,
+            suggested_kind,
+            detected_stack,
+            ..
+        } => {
+            assert_eq!(tier, SupportTier::Tier2Compiled);
+            assert_eq!(suggested_kind, AppKind::NativeGui);
+            assert!(detected_stack.iter().any(|s| s == "wails"));
+            assert!(wails_report.required_toolchains.iter().any(|t| t == "go"));
+        }
+        other => panic!("expected Tier2Compiled Supported for Wails repo, got {other:?}"),
+    }
+
+    // Unsupported: Electron app with React + Vite frontend remains blocked.
     let electron_dir = tmp.path().join("electron-app");
     write_file(
         &electron_dir.join("package.json"),

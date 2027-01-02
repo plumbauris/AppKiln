@@ -452,9 +452,9 @@
       "cancelled": "Cancelled"
     },
     "unsupported": {
-      "title": "Not supported in v0.1",
+      "title": "Not supported for automatic onboarding yet",
       "blockersLabel": "Detected blockers",
-      "hint": "v0.1 focuses on lightweight Tier 1 Web and Tier 1.5 Python desktop GUI apps."
+      "hint": "Fictil supports Web apps, Python GUI apps, Go/Rust/C++/.NET/Tauri/Wails compiled projects, and non-elevated portable .exe tools. For Electron apps, import a portable .exe release directly."
     },
     "secretsPrompt": {
       "title": "App secrets or BYOK proxy required",

@@ -637,7 +637,11 @@ export interface SecretRequirement {
   supportsByokProxy: boolean;
 }
 
-export type SupportTier = "tier_1" | "tier_1_5";
+export type SupportTier =
+  | "tier_1"
+  | "tier_1_5"
+  | "tier_2_compiled"
+  | "tier_2_portable_exe";
 
 export type CompatibilityVerdict =
   | {

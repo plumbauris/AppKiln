@@ -75,7 +75,13 @@ impl WinUserlandSandbox {
     /// `python`, `python3`, `pythonw`) to their full path under `<FictilRoot>/runtimes/`
     /// or `<FictilRoot>/store/uv-python/` because `CreateProcessW` with
     /// `lpApplicationName = NULL` searches the parent `PATH`, not child `lpEnvironment`.
-    fn resolve_program(&self, program: &Path) -> PathBuf {
+    fn resolve_program(&self, program: &Path, cwd: &Path) -> PathBuf {
+        if !program.is_absolute() && program.components().count() > 1 {
+            let candidate = cwd.join(program);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
         if program.components().count() == 1 {
             let raw = program.to_string_lossy();
             let stem = strip_exe_suffix(&raw).to_ascii_lowercase();
@@ -103,6 +109,10 @@ impl WinUserlandSandbox {
             }
             if let Some(resolved) = resolve_internal_toolchain_program(&self.root, &stem) {
                 return resolved;
+            }
+            let local_in_cwd = cwd.join(program);
+            if local_in_cwd.is_file() {
+                return local_in_cwd;
             }
         }
         program.to_path_buf()
@@ -250,7 +260,14 @@ impl SandboxDriver for WinUserlandSandbox {
         let mirror = settings.mirror_preset;
         let mirror_config = &settings.mirror_config;
         let inherit_proxy = settings.inherit_system_proxy;
-        if let Some(py_ver) = spec.python.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let extra_toolchains = spec.effective_toolchains();
+        let py_ver_opt = spec
+            .python
+            .as_deref()
+            .or_else(|| extra_toolchains.get("python").map(String::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(py_ver) = py_ver_opt {
             let uv_bin = self
                 .runtime_manager
                 .ensure_runtime_with_options(
@@ -263,8 +280,21 @@ impl SandboxDriver for WinUserlandSandbox {
                 .await?;
             self.ensure_managed_python(&uv_bin, py_ver, &settings, progress.clone())
                 .await?;
+        } else if extra_toolchains.contains_key("uv") {
+            self.runtime_manager
+                .ensure_runtime_with_options(
+                    RuntimeKind::Uv,
+                    mirror,
+                    mirror_config,
+                    inherit_proxy,
+                    progress.clone(),
+                )
+                .await?;
         }
-        if spec.node.is_some() {
+        if spec.node.is_some()
+            || extra_toolchains.contains_key("node")
+            || extra_toolchains.contains_key("pnpm")
+        {
             self.runtime_manager
                 .ensure_runtime_with_options(
                     RuntimeKind::Node,
@@ -300,7 +330,6 @@ impl SandboxDriver for WinUserlandSandbox {
         }
         // Provision any additional data-driven toolchains declared under `spec.toolchains`
         // (e.g. `go`, `rust`, `cmake`, `ninja`, `llvm-mingw`, `sccache`, `dotnet`).
-        let extra_toolchains = spec.effective_toolchains();
         if extra_toolchains
             .keys()
             .any(|k| !matches!(k.as_str(), "node" | "python" | "uv" | "pnpm" | "git"))
@@ -344,7 +373,7 @@ impl SandboxDriver for WinUserlandSandbox {
         let mut merged_extra = ctx.extra_env.clone();
         merged_extra.extend(cmd.env);
         let env = EnvBuilder::build(&self.root, &ctx.sandbox_dir, &ctx.settings, &merged_extra);
-        let program = self.resolve_program(&cmd.program);
+        let program = self.resolve_program(&cmd.program, &cmd.cwd);
 
         let job = JobObjectGuard::create()?;
         let mut proc_cmd = Command::new(&program);
@@ -450,7 +479,7 @@ impl SandboxDriver for WinUserlandSandbox {
         }
 
         let env = EnvBuilder::build(&self.root, &ctx.sandbox_dir, &ctx.settings, &merged_extra);
-        let program = self.resolve_program(&launch_spec.program);
+        let program = self.resolve_program(&launch_spec.program, &launch_spec.cwd);
 
         let job = JobObjectGuard::create()?;
         let child = job.spawn_child_with_log(

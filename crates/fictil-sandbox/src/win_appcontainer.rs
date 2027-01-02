@@ -790,7 +790,13 @@ impl WinAppContainerSandbox {
         Ok(info)
     }
 
-    fn resolve_program(&self, program: &Path) -> PathBuf {
+    fn resolve_program(&self, program: &Path, cwd: &Path) -> PathBuf {
+        if !program.is_absolute() && program.components().count() > 1 {
+            let candidate = cwd.join(program);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
         if program.components().count() == 1 {
             let raw = program.to_string_lossy();
             let stem = raw
@@ -812,6 +818,10 @@ impl WinAppContainerSandbox {
             }
             if let Some(resolved) = resolve_internal_toolchain_program(&self.root, &stem) {
                 return resolved;
+            }
+            let local_in_cwd = cwd.join(program);
+            if local_in_cwd.is_file() {
+                return local_in_cwd;
             }
         }
         program.to_path_buf()
@@ -1025,7 +1035,7 @@ impl SandboxDriver for WinAppContainerSandbox {
         let mut merged_extra = ctx.extra_env.clone();
         merged_extra.extend(cmd.env);
         let env = EnvBuilder::build(&self.root, &ctx.sandbox_dir, &ctx.settings, &merged_extra);
-        let program = self.resolve_program(&cmd.program);
+        let program = self.resolve_program(&cmd.program, &cmd.cwd);
         let cwd = cmd.cwd.clone();
         let args = cmd.args.clone();
         let hide_window = cmd.hide_window;
@@ -1084,7 +1094,7 @@ impl SandboxDriver for WinAppContainerSandbox {
         }
 
         let env = EnvBuilder::build(&self.root, &ctx.sandbox_dir, &ctx.settings, &merged_extra);
-        let program = self.resolve_program(&launch_spec.program);
+        let program = self.resolve_program(&launch_spec.program, &launch_spec.cwd);
         let mut cap_pack = self.build_capabilities_for_run(ctx, port.is_some())?;
 
         let job = JobObjectGuard::create()?;

@@ -452,9 +452,9 @@
       "cancelled": "已取消"
     },
     "unsupported": {
-      "title": "该仓库暂不在 v0.1 支持范围内",
+      "title": "该仓库暂不在当前自动装配支持范围内",
       "blockersLabel": "检测到的限制项",
-      "hint": "v0.1 专注支持轻量级 Tier 1 Web 与 Tier 1.5 Python 桌面 GUI 应用。"
+      "hint": "Fictil 支持 Web、Python 桌面 GUI、Go/Rust/C++/.NET/Tauri/Wails 源码编译项目与免提权便携 .exe；如为 Electron 或需独立数据库服务的应用，可直接使用其绿色 .exe 导入。"
     },
     "secretsPrompt": {
       "title": "需要配置应用密钥或开启 BYOK 代理",

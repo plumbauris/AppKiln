@@ -189,8 +189,9 @@ pub fn scan_workspace(workspace_dir: &Path) -> Result<ScanReport, AgentError> {
         });
     }
 
-    // Native desktop shells (Tauri, Electron, Wails) remain blocked for auto-onboarding
-    // even when `package.json` also lists React/Svelte/Vite/Express dependencies for UI.
+    // Native desktop shells that require a bundled Chromium host runtime (Electron) remain blocked
+    // even when `package.json` lists React/Svelte/Vite UI dependencies.
+    // Tauri (Rust + WebView2) and Wails (Go + WebView2) are supported via Tier 2 Compiled onboarding.
     if let Some(report) = detect_native_desktop_shell_blockers(
         workspace_dir,
         detected_secrets.clone(),
@@ -326,53 +327,81 @@ fn detect_supported_compiled_project(
     let has_rust = is_safe_regular_file(&workspace_dir.join("Cargo.toml"));
     let has_cmake = is_safe_regular_file(&workspace_dir.join("CMakeLists.txt"));
     let has_dotnet = !root_dotnet_files.is_empty();
+    let has_tauri = has_tauri_markers(workspace_dir);
+    let has_wails = is_safe_regular_file(&workspace_dir.join("wails.json"));
 
-    if !has_go && !has_rust && !has_cmake && !has_dotnet {
+    if !has_go && !has_rust && !has_cmake && !has_dotnet && !has_tauri && !has_wails {
         return None;
+    }
+
+    if has_tauri {
+        stack.insert("tauri".into());
+        stack.insert("rust".into());
+        toolchains.insert("rust".into());
+        if is_safe_regular_file(&workspace_dir.join("package.json")) {
+            toolchains.insert("node".into());
+        }
+        suggested_kind = AppKind::NativeGui;
+    }
+
+    if has_wails {
+        stack.insert("wails".into());
+        stack.insert("go".into());
+        toolchains.insert("go".into());
+        if is_safe_regular_file(&workspace_dir.join("package.json"))
+            || is_safe_regular_file(&workspace_dir.join("frontend").join("package.json"))
+        {
+            toolchains.insert("node".into());
+        }
+        suggested_kind = AppKind::NativeGui;
     }
 
     if has_go {
         stack.insert("go".into());
         toolchains.insert("go".into());
-        let go_mod = read_text_capped(&workspace_dir.join("go.mod"), MAX_TEXT_READ_BYTES)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let main_go = read_text_capped(&workspace_dir.join("main.go"), MAX_TEXT_READ_BYTES)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if go_mod.contains("gin-gonic")
-            || go_mod.contains("labstack/echo")
-            || go_mod.contains("gofiber/fiber")
-            || go_mod.contains("go-chi/chi")
-            || main_go.contains("net/http")
-            || main_go.contains("listenandserve")
-        {
-            suggested_kind = AppKind::Web;
+        if !has_wails {
+            let go_mod = read_text_capped(&workspace_dir.join("go.mod"), MAX_TEXT_READ_BYTES)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let main_go = read_text_capped(&workspace_dir.join("main.go"), MAX_TEXT_READ_BYTES)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if go_mod.contains("gin-gonic")
+                || go_mod.contains("labstack/echo")
+                || go_mod.contains("gofiber/fiber")
+                || go_mod.contains("go-chi/chi")
+                || main_go.contains("net/http")
+                || main_go.contains("listenandserve")
+            {
+                suggested_kind = AppKind::Web;
+            }
         }
     }
 
     if has_rust {
         stack.insert("rust".into());
         toolchains.insert("rust".into());
-        let cargo_toml = read_text_capped(&workspace_dir.join("Cargo.toml"), MAX_TEXT_READ_BYTES)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if cargo_toml.contains("axum")
-            || cargo_toml.contains("actix-web")
-            || cargo_toml.contains("rocket")
-            || cargo_toml.contains("warp")
-            || cargo_toml.contains("salvo")
-            || cargo_toml.contains("poem")
-            || cargo_toml.contains("tiny_http")
-        {
-            suggested_kind = AppKind::Web;
-        } else if cargo_toml.contains("eframe")
-            || cargo_toml.contains("egui")
-            || cargo_toml.contains("iced")
-            || cargo_toml.contains("slint")
-            || cargo_toml.contains("fltk")
-        {
-            suggested_kind = AppKind::NativeGui;
+        if !has_tauri {
+            let cargo_toml = read_text_capped(&workspace_dir.join("Cargo.toml"), MAX_TEXT_READ_BYTES)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if cargo_toml.contains("axum")
+                || cargo_toml.contains("actix-web")
+                || cargo_toml.contains("rocket")
+                || cargo_toml.contains("warp")
+                || cargo_toml.contains("salvo")
+                || cargo_toml.contains("poem")
+                || cargo_toml.contains("tiny_http")
+            {
+                suggested_kind = AppKind::Web;
+            } else if cargo_toml.contains("eframe")
+                || cargo_toml.contains("egui")
+                || cargo_toml.contains("iced")
+                || cargo_toml.contains("slint")
+                || cargo_toml.contains("fltk")
+            {
+                suggested_kind = AppKind::NativeGui;
+            }
         }
     }
 
@@ -415,12 +444,15 @@ fn detect_supported_compiled_project(
     }
 
     // Merge explicit frontend stack (e.g. Go/Rust backend + React/Vite frontend -> full-stack Web).
+    // Keep NativeGui for Tauri/Wails desktop shells whose web frontend renders inside the native binary.
     if !explicit_web_stack.is_empty() {
         stack.extend(explicit_web_stack.iter().cloned());
         if is_safe_regular_file(&workspace_dir.join("package.json")) {
             toolchains.insert("node".into());
         }
-        suggested_kind = AppKind::Web;
+        if !has_tauri && !has_wails {
+            suggested_kind = AppKind::Web;
+        }
     }
 
     Some(ScanReport {
@@ -655,27 +687,43 @@ fn read_text_capped(path: &Path, max_bytes: u64) -> Option<String> {
         .map(|s| s.trim_start_matches('\u{feff}').to_string())
 }
 
+fn has_tauri_markers(workspace_dir: &Path) -> bool {
+    if is_safe_regular_file(&workspace_dir.join("src-tauri").join("Cargo.toml"))
+        || is_safe_regular_file(&workspace_dir.join("src-tauri").join("tauri.conf.json"))
+        || is_safe_regular_file(&workspace_dir.join("tauri.conf.json"))
+    {
+        return true;
+    }
+    if let Some(raw) = read_text_capped(&workspace_dir.join("package.json"), MAX_JSON_READ_BYTES) {
+        if let Ok(pkg) = serde_json::from_str::<Value>(&raw) {
+            for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+                if let Some(obj) = pkg.get(section).and_then(Value::as_object) {
+                    if obj.keys().any(|key| {
+                        matches!(
+                            key.to_ascii_lowercase().as_str(),
+                            "@tauri-apps/cli" | "@tauri-apps/api" | "tauri"
+                        )
+                    }) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
+                if scripts.keys().any(|k| k.eq_ignore_ascii_case("tauri")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn detect_native_desktop_shell_blockers(
     workspace_dir: &Path,
     detected_secrets: Vec<SecretRequirement>,
     key_files: Vec<String>,
 ) -> Option<ScanReport> {
-    let mut tauri_markers = BTreeSet::new();
     let mut electron_markers = BTreeSet::new();
-    let mut wails_markers = BTreeSet::new();
-
-    if is_safe_regular_file(&workspace_dir.join("src-tauri").join("Cargo.toml")) {
-        tauri_markers.insert("src-tauri/Cargo.toml".to_string());
-    }
-    if is_safe_regular_file(&workspace_dir.join("src-tauri").join("tauri.conf.json")) {
-        tauri_markers.insert("src-tauri/tauri.conf.json".to_string());
-    }
-    if is_safe_regular_file(&workspace_dir.join("tauri.conf.json")) {
-        tauri_markers.insert("tauri.conf.json".to_string());
-    }
-    if is_safe_regular_file(&workspace_dir.join("wails.json")) {
-        wails_markers.insert("wails.json".to_string());
-    }
 
     if let Some(raw) = read_text_capped(&workspace_dir.join("package.json"), MAX_JSON_READ_BYTES) {
         if let Ok(pkg) = serde_json::from_str::<Value>(&raw) {
@@ -683,12 +731,6 @@ fn detect_native_desktop_shell_blockers(
                 if let Some(obj) = pkg.get(section).and_then(Value::as_object) {
                     for key in obj.keys() {
                         let lower = key.to_ascii_lowercase();
-                        if matches!(
-                            lower.as_str(),
-                            "@tauri-apps/cli" | "@tauri-apps/api" | "tauri"
-                        ) {
-                            tauri_markers.insert(format!("package.json:{key}"));
-                        }
                         if matches!(
                             lower.as_str(),
                             "electron"
@@ -701,34 +743,7 @@ fn detect_native_desktop_shell_blockers(
                     }
                 }
             }
-            if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
-                if scripts.keys().any(|k| k.eq_ignore_ascii_case("tauri")) {
-                    tauri_markers.insert("package.json:scripts.tauri".to_string());
-                }
-            }
         }
-    }
-
-    if !tauri_markers.is_empty() {
-        if is_safe_regular_file(&workspace_dir.join("Cargo.toml")) {
-            tauri_markers.insert("Cargo.toml (Rust toolchain)".to_string());
-        }
-        let blockers: Vec<String> = tauri_markers.into_iter().collect();
-        let summary = blockers.join(", ");
-        return Some(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: format!(
-                    "检测到 Tauri / Rust 原生桌面项目（{summary}），需要本地 Rust 与 MSVC 编译工具链，暂不支持在 v0.1 轻量沙盒中直接运行。"
-                ),
-                reason_en: format!(
-                    "Detected a Tauri / Rust native desktop project ({summary}), which requires a local Rust + MSVC compilation toolchain and is not supported in the v0.1 lightweight sandbox."
-                ),
-                detected_blockers: blockers,
-            },
-            detected_secrets,
-            key_files,
-            required_toolchains: Vec::new(),
-        });
     }
 
     if !electron_markers.is_empty() {
@@ -737,29 +752,10 @@ fn detect_native_desktop_shell_blockers(
         return Some(ScanReport {
             verdict: CompatibilityVerdict::Unsupported {
                 reason_zh: format!(
-                    "检测到 Electron 原生桌面项目（{summary}），依赖 Electron 桌面宿主 API，暂不支持在 Fictil WebView2 / 沙盒中直接运行。"
+                    "检测到 Electron 原生桌面项目（{summary}），依赖内置 Chromium 桌面宿主运行时，暂不支持在 Fictil WebView2 沙盒中直接运行；如有已打包好的绿色 .exe，可直接通过「便携 .exe」导入。"
                 ),
                 reason_en: format!(
-                    "Detected an Electron native desktop project ({summary}), which requires Electron host APIs and is not supported in the Fictil sandbox."
-                ),
-                detected_blockers: blockers,
-            },
-            detected_secrets,
-            key_files,
-            required_toolchains: Vec::new(),
-        });
-    }
-
-    if !wails_markers.is_empty() {
-        let blockers: Vec<String> = wails_markers.into_iter().collect();
-        let summary = blockers.join(", ");
-        return Some(ScanReport {
-            verdict: CompatibilityVerdict::Unsupported {
-                reason_zh: format!(
-                    "检测到 Wails / Go 原生桌面项目（{summary}），依赖 Wails 原生绑定框架，暂不支持自动接管。"
-                ),
-                reason_en: format!(
-                    "Detected a Wails / Go native desktop project ({summary}), which relies on Wails bindings and is not auto-supported."
+                    "Detected an Electron native desktop project ({summary}), which depends on its own bundled Chromium host runtime. If you have a portable .exe release, import it directly via Portable .exe."
                 ),
                 detected_blockers: blockers,
             },

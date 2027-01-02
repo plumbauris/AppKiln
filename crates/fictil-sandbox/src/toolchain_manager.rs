@@ -184,13 +184,6 @@ impl ToolchainManager {
             .cloned()
             .ok_or_else(|| SandboxError::Runtime(format!("unknown toolchain '{id}'")))?;
 
-        if desc.requires_license_acceptance && !license_accepted {
-            return Err(SandboxError::InvalidConfig(format!(
-                "toolchain '{}' requires explicit user acceptance of its official license terms before installation",
-                desc.id
-            )));
-        }
-
         let binary_rel = validate_safe_rel_path(&desc.binary_rel_path)?;
         let expected_version = desc.version.trim();
         if expected_version.is_empty() {
@@ -210,6 +203,13 @@ impl ToolchainManager {
         {
             emit_tc_progress(&progress, desc.id.as_str(), "cached", 0, None);
             return Ok(target_bin);
+        }
+
+        if desc.requires_license_acceptance && !license_accepted {
+            return Err(SandboxError::InvalidConfig(format!(
+                "toolchain '{}' requires explicit user acceptance of its official license terms before installation (open Settings -> Runtimes & Toolchains to accept and install)",
+                desc.id
+            )));
         }
 
         let temp_root = self.root.temp_dir();
