@@ -628,10 +628,17 @@ impl DaemonHandler {
         let parsed: UpdateAppPermissionsParams = serde_json::from_value(normalized_params)
             .map_err(|e| RpcError::invalid_params(format!("invalid permissions payload: {e}")))?;
         let app_id = validate_and_normalize_app_id(&parsed.app_id)?;
-        let (root, _, _, registry, _host_guard) = self.begin_host_op().await?;
+        let (root, settings, _, registry, _host_guard) = self.begin_host_op().await?;
 
         let mut record = self.load_or_synthesize_permissions_record(&root, &registry, &app_id)?;
         if let Some(level) = parsed.isolation_level {
+            if matches!(level, IsolationLevel::HostUser | IsolationLevel::HostAdmin)
+                && !settings.advanced_developer_mode
+            {
+                return Err(RpcError::invalid_request(
+                    "host_user and host_admin modes require enabling Advanced Developer Mode in Settings",
+                ));
+            }
             record.isolation_level = level;
         }
         if let Some(policy) = parsed.network_policy {

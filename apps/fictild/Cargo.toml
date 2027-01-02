@@ -15,6 +15,7 @@ fictil-ipc = { path = "../../crates/fictil-ipc" }
 fictil-sandbox = { path = "../../crates/fictil-sandbox" }
 fictil-snapshot = { path = "../../crates/fictil-snapshot" }
 fictil-window = { path = "../../crates/fictil-window" }
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

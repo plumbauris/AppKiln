@@ -1502,8 +1502,14 @@ pub(crate) fn parse_import_source(params: &Value) -> Result<ImportSource, RpcErr
                 wrap_cli_with_web_shell,
             })
         }
+        "fictil_package" => {
+            let path = required_non_empty_str(params, "path")?;
+            Ok(ImportSource::FictilPackage {
+                path: PathBuf::from(path),
+            })
+        }
         other => Err(RpcError::invalid_params(format!(
-            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', or 'portable_exe'"
+            "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', 'portable_exe', or 'fictil_package'"
         ))),
     }
 }

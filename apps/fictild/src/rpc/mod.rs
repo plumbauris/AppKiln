@@ -2,9 +2,11 @@ mod ai;
 mod apps;
 mod assistant;
 mod companion;
+mod ecosystem;
 pub(crate) mod security;
 mod system;
 mod toolchains;
+mod triggers;
 mod updater;
 mod widgets;
 
@@ -116,6 +118,12 @@ impl DaemonHandler {
             "ensure_toolchain" => self.handle_ensure_toolchain(params).await,
             "uninstall_toolchain" => self.handle_uninstall_toolchain(params).await,
             "inspect_portable_exe" => self.handle_inspect_portable_exe(params).await,
+            "match_triggers" => self.handle_match_triggers(params).await,
+            "invoke_trigger" => self.handle_invoke_trigger(params).await,
+            "export_fictil_package" => self.handle_export_fictil_package(params).await,
+            "inspect_fictil_package" => self.handle_inspect_fictil_package(params).await,
+            "sync_app_upstream" => self.handle_sync_app_upstream(params).await,
+            "create_app_from_prompt" => self.handle_create_app_from_prompt(params).await,
             _ => {
                 let mut state = self.state.lock().await;
                 let res = self.handle_locked(&mut state, method, params);
