@@ -7,7 +7,9 @@ use crate::env::EnvBuilder;
 use crate::job::{post_wm_close_to_pids, JobObjectGuard};
 use crate::port::PortBroker;
 use crate::runtime::{RuntimeCatalog, RuntimeKind, RuntimeManager};
-use crate::toolchain_manager::{resolve_internal_toolchain_program, ToolchainManager};
+use crate::toolchain_manager::{
+    resolve_internal_toolchain_program, MsvcEnvManifest, ToolchainManager,
+};
 use async_trait::async_trait;
 use fictil_core::{FictilRoot, RuntimeSpec, Settings};
 use std::collections::HashMap;
@@ -337,6 +339,20 @@ impl SandboxDriver for WinUserlandSandbox {
             let tc_mgr = ToolchainManager::default_windows_x64(self.root.clone());
             for id in extra_toolchains.keys() {
                 if matches!(id.as_str(), "node" | "python" | "uv" | "pnpm" | "git") {
+                    continue;
+                }
+                if id.eq_ignore_ascii_case("msvc")
+                    && tc_mgr.resolve_installed("msvc").is_none()
+                    && MsvcEnvManifest::detect_host_readonly().is_some()
+                {
+                    if let Some(ref sink) = progress {
+                        sink(ProgressEvent {
+                            runtime: "msvc".into(),
+                            stage: "host_detected".into(),
+                            downloaded_bytes: 0,
+                            total_bytes: None,
+                        });
+                    }
                     continue;
                 }
                 tc_mgr
