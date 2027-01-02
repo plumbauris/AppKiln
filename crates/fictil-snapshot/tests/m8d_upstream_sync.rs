@@ -49,13 +49,20 @@ fn upstream_sync_three_way_merges_cleanly_detects_conflicts_and_exports_patch() 
     fs::write(ws.join("theme.css"), "body { color: black; }\n").unwrap();
 
     let manifest = FictilManifest::sample_web("sync-demo", "Sync Demo");
+    manifest.save(&ws.join("fictil.manifest.json")).unwrap();
     let engine = SnapshotEngine::new(sandbox_dir.clone(), PathBuf::from("git"));
     engine.init_or_sync(&manifest).unwrap();
     engine.commit_snapshot("Initial import").unwrap();
     engine.pin_upstream_ref(None).unwrap();
 
-    // 3. User makes AI customization in `theme.css` -> verify `export_upstream_patch` captures it!
+    // 3. User makes AI customization in `theme.css` AND modifies local `fictil.manifest.json`
+    //    (even though upstream doesn't ship `fictil.manifest.json`, sync must preserve it without conflict!).
     fs::write(ws.join("theme.css"), "body { color: coral; }\n").unwrap();
+    let mut customized_manifest = manifest.clone();
+    customized_manifest.name = "My Custom Sync Demo".into();
+    customized_manifest
+        .save(&ws.join("fictil.manifest.json"))
+        .unwrap();
     engine.commit_snapshot("AI customized theme to coral").unwrap();
 
     let patch = engine
@@ -90,9 +97,14 @@ fn upstream_sync_three_way_merges_cleanly_detects_conflicts_and_exports_patch() 
     assert!(merged.conflict_files.is_empty());
     assert!(merged.changed_files.contains(&"app.txt".to_string()));
     assert!(merged.changed_files.contains(&"CHANGELOG.md".to_string()));
-    // Both upstream v2 AND user's AI theme edit are preserved!
+    // Both upstream v2 AND user's AI theme edit + customized manifest are preserved!
     assert!(fs::read_to_string(ws.join("app.txt")).unwrap().contains("line2-v2-feature"));
     assert!(fs::read_to_string(ws.join("theme.css")).unwrap().contains("coral"));
+    assert!(
+        fs::read_to_string(ws.join("fictil.manifest.json"))
+            .unwrap()
+            .contains("My Custom Sync Demo")
+    );
     assert!(ws.join("CHANGELOG.md").is_file());
 
     // 6. Upstream pushes v3 editing `theme.css` conflicting with user's coral edit -> Conflicts!

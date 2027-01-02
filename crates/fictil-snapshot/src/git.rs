@@ -540,6 +540,8 @@ pub(crate) fn sync_upstream_and_merge(
     clone_cmd
         .args([
             "-c",
+            "core.autocrlf=false",
+            "-c",
             "core.symlinks=false",
             "-c",
             "core.fsmonitor=false",
@@ -590,6 +592,17 @@ pub(crate) fn sync_upstream_and_merge(
         let add_out = child.wait_with_output()?;
         ensure_success(&["add", "(incoming upstream)"], add_out)?;
     }
+
+    // Carry forward `fictil.manifest.json` and any protected `userdata_paths` blobs that
+    // already existed in `refs/fictil/upstream` so Git's 3-way merge treats them as unchanged
+    // by upstream instead of deleting them or reporting spurious modify/delete conflicts.
+    preserve_protected_base_entries(
+        &runner,
+        &engine.history_dir(),
+        &temp_index,
+        &upstream_rev,
+        manifest,
+    )?;
 
     let write_tree_out = runner
         .base_command()
@@ -696,6 +709,73 @@ fn is_reparse_or_symlink_meta(meta: &fs::Metadata) -> bool {
     false
 }
 
+fn is_protected_manifest_or_userdata(rel_str: &str, manifest: &FictilManifest) -> bool {
+    rel_str.eq_ignore_ascii_case("fictil.manifest.json")
+        || manifest
+            .userdata_paths
+            .iter()
+            .any(|pat| matches_userdata_pattern(rel_str, pat))
+}
+
+fn preserve_protected_base_entries(
+    runner: &GitRunner,
+    history_dir: &Path,
+    temp_index: &Path,
+    upstream_rev: &str,
+    manifest: &FictilManifest,
+) -> Result<(), SnapshotError> {
+    let ls_out = runner.run(&["ls-tree", "-r", "-z", upstream_rev])?;
+    let mut index_lines = String::new();
+    for entry in ls_out.stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(tab_pos) = entry.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let header = String::from_utf8_lossy(&entry[..tab_pos]);
+        let rel_path = String::from_utf8_lossy(&entry[tab_pos + 1..]);
+        if !is_protected_manifest_or_userdata(&rel_path, manifest) {
+            continue;
+        }
+        let mut parts = header.split_whitespace();
+        let (Some(mode), Some(obj_type), Some(sha)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if obj_type != "blob" {
+            continue;
+        }
+        // `git update-index --index-info` expects `<mode> <sha>\t<path>\n` (or quoted if needed).
+        index_lines.push_str(mode);
+        index_lines.push(' ');
+        index_lines.push_str(sha);
+        index_lines.push('\t');
+        index_lines.push_str(&rel_path);
+        index_lines.push('\n');
+    }
+
+    if index_lines.is_empty() {
+        return Ok(());
+    }
+
+    let mut update_cmd = runner.base_command();
+    let mut child = update_cmd
+        .arg(format!("--git-dir={}", history_dir.display()))
+        .env("GIT_INDEX_FILE", temp_index)
+        .args(["update-index", "--index-info"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(index_lines.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    ensure_success(&["update-index", "--index-info"], out)?;
+    Ok(())
+}
+
 fn collect_safe_clone_files(
     clone_root: &Path,
     manifest: &FictilManifest,
@@ -736,12 +816,7 @@ fn collect_safe_clone_files(
                     continue;
                 }
                 // Preserve user's `fictil.manifest.json` and declared userdata paths from upstream clobber.
-                if rel_str.eq_ignore_ascii_case("fictil.manifest.json")
-                    || manifest
-                        .userdata_paths
-                        .iter()
-                        .any(|pat| matches_userdata_pattern(&rel_str, pat))
-                {
+                if is_protected_manifest_or_userdata(&rel_str, manifest) {
                     continue;
                 }
                 files.push(rel_str);
