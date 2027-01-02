@@ -1034,9 +1034,21 @@ impl OnboardingOrchestrator {
                 } else {
                     DEFAULT_SETUP_TIMEOUT
                 };
+                let mut step_args = step.args.clone();
+                if ensure_tauri_custom_protocol_feature(
+                    &cwd,
+                    &imported.workspace_dir,
+                    &step.cmd,
+                    &mut step_args,
+                ) {
+                    self.emit(OnboardingEvent::LogLine {
+                        source: format!("setup[{idx}]"),
+                        line: "Detected Tauri release build without custom-protocol; adding --features tauri/custom-protocol so frontendDist is embedded.".into(),
+                    });
+                }
                 let cmd_spec = CommandSpec {
                     program: PathBuf::from(&step.cmd),
-                    args: step.args.clone(),
+                    args: step_args,
                     cwd: cwd.clone(),
                     env: step_env.clone(),
                     timeout: setup_timeout,
@@ -2685,6 +2697,47 @@ fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
         .any(|a| a.to_ascii_lowercase().contains("tauri") || a.to_ascii_lowercase().contains("wails"))
 }
 
+/// For direct `cargo build --release` commands inside a Tauri repository, ensures
+/// `--features tauri/custom-protocol` is passed when `custom-protocol` is not already
+/// specified so Tauri embeds `frontendDist` instead of trying to connect to `devUrl`.
+pub(crate) fn ensure_tauri_custom_protocol_feature(
+    cwd: &Path,
+    workspace_dir: &Path,
+    cmd: &str,
+    args: &mut Vec<String>,
+) -> bool {
+    let stem = Path::new(cmd.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    if stem != "cargo" {
+        return false;
+    }
+    if args.first().map(String::as_str) != Some("build") {
+        return false;
+    }
+    if !args.iter().any(|a| a == "--release" || a == "-r") {
+        return false;
+    }
+    if args.iter().any(|a| a.contains("custom-protocol")) {
+        return false;
+    }
+    let has_tauri_conf = is_safe_regular_file(&cwd.join("tauri.conf.json"))
+        || is_safe_regular_file(&cwd.join("src-tauri").join("tauri.conf.json"))
+        || is_safe_regular_file(&workspace_dir.join("src-tauri").join("tauri.conf.json"));
+    if !has_tauri_conf {
+        return false;
+    }
+    let insert_pos = args
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(args.len());
+    args.insert(insert_pos, "tauri/custom-protocol".into());
+    args.insert(insert_pos, "--features".into());
+    true
+}
+
 pub fn permissions_for_trust_mode(
     mode: OnboardingTrustMode,
     audit: Option<&SecurityAuditReport>,
@@ -2816,7 +2869,7 @@ fn build_system_prompt(app_id: &str) -> String {
          - Detected managed runtimes/toolchains (and host/portable MSVC + Windows SDK when available) are already wired onto PATH/INCLUDE/LIB inside the sandbox. Use `list_files` and `read_file` to inspect files, and call `node`, `pnpm`, `uv`, `cargo`, `rustc`, `rustup`, `go`, `cmake`, `dotnet` directly as single commands instead of probing the filesystem with `powershell -Command \"a; b; c\"`.\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
          - For compiled projects (Go, Rust, Tauri, Wails, C/C++ CMake, .NET): put build steps in manifest.setup and output the final Windows .exe INSIDE the workspace directory (note: CARGO_TARGET_DIR defaults to a temp dir outside workspace, so for Rust/Tauri pass `--target-dir ./target` or `--target-dir ./src-tauri/target`, and for Go pass `-o ./bin/app.exe`), then set start.cmd to that workspace-relative .exe path with kind \"native_gui\" and readiness `{{\"type\":\"window\",\"timeoutSec\":45}}` (or kind \"web\" with 127.0.0.1:{{{{PORT}}}} for HTTP servers).\n\
-         - For Tauri v2 projects on Windows: in `manifest.setup`, run frontend install (`pnpm install`), frontend build (`pnpm build`), and release Rust build (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target` — `--release` automatically embeds `frontendDist` so no dev server is needed). Determine the exact `.exe` filename from `mainBinaryName` in `src-tauri/tauri.conf.json` (or `[package].name` in `src-tauri/Cargo.toml`), e.g. `./src-tauri/target/release/<binary>.exe`, and set `start.cmd` to that path with `kind: \"native_gui\"`.\n\
+         - For Tauri v2 projects on Windows: in `manifest.setup`, run frontend install (`pnpm install`), frontend build (`pnpm build`), and release Rust build (`cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target` — `--features tauri/custom-protocol` is REQUIRED so Tauri embeds `frontendDist` instead of opening `devUrl` localhost:1420). Determine the exact `.exe` filename from `mainBinaryName` in `src-tauri/tauri.conf.json` (or `[package].name` in `src-tauri/Cargo.toml`), e.g. `./src-tauri/target/release/<binary>.exe`, and set `start.cmd` to that path with `kind: \"native_gui\"`.\n\
          - Never read, write, or ask for secret/.env values; reference only environment variable names in requiredSecrets.\n\
          - Make minimal, surgical edits via patch_file/write_file and do not leave background server processes running."
     )
@@ -3256,5 +3309,30 @@ mod tests {
         assert_eq!(standard_perms.isolation_level, IsolationLevel::AppContainer);
         assert_eq!(standard_perms.network_policy, NetworkPolicy::Allowlist);
         assert_eq!(standard_perms.allowed_domains, vec!["api.example.com"]);
+    }
+
+    #[test]
+    fn ensure_tauri_custom_protocol_feature_appends_only_when_missing_in_tauri_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        let tauri_dir = ws.join("src-tauri");
+        fs::create_dir_all(&tauri_dir).unwrap();
+        fs::write(tauri_dir.join("tauri.conf.json"), "{}").unwrap();
+
+        let mut args = vec![
+            "build".into(),
+            "--release".into(),
+            "--manifest-path".into(),
+            "src-tauri/Cargo.toml".into(),
+        ];
+        assert!(ensure_tauri_custom_protocol_feature(&ws, &ws, "cargo", &mut args));
+        assert!(args.windows(2).any(|w| w == ["--features", "tauri/custom-protocol"]));
+
+        // Idempotent when already present.
+        assert!(!ensure_tauri_custom_protocol_feature(&ws, &ws, "cargo", &mut args));
+
+        // Debug builds stay untouched.
+        let mut debug_args = vec!["build".into()];
+        assert!(!ensure_tauri_custom_protocol_feature(&ws, &ws, "cargo", &mut debug_args));
     }
 }
