@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use fictil_core::{FictilManifest, GrantedFolder, RuntimeSpec, Settings};
+use fictil_core::{FictilManifest, FolderAccessMode, GrantedFolder, RuntimeSpec, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -191,6 +191,22 @@ pub trait SandboxDriver: Send + Sync {
         _app_id: &str,
         _grants: &[GrantedFolder],
     ) -> Result<(), SandboxError> {
+        Ok(())
+    }
+
+    /// Grants an ephemeral single-file ACL (e.g. for Pill context triggers) that is
+    /// automatically revoked when the app stops or its sandbox is destroyed.
+    async fn grant_ephemeral_file(
+        &self,
+        _app_id: &str,
+        path: &Path,
+        _mode: FolderAccessMode,
+    ) -> Result<PathBuf, SandboxError> {
+        Ok(path.to_path_buf())
+    }
+
+    /// Revokes all ephemeral single-file ACLs previously issued to `app_id`.
+    async fn revoke_ephemeral_files(&self, _app_id: &str) -> Result<(), SandboxError> {
         Ok(())
     }
 }

@@ -42,7 +42,7 @@ use windows::Win32::Security::Isolation::{
 };
 use windows::Win32::Security::{
     CreateWellKnownSid, FreeSid, WinCapabilityInternetClientSid,
-    WinCapabilityPrivateNetworkClientServerSid, ACL, DACL_SECURITY_INFORMATION,
+    WinCapabilityPrivateNetworkClientServerSid, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
     PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, WELL_KNOWN_SID_TYPE,
 };
@@ -407,6 +407,170 @@ pub fn validate_grantable_host_folder(
     Ok(strip_verbatim_prefix(&canon))
 }
 
+/// Validates that `raw_path` is a safe, non-symlink regular local host file eligible
+/// for an ephemeral single-file AppContainer ACL grant (e.g. Pill drag-drop trigger).
+/// Blocks UNC paths, symlinks/reparse points, sensitive OS/credential roots, Fictil
+/// metadata, and sensitive secret/key filenames (`.env`, `*.dpapi`, `*.pem`, `*.key`).
+pub fn validate_grantable_host_file(
+    root: &FictilRoot,
+    raw_path: &str,
+) -> Result<PathBuf, SandboxError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(SandboxError::InvalidConfig(
+            "granted file path must not be empty".into(),
+        ));
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(SandboxError::InvalidConfig(format!(
+            "UNC/network file paths cannot be granted to AppContainer: {trimmed:?}"
+        )));
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err(SandboxError::InvalidConfig(format!(
+            "granted file path must be an absolute local file: {trimmed:?}"
+        )));
+    }
+
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        SandboxError::InvalidConfig(format!("granted file is not accessible ({trimmed}): {e}"))
+    })?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(SandboxError::InvalidConfig(format!(
+            "granted file must not be a symlink or NTFS reparse point: {trimmed:?}"
+        )));
+    }
+    if !meta.is_file() {
+        return Err(SandboxError::InvalidConfig(format!(
+            "granted file path must be a regular file: {trimmed:?}"
+        )));
+    }
+
+    let parent = path.parent().ok_or_else(|| {
+        SandboxError::InvalidConfig(format!("granted file has no parent directory: {trimmed:?}"))
+    })?;
+    let parent_meta = fs::symlink_metadata(parent).map_err(|e| {
+        SandboxError::InvalidConfig(format!("granted file parent is not accessible: {e}"))
+    })?;
+    if is_reparse_or_symlink(&parent_meta) {
+        return Err(SandboxError::InvalidConfig(format!(
+            "granted file parent must not be a symlink or reparse point: {trimmed:?}"
+        )));
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_ascii_lowercase();
+    let is_secret_file = file_name == ".env"
+        || (file_name.starts_with(".env.")
+            && !matches!(
+                file_name.as_str(),
+                ".env.example" | ".env.template" | ".env.sample"
+            ))
+        || file_name == "secrets.dpapi"
+        || file_name.ends_with(".dpapi")
+        || file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".pfx")
+        || file_name.ends_with(".p12")
+        || matches!(
+            file_name.as_str(),
+            "id_rsa" | "id_ed25519" | "id_ecdsa" | "cookies" | "login data" | "web data"
+        );
+    if is_secret_file {
+        return Err(SandboxError::InvalidConfig(format!(
+            "granting secret, credential, or private key file is forbidden: {trimmed:?}"
+        )));
+    }
+
+    let canon = fs::canonicalize(path).map_err(|e| {
+        SandboxError::InvalidConfig(format!("failed to canonicalize granted file: {e}"))
+    })?;
+    let canon_key = normalize_win_path_key(&canon);
+
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut blocked_prefixes: Vec<String> = vec![normalize_win_path_key(Path::new(&system_root))];
+    for env_key in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Ok(val) = std::env::var(env_key) {
+            if !val.trim().is_empty() {
+                blocked_prefixes.push(normalize_win_path_key(Path::new(&val)));
+            }
+        }
+    }
+    if let Ok(canon_root) = fs::canonicalize(root.root()) {
+        let root_key = normalize_win_path_key(&canon_root);
+        if path_is_same_or_under(&canon_key, &format!("{root_key}\\config"))
+            || path_is_same_or_under(&canon_key, &format!("{root_key}\\sandboxes"))
+        {
+            return Err(SandboxError::InvalidConfig(format!(
+                "granting Fictil internal config or sandbox file is forbidden: {trimmed:?}"
+            )));
+        }
+    }
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        let up_key = normalize_win_path_key(Path::new(&user_profile));
+        for sensitive in [".ssh", ".aws", ".gnupg", ".kube", ".azure", ".docker", ".gitconfig"] {
+            blocked_prefixes.push(format!("{up_key}\\{sensitive}"));
+        }
+    }
+
+    let temp_key = fs::canonicalize(std::env::temp_dir())
+        .ok()
+        .map(|p| normalize_win_path_key(&p));
+    let is_inside_temp = temp_key
+        .as_deref()
+        .is_some_and(|tk| path_is_same_or_under(&canon_key, tk));
+
+    if !is_inside_temp {
+        for prefix in &blocked_prefixes {
+            if path_is_same_or_under(&canon_key, prefix) {
+                return Err(SandboxError::InvalidConfig(format!(
+                    "granting file inside protected system or credential directory is forbidden: {trimmed:?}"
+                )));
+            }
+        }
+    }
+
+    Ok(strip_verbatim_prefix(&canon))
+}
+
+/// Validates `raw_path` and grants an ephemeral single-file NTFS ACE to `app_id`'s
+/// AppContainer SID (without exposing sibling files in the parent folder).
+pub fn grant_ephemeral_single_file_acl(
+    root: &FictilRoot,
+    app_id: &str,
+    raw_path: &str,
+    mode: FolderAccessMode,
+) -> Result<PathBuf, SandboxError> {
+    let safe_path = validate_grantable_host_file(root, raw_path)?;
+    let (_, sid) = ensure_appcontainer_profile(app_id)?;
+    let _ = revoke_path_acl(&safe_path, sid.as_psid());
+    grant_path_acl(&safe_path, sid.as_psid(), mode, false)?;
+    Ok(safe_path)
+}
+
+/// Revokes an ephemeral single-file NTFS ACE from `app_id`'s AppContainer SID.
+pub fn revoke_ephemeral_single_file_acl(app_id: &str, path: &Path) -> Result<(), SandboxError> {
+    let profile_name = appcontainer_profile_name(app_id)?;
+    let wide_name = to_wide_null(&profile_name, "appcontainer profile name")?;
+    let Ok(psid) = (unsafe { DeriveAppContainerSidFromAppContainerName(PCWSTR(wide_name.as_ptr())) })
+    else {
+        return Ok(());
+    };
+    let owned = OwnedAppContainerSid(psid);
+    revoke_path_acl(path, owned.as_psid())
+}
+
 /// Applies an inheritable NTFS DACL ACE granting `sid` access to `path`.
 pub(crate) fn grant_path_acl(
     path: &Path,
@@ -470,10 +634,15 @@ fn modify_path_dacl(
         )));
     }
 
+    let inheritance = if path.is_dir() {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        NO_INHERITANCE
+    };
     let ea = EXPLICIT_ACCESS_W {
         grfAccessPermissions: access_permissions,
         grfAccessMode: access_mode,
-        grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: null_mut(),
             MultipleTrusteeOperation: Default::default(),
@@ -542,7 +711,9 @@ pub struct WinAppContainerSandbox {
     settings: Arc<RwLock<Settings>>,
     runtime_manager: RuntimeManager,
     active_jobs: Arc<Mutex<HashMap<SandboxHandleId, JobObjectGuard>>>,
+    handle_app_ids: Arc<Mutex<HashMap<SandboxHandleId, String>>>,
     tracked_grants: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
+    ephemeral_file_grants: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
 }
 
 impl WinAppContainerSandbox {
@@ -557,7 +728,21 @@ impl WinAppContainerSandbox {
             settings: Arc::new(RwLock::new(settings)),
             runtime_manager,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
+            handle_app_ids: Arc::new(Mutex::new(HashMap::new())),
             tracked_grants: Arc::new(Mutex::new(HashMap::new())),
+            ephemeral_file_grants: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn cleanup_ephemeral_grants_for_app(&self, app_id: &str) {
+        let paths = self
+            .ephemeral_file_grants
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(app_id)
+            .unwrap_or_default();
+        for path in paths {
+            let _ = revoke_ephemeral_single_file_acl(app_id, &path);
         }
     }
 
@@ -735,7 +920,33 @@ impl SandboxDriver for WinAppContainerSandbox {
                 }
             }
         }
+        self.cleanup_ephemeral_grants_for_app(app_id);
         delete_appcontainer_profile(app_id)
+    }
+
+    async fn grant_ephemeral_file(
+        &self,
+        app_id: &str,
+        path: &Path,
+        mode: FolderAccessMode,
+    ) -> Result<PathBuf, SandboxError> {
+        let safe_path =
+            grant_ephemeral_single_file_acl(&self.root, app_id, &path.to_string_lossy(), mode)?;
+        let key = normalize_win_path_key(&safe_path);
+        let mut map = self
+            .ephemeral_file_grants
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = map.entry(app_id.to_string()).or_default();
+        if !list.iter().any(|p| normalize_win_path_key(p) == key) {
+            list.push(safe_path.clone());
+        }
+        Ok(safe_path)
+    }
+
+    async fn revoke_ephemeral_files(&self, app_id: &str) -> Result<(), SandboxError> {
+        self.cleanup_ephemeral_grants_for_app(app_id);
+        Ok(())
     }
 
     async fn apply_folder_grants(
@@ -894,6 +1105,10 @@ impl SandboxDriver for WinAppContainerSandbox {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(handle_id.clone(), job);
+        self.handle_app_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(handle_id.clone(), ctx.app_id.clone());
 
         Ok(RunningSandboxHandle {
             id: handle_id,
@@ -922,7 +1137,24 @@ impl SandboxDriver for WinAppContainerSandbox {
             jobs.remove(handle_id)
                 .ok_or_else(|| SandboxError::NotFound(handle_id.to_string()))?
         };
-        job.terminate_tree()
+        let app_id = self
+            .handle_app_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(handle_id);
+        let res = job.terminate_tree();
+        if let Some(aid) = app_id {
+            let still_active = self
+                .handle_app_ids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+                .any(|v| v == &aid);
+            if !still_active {
+                self.cleanup_ephemeral_grants_for_app(&aid);
+            }
+        }
+        res
     }
 
     async fn graceful_stop(
@@ -938,6 +1170,14 @@ impl SandboxDriver for WinAppContainerSandbox {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 jobs.remove(handle_id);
+                if let Some(aid) = self
+                    .handle_app_ids
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(handle_id)
+                {
+                    self.cleanup_ephemeral_grants_for_app(&aid);
+                }
                 return Ok(());
             }
             let posted = post_wm_close_to_pids(&pids);
@@ -952,6 +1192,14 @@ impl SandboxDriver for WinAppContainerSandbox {
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             jobs.remove(handle_id);
+                            if let Some(aid) = self
+                                .handle_app_ids
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(handle_id)
+                            {
+                                self.cleanup_ephemeral_grants_for_app(&aid);
+                            }
                             return Ok(());
                         }
                         Err(SandboxError::NotFound(_)) => return Ok(()),

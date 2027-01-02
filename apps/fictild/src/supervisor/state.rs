@@ -6,7 +6,7 @@ use fictil_gateway::{
     GatewayError, GatewayServer, NetworkAuditSink, UpstreamTarget,
 };
 use fictil_sandbox::{
-    SandboxDriver, SandboxDriverRegistry, SandboxHandleId, WinAppContainerSandbox,
+    HostToolSandbox, SandboxDriver, SandboxDriverRegistry, SandboxHandleId, WinAppContainerSandbox,
     WinUserlandSandbox, DRIVER_ID_WIN_APPCONTAINER, DRIVER_ID_WIN_USERLAND,
 };
 use serde::{Deserialize, Serialize};
@@ -356,6 +356,10 @@ impl ManagedAppSupervisor {
                     driver.root().clone(),
                     driver.current_settings(),
                 )));
+                reg.register(Arc::new(HostToolSandbox::new(
+                    driver.root().clone(),
+                    driver.current_settings(),
+                )));
                 reg
             }
             None => SandboxDriverRegistry::new(),
@@ -416,6 +420,10 @@ impl ManagedAppSupervisor {
         self.gateway.set_inherit_system_proxy(inherit_proxy);
         let registry = SandboxDriverRegistry::with_win_userland(Arc::clone(&driver));
         registry.register(Arc::new(WinAppContainerSandbox::new(
+            driver.root().clone(),
+            driver.current_settings(),
+        )));
+        registry.register(Arc::new(HostToolSandbox::new(
             driver.root().clone(),
             driver.current_settings(),
         )));

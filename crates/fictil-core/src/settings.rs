@@ -768,6 +768,9 @@ pub struct Settings {
     pub auto_update_enabled: bool,
     pub update_channel: UpdateChannel,
     pub skipped_update_version: Option<String>,
+    /// Gates high-risk host-tool modes (`host_user` / `host_admin`). Hidden and disabled by default.
+    #[serde(default)]
+    pub advanced_developer_mode: bool,
 }
 
 impl Default for Settings {
@@ -792,6 +795,7 @@ impl Default for Settings {
             auto_update_enabled: true,
             update_channel: UpdateChannel::Stable,
             skipped_update_version: None,
+            advanced_developer_mode: false,
         }
     }
 }

@@ -1,6 +1,7 @@
 pub mod driver;
 pub mod env;
 pub mod guard_client;
+pub mod host_tool;
 pub mod job;
 pub mod port;
 pub mod registry;
@@ -23,6 +24,7 @@ pub use guard_client::{
     FictilGuardClient, GuardPolicySpec, GuardStatus, FICTIL_GUARD_PIPE_NAME,
     FICTIL_GUARD_SERVICE_NAME,
 };
+pub use host_tool::HostToolSandbox;
 pub use job::{is_pid_alive, post_wm_close_to_pids, JobObjectGuard, SpawnedChild};
 pub use port::PortBroker;
 pub use registry::{
@@ -41,7 +43,8 @@ pub use toolchain_manager::{
 };
 pub use win_appcontainer::{
     appcontainer_profile_name, delete_appcontainer_profile, derive_appcontainer_sid_string,
-    validate_grantable_host_folder, AppContainerProfileInfo, WinAppContainerSandbox,
-    APPCONTAINER_PROFILE_PREFIX,
+    grant_ephemeral_single_file_acl, revoke_ephemeral_single_file_acl,
+    validate_grantable_host_file, validate_grantable_host_folder, AppContainerProfileInfo,
+    WinAppContainerSandbox, APPCONTAINER_PROFILE_PREFIX,
 };
 pub use win_userland::{strip_ansi_escapes, WinUserlandSandbox};
