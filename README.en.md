@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Version](https://img.shields.io/badge/Stable-v0.4.0-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/Stable-v0.4.1-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.4.1)
 
 [简体中文](./README.md) | **English**
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **Current Stable `v0.4.0` (Windows AppContainer L2 isolation & FictilGuard WFP + built-in multi-language toolchains & Tauri/Rust/Go/C++/portable `.exe` hosting + context triggers, zero-secret `.fictil` recipes, and 3-way upstream sync with auto-rebuild).** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/Fictil/releases), or switch between Stable / Preview channels under Settings → About. See [CHANGELOG.md](./CHANGELOG.md) for full details.
+> **Current Stable `v0.4.1` (Windows AppContainer L2 isolation & FictilGuard WFP + built-in multi-language toolchains & Tauri/Rust/Go/C++/portable `.exe` hosting + context triggers, zero-secret `.fictil` recipes, 3-way upstream sync with auto-rebuild, branded NSIS installer, and seamless passive in-place updates).** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/Fictil/releases), or switch between Stable / Preview channels under Settings → About. See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
 ## What Is Fictil?
 

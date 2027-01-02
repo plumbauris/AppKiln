@@ -3,6 +3,34 @@
 All notable changes to **Fictil（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
 
+## [0.4.1] - 2027-01-02
+
+### 中文摘要
+
+Fictil v0.4.1 体验与安装升级修复版——完善 NSIS 安装包品牌图标、实现应用内免重复选目录的原地静默升级，并优化更新说明与设置信息架构：
+
+- **NSIS 安装包品牌图标与无感原地升级**：
+  - 为安装程序与卸载程序完整配置 Fictil 品牌图标（`installerIcon` / `uninstallerIcon`）、右上角暖陶顶栏位图（`nsis-header.bmp`，`150×57`）与欢迎/完成页侧栏位图（`nsis-sidebar.bmp`，`164×314`），彻底替换默认 NSIS 地球图标。
+  - 禁用冗余的启动前语言选择弹窗（`displayLanguageSelector: false`），按 Windows 系统语言自动匹配简体中文 / 英文。
+  - 应用内「立即安装」改为传递 `/P /UPDATE /R`（并自动携带当前安装路径 `/D=<dir>`），跳过欢迎、许可、重选目录与完成页，直接显示轻量进度条原地覆盖升级并自动重启 Studio。
+  - 守护进程启动时自动继承旧版 `%LOCALAPPDATA%\AppKiln\bootstrap.json` 的本地数据目录并迁移至 `Fictil\bootstrap.json`，从旧版 `AppKiln` 升级后无需重新选择数据目录。
+- **更新说明 Markdown 渲染与设置页目录归位**：
+  - 更新日志区域改用安全语义化 React Markdown 渲染（零 `innerHTML`），正确展示标题、加粗、行内代码标签与两级嵌套列表，按当前语言自动筛选「中文摘要 / English Summary」并剔除文末冗余 SHA-256 块。
+  - 将「本地数据目录（`FictilRoot`）」统一迁至「设置 → 运行时与存储」顶部（集中提供路径展示、复制与打开文件夹），并移除「关于」与「高级」页中的重复入口。
+
+### English Summary
+
+Fictil v0.4.1 installer, updater, and settings polish release—shipping full Fictil NSIS branding, seamless passive in-place updates, and cleaner release notes & settings organization:
+
+- **NSIS Installer Branding & Seamless In-Place Updates**:
+  - Wired Fictil's `installerIcon`, `uninstallerIcon`, right-aligned header bitmap (`nsis-header.bmp`, `150×57`), and warm-clay sidebar bitmap (`nsis-sidebar.bmp`, `164×314`), replacing the default NSIS globe artwork.
+  - Disabled the redundant pre-wizard language selector (`displayLanguageSelector: false`) so NSIS automatically matches the Windows OS language (Simplified Chinese / English).
+  - Updated in-app **Install Now** to launch NSIS with `/P /UPDATE /R` (plus `/D=<install_dir>` when running from an installed folder), bypassing directory re-selection and wizard prompts to update in place and relaunch Studio automatically.
+  - Added automatic legacy `%LOCALAPPDATA%\AppKiln\bootstrap.json` → `Fictil\bootstrap.json` migration on daemon startup so upgrading from `AppKiln` preserves your existing data directory without re-running onboarding.
+- **Formatted Release Notes & Unified Data Directory Placement**:
+  - Rendered GitHub Release notes as safe semantic React Markdown (zero `innerHTML`) with headings, bold, inline code pills, and 2-level nested lists, automatically selecting the active locale's summary and stripping trailing SHA-256 blocks.
+  - Consolidated **Local data directory (`FictilRoot`)** at the top of **Settings → Runtimes & Storage** (with Copy & Open folder actions) and removed duplicate entries from About and Advanced.
+
 ## [0.4.0] - 2027-01-02
 
 ### 中文摘要

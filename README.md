@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系统要求与安全边界)
-[![Version](https://img.shields.io/badge/Stable-v0.4.0-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/Stable-v0.4.1-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.4.1)
 
 **简体中文** | [English](./README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **当前正式版 `v0.4.0`（Windows AppContainer L2 强隔离与 FictilGuard WFP 网络护盾 + 全内置多语言工具链与 Tauri/Rust/Go/C++/便携 `.exe` 托管 + 上下文直达、零隐私 `.fictil` 配方包与上游三方合并自动重编）。** 可直接从 [GitHub Releases](https://github.com/plumbauris/Fictil/releases) 下载当前用户版 NSIS 安装包，或在应用内「设置 → 关于」切换正式版 / 预览版渠道自动更新。完整演进见 [更新日志](./CHANGELOG.md)。
+> **当前正式版 `v0.4.1`（AppContainer L2 强隔离与 FictilGuard WFP 网络护盾 + 全内置多语言工具链与 Tauri/Rust/Go/C++/便携 `.exe` 托管 + 上下文直达、零隐私 `.fictil` 配方包、上游三方合并自动重编，以及全新品牌 NSIS 安装包与无感原地升级）。** 可直接从 [GitHub Releases](https://github.com/plumbauris/Fictil/releases) 下载当前用户版 NSIS 安装包，或在应用内「设置 → 关于」切换正式版 / 预览版渠道自动更新。完整演进见 [更新日志](./CHANGELOG.md)。
 
 ## 什么是 Fictil（软陶）？
 

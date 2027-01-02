@@ -94,7 +94,7 @@ export function buildDiagnosticsSummary(
 ): string {
   const appName = input.appMeta?.appName ?? "Fictil";
   const version =
-    input.appMeta?.version ?? input.updateState?.currentVersion ?? "0.4.0";
+    input.appMeta?.version ?? input.updateState?.currentVersion ?? "0.4.1";
   const channel =
     input.updateState?.channel ?? input.settings.updateChannel ?? "stable";
   const autoUpdate =
