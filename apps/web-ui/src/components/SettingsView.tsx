@@ -39,6 +39,7 @@ import {
   installFictilGuard,
   launchM0DemoWindow,
   listToolchains,
+  openFictilRootDir,
   pickFolder,
   refreshWallpaperTheme,
   saveSettings,
@@ -166,6 +167,7 @@ export function SettingsView({
   const [launchingDemo, setLaunchingDemo] = useState(false);
   const [launchDemoResult, setLaunchDemoResult] = useState<LaunchDemoResult | null>(null);
   const [copiedField, setCopiedField] = useState<"root" | "pac" | null>(null);
+  const [openingRootDir, setOpeningRootDir] = useState(false);
   const [guardStatus, setGuardStatus] = useState<GuardStatus | null>(null);
   const [guardBusy, setGuardBusy] = useState(false);
 
@@ -756,6 +758,23 @@ export function SettingsView({
     } finally {
       if (mountedRef.current) {
         setLaunchingDemo(false);
+      }
+    }
+  }
+
+  async function handleOpenFictilRootDir() {
+    if (!status.fictil_root || openingRootDir) return;
+    setActionError(null);
+    setOpeningRootDir(true);
+    try {
+      await openFictilRootDir();
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOpeningRootDir(false);
       }
     }
   }
@@ -1593,6 +1612,78 @@ export function SettingsView({
           {/* Section 4: Runtimes & Storage */}
           {activeSection === "runtimes" && (
             <div className="space-y-5">
+              {/* Local Data Directory (FictilRoot) */}
+              <section className="fictil-surface-elevated space-y-3 rounded-2xl p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <FolderIcon
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--fictil-accent)" }}
+                      />
+                      <h2 className="text-sm font-semibold">
+                        {t("dashboard.rootCardTitle")}
+                      </h2>
+                    </div>
+                    <p
+                      className="text-xs leading-relaxed"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("dashboard.rootHint")}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!status.fictil_root}
+                      aria-label={
+                        copiedField === "root"
+                          ? `${t("common.copied")} ${t("dashboard.rootCardTitle")}`
+                          : `${t("common.copy")} ${t("dashboard.rootCardTitle")}`
+                      }
+                      onClick={() => void handleCopy(status.fictil_root ?? "", "root")}
+                      className="fictil-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                      style={
+                        copiedField === "root"
+                          ? { color: "var(--fictil-sage)" }
+                          : undefined
+                      }
+                    >
+                      {copiedField === "root" ? (
+                        <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <CopyIcon />
+                      )}
+                      <span>
+                        {copiedField === "root" ? t("common.copied") : t("common.copy")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!status.fictil_root || openingRootDir}
+                      onClick={() => void handleOpenFictilRootDir()}
+                      className="fictil-glass-btn inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <FolderIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("dashboard.openDataDir")}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <p
+                  className="font-mono-tech break-all rounded-xl px-3 py-2 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: status.fictil_root
+                      ? "var(--fictil-ink)"
+                      : "var(--fictil-ink-muted)",
+                  }}
+                >
+                  {status.fictil_root ?? t("dashboard.rootUnconfigured")}
+                </p>
+              </section>
+
               <section className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -2049,8 +2140,8 @@ export function SettingsView({
           {/* Section 5: Advanced & Diagnostics */}
           {activeSection === "advanced" && (
             <div className="space-y-4">
-              {/* 3-card diagnostic overview grid */}
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+              {/* 2-card diagnostic overview grid */}
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 <section className="fictil-surface-elevated rounded-2xl p-4">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold">{t("dashboard.daemonCardTitle")}</h2>
@@ -2143,53 +2234,6 @@ export function SettingsView({
                       </dd>
                     </div>
                   </dl>
-                </section>
-
-                <section className="fictil-surface-elevated rounded-2xl p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <FolderIcon
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--fictil-accent)" }}
-                      />
-                      <h2 className="truncate text-sm font-semibold">{t("dashboard.rootCardTitle")}</h2>
-                    </div>
-                    {status.fictil_root && (
-                      <button
-                        type="button"
-                        aria-label={
-                          copiedField === "root"
-                            ? `${t("common.copied")} ${t("dashboard.rootCardTitle")}`
-                            : `${t("common.copy")} ${t("dashboard.rootCardTitle")}`
-                        }
-                        onClick={() => void handleCopy(status.fictil_root ?? "", "root")}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium"
-                        style={{
-                          color:
-                            copiedField === "root" ? "var(--fictil-sage)" : "var(--fictil-accent)",
-                        }}
-                      >
-                        {copiedField === "root" ? (
-                          <CheckIcon className="h-3 w-3" />
-                        ) : (
-                          <CopyIcon />
-                        )}
-                        {copiedField === "root" ? t("common.copied") : t("common.copy")}
-                      </button>
-                    )}
-                  </div>
-                  <p
-                    className="font-mono-tech mt-3 break-all rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    style={{ backgroundColor: "var(--fictil-surface-muted)" }}
-                  >
-                    {status.fictil_root ?? "—"}
-                  </p>
-                  <p
-                    className="mt-2 text-[11px] leading-relaxed"
-                    style={{ color: "var(--fictil-ink-muted)" }}
-                  >
-                    {t("dashboard.rootHint")}
-                  </p>
                 </section>
               </div>
 

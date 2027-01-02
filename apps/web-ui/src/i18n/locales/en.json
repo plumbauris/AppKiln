@@ -118,8 +118,10 @@
     "gatewayCardTitle": "Gateway (fictil-gateway)",
     "portLabel": "Port",
     "pacLabel": "PAC URL",
-    "rootCardTitle": "Sandbox root (FictilRoot)",
-    "rootHint": "Runtimes, package stores, registry.db, and app sandboxes live under this directory.",
+    "rootCardTitle": "Local data directory (FictilRoot)",
+    "rootHint": "Runtimes, toolchains, package stores, registry.db, and app sandboxes live under this directory.",
+    "rootUnconfigured": "Not configured",
+    "openDataDir": "Open data folder",
     "verifyCard": {
       "badge": "Self-Check",
       "title": "Sandbox Self-Check Window",
@@ -1311,14 +1313,11 @@
     },
     "resources": {
       "title": "Project & resources",
-      "subtitle": "Browse source code, release notes, report issues, or open your local data directory.",
+      "subtitle": "Browse source code, release notes, or report an issue.",
       "repo": "GitHub repository",
       "releases": "Changelog / Releases",
       "issues": "Report an issue / Issues",
-      "license": "Open-source license ({{license}})",
-      "dataDirLabel": "Local data directory (FictilRoot)",
-      "dataDirUnconfigured": "Not configured",
-      "openDataDir": "Open data folder"
+      "license": "Open-source license ({{license}})"
     }
   },
   "widgets": {

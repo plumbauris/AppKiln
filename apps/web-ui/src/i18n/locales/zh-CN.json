@@ -118,8 +118,10 @@
     "gatewayCardTitle": "本地网关 (fictil-gateway)",
     "portLabel": "监听端口",
     "pacLabel": "PAC 路由地址",
-    "rootCardTitle": "沙盒根目录 (FictilRoot)",
-    "rootHint": "所有运行时、缓存、注册表与沙盒工作区均隔离在此路径下。",
+    "rootCardTitle": "本地数据目录 (FictilRoot)",
+    "rootHint": "所有运行时、工具链、缓存、注册表与沙盒应用均隔离在此路径下。",
+    "rootUnconfigured": "尚未配置",
+    "openDataDir": "打开数据目录",
     "verifyCard": {
       "badge": "沙盒自检",
       "title": "沙盒环境自检窗口",
@@ -1311,14 +1313,11 @@
     },
     "resources": {
       "title": "项目与资源",
-      "subtitle": "查阅源码、发行说明、提交问题反馈或快速访问本地数据目录。",
+      "subtitle": "查阅源码、发行说明或提交问题反馈。",
       "repo": "GitHub 仓库",
       "releases": "更新日志 / Releases",
       "issues": "问题反馈 / Issues",
-      "license": "开源许可（{{license}}）",
-      "dataDirLabel": "本地数据目录 (FictilRoot)",
-      "dataDirUnconfigured": "尚未配置",
-      "openDataDir": "打开数据目录"
+      "license": "开源许可（{{license}}）"
     }
   },
   "widgets": {

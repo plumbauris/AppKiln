@@ -5,7 +5,10 @@ import {
   buildDiagnosticsSummary,
   formatByteProgress,
   hasActionableUpdate,
+  parseInlineMarkdown,
+  parseReleaseNotes,
   parseRunningAppsInstallError,
+  selectLocalizedReleaseNotes,
   shouldPollUpdateState,
 } from "../lib/about";
 import type { SettingsSection } from "../lib/homeView";
@@ -435,5 +438,82 @@ describe("about, updateBanner, and mirror preset i18n parity", () => {
 
     expect(en.dashboard.prefs.global).toBe("Global");
     expect(en.dashboard.prefs.china).toBe("China Mirrors");
+  });
+});
+
+describe("release notes localization and safe Markdown parsing", () => {
+  const sampleBilingualRelease = [
+    "### 中文摘要",
+    "",
+    "Fictil 首个 **预览版**，落地 **M6 桌面小组件（Widget Mode）**：",
+    "",
+    "- **单进程共享宿主（`fictil-runner --mode widget-host`）**：",
+    "  - 合并共享 `WebContext` 降低常驻内存。",
+    "  - 支持 [GitHub Releases](https://github.com/plumbauris/Fictil/releases) 自动更新。",
+    "",
+    "### English Summary",
+    "",
+    "Fictil's first **Preview** build introducing **M6 Desktop Widgets**:",
+    "",
+    "- **Shared Widget Host (`fictil-runner --mode widget-host`)**:",
+    "  - Pools `WebContext` to reduce RAM usage.",
+    "",
+    "---",
+    "",
+    "### Checksums (SHA-256)",
+    "",
+    "```text",
+    "deadbeef1234567890  Fictil_0.4.0_x64-setup.exe",
+    "```",
+  ].join("\n");
+
+  it("selects only the matching locale section and strips trailing SHA-256 checksums", () => {
+    const zh = selectLocalizedReleaseNotes(sampleBilingualRelease, "zh-CN");
+    expect(zh).toContain("单进程共享宿主");
+    expect(zh).not.toContain("中文摘要");
+    expect(zh).not.toContain("English Summary");
+    expect(zh).not.toContain("deadbeef1234567890");
+
+    const enText = selectLocalizedReleaseNotes(sampleBilingualRelease, "en");
+    expect(enText).toContain("Shared Widget Host");
+    expect(enText).not.toContain("English Summary");
+    expect(enText).not.toContain("单进程共享宿主");
+    expect(enText).not.toContain("deadbeef1234567890");
+  });
+
+  it("parses nested bold + inline code, links, and 2-level nested bullet lists", () => {
+    const blocks = parseReleaseNotes(sampleBilingualRelease, "zh-CN");
+    expect(blocks.length).toBe(2);
+    expect(blocks[0].kind).toBe("paragraph");
+    expect(blocks[1].kind).toBe("list");
+
+    if (blocks[1].kind === "list") {
+      expect(blocks[1].ordered).toBe(false);
+      expect(blocks[1].items).toHaveLength(1);
+      const topItem = blocks[1].items[0];
+      expect(topItem.inlines[0]).toEqual({
+        kind: "strong",
+        children: [
+          { kind: "text", text: "单进程共享宿主（" },
+          { kind: "code", text: "fictil-runner --mode widget-host" },
+          { kind: "text", text: "）" },
+        ],
+      });
+      expect(topItem.children).toHaveLength(2);
+      expect(topItem.children[1].inlines).toEqual([
+        { kind: "text", text: "支持 GitHub Releases 自动更新。" },
+      ]);
+    }
+  });
+
+  it("handles inline code, bold, and raw angle brackets safely as plain tokens", () => {
+    const tokens = parseInlineMarkdown("Run `<script>alert(1)</script>` with **bold**.");
+    expect(tokens).toEqual([
+      { kind: "text", text: "Run " },
+      { kind: "code", text: "<script>alert(1)</script>" },
+      { kind: "text", text: " with " },
+      { kind: "strong", children: [{ kind: "text", text: "bold" }] },
+      { kind: "text", text: "." },
+    ]);
   });
 });

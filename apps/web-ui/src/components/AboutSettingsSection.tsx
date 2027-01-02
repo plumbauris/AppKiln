@@ -14,8 +14,10 @@ import {
 import {
   buildDiagnosticsSummary,
   formatByteProgress,
+  parseReleaseNotes,
   parseRunningAppsInstallError,
 } from "../lib/about";
+import type { ReleaseNoteInline } from "../lib/about";
 import {
   cancelUpdateDownload,
   checkForUpdates,
@@ -25,7 +27,6 @@ import {
   installDownloadedUpdate,
   isDesktopRuntime,
   openExternalUrl,
-  openFictilRootDir,
   revealUpdateInstaller,
   saveSettings,
   skipUpdateVersion,
@@ -89,6 +90,134 @@ function formatTimestamp(
   } catch {
     return iso;
   }
+}
+
+function renderInlineTokens(
+  tokens: readonly ReleaseNoteInline[],
+  keyPrefix: string,
+) {
+  return tokens.map((token, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    if (token.kind === "code") {
+      return (
+        <code
+          key={key}
+          className="font-mono-tech mx-0.5 rounded px-1.5 py-0.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--fictil-surface-muted)",
+            color: "var(--fictil-ink)",
+          }}
+        >
+          {token.text}
+        </code>
+      );
+    }
+    if (token.kind === "strong") {
+      return (
+        <strong
+          key={key}
+          className="font-semibold"
+          style={{ color: "var(--fictil-ink)" }}
+        >
+          {renderInlineTokens(token.children, key)}
+        </strong>
+      );
+    }
+    return <span key={key}>{token.text}</span>;
+  });
+}
+
+function ReleaseNotesContent({
+  notes,
+  locale,
+  emptyLabel,
+}: {
+  notes: string;
+  locale: "zh-CN" | "en";
+  emptyLabel: string;
+}) {
+  const blocks = parseReleaseNotes(notes, locale);
+  if (blocks.length === 0) {
+    return (
+      <p className="text-xs" style={{ color: "var(--fictil-ink-muted)" }}>
+        {emptyLabel}
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5 text-xs leading-relaxed">
+      {blocks.map((block, idx) => {
+        const key = `rn-${idx}`;
+        if (block.kind === "heading") {
+          const HeadingTag = block.level <= 2 ? "h3" : "h4";
+          return (
+            <HeadingTag
+              key={key}
+              className="pt-1 text-xs font-bold first:pt-0"
+              style={{ color: "var(--fictil-ink)" }}
+            >
+              {renderInlineTokens(block.inlines, key)}
+            </HeadingTag>
+          );
+        }
+        if (block.kind === "code") {
+          return (
+            <pre
+              key={key}
+              className="font-mono-tech overflow-x-auto rounded-lg p-2.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--fictil-surface-muted)",
+                color: "var(--fictil-ink)",
+              }}
+            >
+              <code>{block.text}</code>
+            </pre>
+          );
+        }
+        if (block.kind === "list") {
+          const ListTag = block.ordered ? "ol" : "ul";
+          return (
+            <ListTag
+              key={key}
+              className={`space-y-1.5 pl-4 ${
+                block.ordered ? "list-decimal" : "list-disc"
+              }`}
+            >
+              {block.items.map((item, itemIdx) => {
+                const itemKey = `${key}-i${itemIdx}`;
+                return (
+                  <li key={itemKey} className="space-y-1">
+                    <div>{renderInlineTokens(item.inlines, itemKey)}</div>
+                    {item.children.length > 0 && (
+                      <ul
+                        className="list-[circle] space-y-1 pl-4 text-[11.5px]"
+                        style={{ color: "var(--fictil-ink-muted)" }}
+                      >
+                        {item.children.map((child, childIdx) => {
+                          const childKey = `${itemKey}-c${childIdx}`;
+                          return (
+                            <li key={childKey}>
+                              {renderInlineTokens(child.inlines, childKey)}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </ListTag>
+          );
+        }
+        return (
+          <p key={key} style={{ color: "var(--fictil-ink)" }}>
+            {renderInlineTokens(block.inlines, key)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 export function AboutSettingsSection({
@@ -421,22 +550,6 @@ export function AboutSettingsSection({
     setBusyAction("link");
     try {
       await openExternalUrl(url);
-    } catch (err) {
-      if (mountedRef.current) {
-        setLocalError(extractErrorMessage(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setBusyAction((cur) => (cur === "link" ? null : cur));
-      }
-    }
-  }
-
-  async function handleOpenDataDir() {
-    setLocalError(null);
-    setBusyAction("link");
-    try {
-      await openFictilRootDir();
     } catch (err) {
       if (mountedRef.current) {
         setLocalError(extractErrorMessage(err));
@@ -824,15 +937,18 @@ export function AboutSettingsSection({
               </div>
 
               <div
-                className="fictil-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border p-3.5 text-xs leading-relaxed"
+                className="fictil-scroll max-h-64 overflow-y-auto break-words rounded-xl border p-4"
                 style={{
                   borderColor: "var(--fictil-border)",
                   backgroundColor: "var(--fictil-surface)",
                   color: "var(--fictil-ink)",
                 }}
               >
-                {availableRelease.notes.trim() ||
-                  t("about.updates.emptyNotes")}
+                <ReleaseNotesContent
+                  notes={availableRelease.notes}
+                  locale={locale}
+                  emptyLabel={t("about.updates.emptyNotes")}
+                />
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1156,7 +1272,7 @@ export function AboutSettingsSection({
         </div>
       </section>
 
-      {/* Card 3: Project Links & Local Data Directory */}
+      {/* Card 3: Project Links */}
       <section className="fictil-surface-elevated space-y-4 rounded-2xl p-5">
         <div>
           <h2 className="text-sm font-semibold">{t("about.resources.title")}</h2>
@@ -1191,36 +1307,6 @@ export function AboutSettingsSection({
               <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />
             </button>
           ))}
-        </div>
-
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"
-          style={{ borderColor: "var(--fictil-border)" }}
-        >
-          <div className="min-w-0 flex-1 space-y-1">
-            <p
-              className="text-xs font-semibold"
-              style={{ color: "var(--fictil-ink)" }}
-            >
-              {t("about.resources.dataDirLabel")}
-            </p>
-            <p
-              className="font-mono-tech truncate text-xs"
-              style={{ color: "var(--fictil-ink-muted)" }}
-              title={status.fictil_root ?? undefined}
-            >
-              {status.fictil_root ?? t("about.resources.dataDirUnconfigured")}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={!status.fictil_root || busyAction === "link"}
-            onClick={() => void handleOpenDataDir()}
-            className="fictil-glass-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-          >
-            <FolderIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>{t("about.resources.openDataDir")}</span>
-          </button>
         </div>
       </section>
     </div>
