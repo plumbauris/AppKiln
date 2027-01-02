@@ -1,5 +1,6 @@
 use crate::error::AgentError;
 use crate::policy::{is_reparse_or_symlink, normalize_win_segment};
+use crate::recipe_pkg::{extract_fictil_package_to_dir, validate_fictil_package_file};
 use crate::recipes::{find_curated_recipe, CuratedRecipeInfo};
 use fictil_core::manifest::{MANIFEST_SCHEMA_URL, MANIFEST_SCHEMA_VERSION};
 use fictil_core::{
@@ -47,6 +48,9 @@ pub enum ImportSource {
         path: PathBuf,
         #[serde(default)]
         wrap_cli_with_web_shell: bool,
+    },
+    FictilPackage {
+        path: PathBuf,
     },
 }
 
@@ -317,6 +321,10 @@ pub async fn import_source_with_options(
             let pe_meta = validate_portable_exe_path(path)?;
             (None, None, None, Some(pe_meta))
         }
+        ImportSource::FictilPackage { path } => {
+            validate_fictil_package_file(path)?;
+            (None, None, None, None)
+        }
     };
 
     root.ensure_layout()
@@ -442,6 +450,32 @@ pub async fn import_source_with_options(
                 &sandbox_dir,
                 &workspace_dir,
             )?;
+            (app_name, meta)
+        }
+        ImportSource::FictilPackage { path } => {
+            let (pkg_meta, mut manifest) =
+                extract_fictil_package_to_dir(path, &sandbox_dir, Some(&app_id))?;
+            let app_name = trimmed_preferred.unwrap_or_else(|| {
+                if pkg_meta.app_name.trim().is_empty() {
+                    derive_name_from_zip_path(path, &app_id)
+                } else {
+                    pkg_meta.app_name.clone()
+                }
+            });
+            let meta = SourceMeta {
+                source_type: "fictil_package".into(),
+                url: pkg_meta.upstream_url.clone(),
+                imported_at,
+            };
+            manifest.id = app_id.clone();
+            manifest.name = app_name.clone();
+            manifest.window.title = app_name.clone();
+            manifest.source = meta.clone();
+            manifest
+                .save(&workspace_dir.join("fictil.manifest.json"))
+                .map_err(|e| {
+                    AgentError::ToolExecution(format!("failed saving package manifest: {e}"))
+                })?;
             (app_name, meta)
         }
     };

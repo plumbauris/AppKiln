@@ -6,6 +6,7 @@ pub mod importer;
 pub mod onboarding;
 pub mod policy;
 pub mod provider;
+pub mod recipe_pkg;
 pub mod recipes;
 pub mod scanner;
 pub mod security_audit;
@@ -43,6 +44,11 @@ pub use provider::{
     suggested_models_for_cli, ChatMessage, CliAuthStatus, ContentPart, FetchedModelInfo,
     LlmProvider, LlmRequest, LlmResponse, LlmStreamEvent, LocalCliStatus, Role, StreamSink,
     TokenUsage, ToolCall, ToolDefinition, ToolResult,
+};
+pub use recipe_pkg::{
+    export_fictil_package, inspect_fictil_package, select_starter_for_prompt,
+    FictilPackageExportReport, FictilPackageInspectReport, FictilPackageMeta, PromptStarterPlan,
+    PromptSurfaceHint, FICTIL_PACKAGE_FORMAT_VERSION,
 };
 pub use recipes::{
     find_curated_recipe, list_curated_recipes, parse_catalog_json, CuratedRecipeInfo,
