@@ -360,8 +360,11 @@ export function OnboardingDrawer({
 
       <div ref={bodyRef} className="fictil-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
         <div className="shrink-0 space-y-4">
-        {/* Step Progress Indicator */}
-        <ol className="grid grid-cols-4 gap-1.5" aria-label={t("onboarding.title")}>
+        {/* Step Progress Indicator (frameless horizontal stepper) */}
+        <ol
+          className="grid grid-cols-4 gap-y-3 py-1 sm:grid-cols-8"
+          aria-label={t("onboarding.title")}
+        >
           {STEP_SEQUENCE.map((step, idx) => {
             const isErrorStep =
               (phaseKey === "unsupported" && idx === 0) ||
@@ -371,44 +374,75 @@ export function OnboardingDrawer({
               (activeStepIdx > idx && activeStepIdx !== -1) ||
               (failedStepIdx !== -1 && idx < failedStepIdx);
             const current = activeStepIdx === idx && phaseKey !== "ready";
+            const leftLineColor = isErrorStep
+              ? "var(--fictil-danger)"
+              : done || current
+                ? "var(--fictil-sage)"
+                : "var(--fictil-border)";
+            const rightLineColor = done
+              ? "var(--fictil-sage)"
+              : "var(--fictil-border)";
             return (
               <li
                 key={step}
                 aria-current={current || isErrorStep ? "step" : undefined}
-                className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-center"
-                style={{
-                  backgroundColor: isErrorStep
-                    ? "var(--fictil-danger-soft)"
-                    : current
-                      ? "var(--fictil-accent-soft)"
-                      : done
-                        ? "var(--fictil-sage-soft)"
-                        : "var(--fictil-surface-muted)",
-                }}
+                className="relative flex flex-col items-center text-center"
               >
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-0 right-1/2 top-[11px] h-[1.5px] ${
+                      idx === 4 ? "hidden sm:block" : ""
+                    }`}
+                    style={{ backgroundColor: leftLineColor }}
+                  />
+                )}
+                {idx < STEP_SEQUENCE.length - 1 && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-1/2 right-0 top-[11px] h-[1.5px] ${
+                      idx === 3 ? "hidden sm:block" : ""
+                    }`}
+                    style={{ backgroundColor: rightLineColor }}
+                  />
+                )}
                 <span
-                  className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold"
-                  style={{
-                    backgroundColor: isErrorStep
-                      ? "var(--fictil-danger)"
+                  className="relative z-10 flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition"
+                  style={
+                    isErrorStep
+                      ? {
+                          backgroundColor: "var(--fictil-danger)",
+                          color: "var(--fictil-danger-ink)",
+                          boxShadow: "0 0 0 3px var(--fictil-danger-soft)",
+                        }
                       : current
-                        ? "var(--fictil-accent)"
+                        ? {
+                            backgroundColor: "var(--fictil-accent)",
+                            color: "var(--fictil-accent-ink)",
+                            boxShadow: "0 0 0 3px var(--fictil-accent-soft)",
+                          }
                         : done
-                          ? "var(--fictil-sage)"
-                          : "var(--fictil-surface)",
-                    color: isErrorStep
-                      ? "var(--fictil-danger-ink)"
-                      : current
-                        ? "var(--fictil-accent-ink)"
-                        : done
-                          ? "var(--fictil-surface)"
-                          : "var(--fictil-ink-muted)",
-                  }}
+                          ? {
+                              backgroundColor: "var(--fictil-sage)",
+                              color: "var(--fictil-surface)",
+                            }
+                          : {
+                              backgroundColor: "var(--fictil-surface)",
+                              border: "1.5px solid var(--fictil-border-strong)",
+                              color: "var(--fictil-ink-muted)",
+                            }
+                  }
                 >
                   {done ? <CheckIcon className="h-3 w-3" /> : idx + 1}
                 </span>
                 <span
-                  className="text-[10px] font-medium leading-tight"
+                  className={`mt-1.5 px-0.5 text-[11px] leading-tight ${
+                    current || isErrorStep
+                      ? "font-semibold"
+                      : done
+                        ? "font-medium"
+                        : "font-normal"
+                  }`}
                   style={{
                     color: isErrorStep
                       ? "var(--fictil-danger)"
