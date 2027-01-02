@@ -308,7 +308,9 @@
     "subtitle": "Pick a source and Fictil will scan compatibility and assemble dependencies inside an isolated sandbox.",
     "tablistLabel": "Import source mode",
     "tabs": {
+      "prompt": "Create with AI",
       "recipe": "Curated Recipes",
+      "fictil_package": ".fictil Recipe",
       "git": "GitHub / Git",
       "local_dir": "Local Folder",
       "zip": "ZIP Archive",
@@ -367,6 +369,8 @@
       "invalid_path_chars": "Path must not contain '<', '>', ':', '\"', '|', '?', or '*'.",
       "not_zip": "Select a file ending in .zip.",
       "not_exe": "Select a Windows executable ending in .exe.",
+      "not_fictil_package": "Select a file ending in .fictil.",
+      "empty_prompt": "Describe the app or desktop widget you want to create.",
       "empty_template": "Select a built-in template first.",
       "empty_recipe": "Select a curated recipe first."
     },
@@ -391,6 +395,42 @@
       "defaultIsolationNote": "Defaults to AppContainer L2 + Offline isolation and uses WM_CLOSE for graceful shutdown.",
       "wrapCliLabel": "Generate malleable Web GUI shell for CLI tool",
       "wrapCliHint": "Generates a zero-shell-interpolation (shell=false) local Web UI ready to launch immediately and customizable with AI."
+    },
+    "prompt": {
+      "title": "Describe your tool in one sentence",
+      "hint": "No coding jargon needed. Fictil picks the lightest isolated starter and immediately opens the AI Companion Workshop to mold it for you.",
+      "inputLabel": "What would you like to build?",
+      "placeholder": "e.g., Build a minimal desktop Pomodoro widget with 25/5 focus timers and daily stats",
+      "surfaceLabel": "Display Surface",
+      "surfaces": {
+        "auto": "Auto Detect",
+        "autoDesc": "Automatically selects a standalone window or desktop widget",
+        "web_window": "Standalone Window",
+        "web_windowDesc": "Standard app window for forms, dashboards, and batch tools",
+        "desktop_widget": "Desktop Widget",
+        "desktop_widgetDesc": "Lightweight translucent widget pinned to your desktop or floating on top"
+      },
+      "examplesLabel": "Try an example",
+      "examples": {
+        "pomodoro": "Minimal desktop Pomodoro widget with 25m focus timer and daily counter",
+        "notes": "Warm frosted sticky-notes desktop widget with quick checklist and pin toggle",
+        "converter": "Offline JSON formatter and timestamp converter with dark theme"
+      },
+      "submit": "Create & Open AI Workshop",
+      "submitting": "Initializing isolated sandbox…"
+    },
+    "fictilPackage": {
+      "pathLabel": ".fictil recipe package path",
+      "pathPlaceholder": "D:\\Recipes\\my-tool.fictil",
+      "pathHint": "Contains only reproducible recipe metadata and workspace source — zero secrets, zero local databases, zero machine paths. Audited offline before import.",
+      "browseBtn": "Choose .fictil",
+      "inspecting": "Auditing recipe package offline…",
+      "inspectionTitle": "Recipe Package Security Preview",
+      "fileCount": "{{count}} source file(s)",
+      "hasPatchBadge": "Includes custom patch",
+      "widgetBadge": "Widget ready",
+      "domainsTitle": "Detected potential outbound domains",
+      "offlineClean": "No suspicious outbound patterns detected. Starts in AppContainer L2 + Offline mode."
     }
   },
   "onboarding": {
@@ -1240,7 +1280,17 @@
         "userland_compat": "Compatibility Sandbox (Userland)",
         "userland_compatDesc": "Isolates app data via environment redirection and gateway routing. Used for compatibility or web apps when FictilGuard is not installed.",
         "host_user": "Host User Access",
-        "host_admin": "Host Administrator Access"
+        "host_userDesc": "Advanced: Runs directly with your host user permissions for system utilities (no AppContainer sandbox; supervised by Job Object).",
+        "host_admin": "Host Administrator Access",
+        "host_adminDesc": "Advanced High-Risk: Launches via explicit Windows UAC elevation prompt (never elevates silently; zero sandbox isolation)."
+      },
+      "hostConfirm": {
+        "title": "Confirm Unsandboxed Host-Tool Mode?",
+        "bodyUser": "Host User mode disables Windows AppContainer isolation, granting this app the same file access as your user account. Enable only for trusted local system tools.",
+        "bodyAdmin": "Host Administrator mode requests Windows UAC elevation. Fictil cannot sandbox or block destructive system, registry, or disk actions. Enable only for fully trusted software!",
+        "checkbox": "I understand this disables sandbox protection and fully trust this application",
+        "confirm": "Enable Host-Tool Mode",
+        "cancel": "Keep Safe Sandbox"
       },
       "degradedBanner": "FictilGuard network shield is not installed, so this web app runs in Compatibility Sandbox + Gateway/WebView2 filtering. Enable the optional shield for kernel-enforced AppContainer isolation.",
       "filesSection": "File Access",
@@ -1313,6 +1363,44 @@
       "blockAlways": "Block Always",
       "dismiss": "Dismiss",
       "actionsAvailableAnnouncement": "Blocked {{app}} from connecting to {{host}}. Actions available."
+    },
+    "devMode": {
+      "title": "Advanced Developer & Host-Tool Mode",
+      "subtitle": "Off by default. When enabled, unlocks Host User (host_user) and explicit UAC Administrator (host_admin) isolation modes inside each app's Permissions & Security modal for trusted system utilities.",
+      "toggleLabel": "Enable Advanced Developer Mode (unlocks Host-Tool modes)",
+      "warningNote": "Stored strictly in machine-local settings and never synced. Regular apps continue to default to AppContainer L2 isolation."
+    }
+  },
+  "ecosystem": {
+    "actions": {
+      "exportPackage": "Export .fictil Recipe",
+      "syncUpstream": "Sync Upstream"
+    },
+    "exportSuccess": "Exported zero-secret recipe \"{{name}}\" ({{files}} files, {{size}}, secrets & local data stripped): {{path}}",
+    "syncUpToDate": "\"{{name}}\" is already up to date with upstream.",
+    "syncMerged": "Three-way merge succeeded for \"{{name}}\" ({{count}} file(s) updated) while preserving your customizations and pre-merge snapshot.",
+    "syncConflicts": "Upstream sync for \"{{name}}\" found {{count}} conflict(s) (safety snapshot preserved; resolve in AI Companion or roll back): {{files}}",
+    "syncOpenCompanion": "Resolve in AI Workshop",
+    "promptCreatedBanner": "Created \"{{name}}\" — opening AI Companion Workshop with your prompt…",
+    "dismiss": "Dismiss",
+    "triggers": {
+      "peekClipboard": "Peek Clipboard",
+      "peeking": "Checking…",
+      "sectionTitle": "Context Quick-Match",
+      "clearContext": "Clear",
+      "fileSingleAclNote": "Ephemeral single-file read-only ACL — sibling files stay invisible",
+      "clipboardNote": "Passes clipboard snapshot into the app's sandbox inbox on demand",
+      "dropActiveTitle": "Drop files to match installed apps",
+      "dropActiveHint": "Grants ephemeral read-only ACL to the dropped file only, revoked on exit",
+      "noMatchNotice": "No installed app declares a trigger for this context yet (configure triggers in manifest).",
+      "invokedSuccess": "Delivered context safely to \"{{app}}\" and launched.",
+      "matchKinds": {
+        "file_extension": "File",
+        "regex": "Pattern",
+        "clipboard_image": "Image",
+        "clipboard_text": "Text"
+      },
+      "openWith": "Open"
     }
   }
 }

@@ -454,6 +454,10 @@ export function SettingsView({
     void runPrefUpdate(() => saveSettings({ autoTileCompanion: checked }));
   }
 
+  function handleAdvancedDevModeToggle(checked: boolean) {
+    void runPrefUpdate(() => saveSettings({ advancedDeveloperMode: checked }));
+  }
+
   const commitPillHotkey = useCallback(
     (hotkey: string) => {
       const normalized = normalizePillHotkeyInput(hotkey);
@@ -2204,6 +2208,46 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
+              </section>
+
+              {/* Advanced Developer Mode (Host-Tool Mode Gate) */}
+              <section className="fictil-surface-elevated rounded-2xl p-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="max-w-2xl">
+                    <h2 className="text-sm font-semibold">
+                      {t("security.devMode.title")}
+                    </h2>
+                    <p
+                      className="mt-1 text-xs leading-relaxed"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("security.devMode.subtitle")}
+                    </p>
+                  </div>
+                  <label className="flex min-h-9 shrink-0 cursor-pointer items-center gap-2.5 text-xs font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.advancedDeveloperMode)}
+                      disabled={savingPrefs}
+                      onChange={(e) =>
+                        handleAdvancedDevModeToggle(e.target.checked)
+                      }
+                      className="fictil-switch"
+                      {...SWITCH_ATTRS}
+                    />
+                    <span>{t("security.devMode.toggleLabel")}</span>
+                  </label>
+                </div>
+                <p
+                  className="mt-2.5 rounded-xl border px-3 py-2 text-[11px] leading-relaxed"
+                  style={{
+                    borderColor: "var(--fictil-border)",
+                    backgroundColor: "var(--fictil-surface-muted)",
+                    color: "var(--fictil-ink-muted)",
+                  }}
+                >
+                  {t("security.devMode.warningNote")}
+                </p>
               </section>
 
               {/* Sandbox Self-Check Card */}

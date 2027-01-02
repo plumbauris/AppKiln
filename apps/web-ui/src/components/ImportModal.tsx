@@ -9,39 +9,75 @@ import {
   FolderIcon,
   GlobeIcon,
   LayersIcon,
+  PackageIcon,
   RefreshIcon,
   ShieldKeyIcon,
   SparkIcon,
 } from "./Icons";
 import { StageOverlay } from "./StageOverlay";
 import {
+  createAppFromPrompt,
   extractErrorMessage,
   filterRecipesByCategory,
   formatToolchainBytes,
   importSource,
+  inspectFictilPackage,
   inspectPortableExe,
   listRecipes,
   listTemplates,
   pickExeFile,
+  pickFictilPackageFile,
   validateImportSource,
 } from "../lib/fictilApi";
 import type {
+  AuditRiskLevel,
   BuiltinTemplateInfo,
+  CreateFromPromptResult,
   CuratedRecipeInfo,
+  FictilPackageInspectReport,
   ImportSourceType,
   ImportValidationError,
   PeMetadata,
+  PromptSurfaceHint,
   RecipeCategory,
 } from "../lib/fictilApi";
 
-const TAB_ORDER: readonly ImportSourceType[] = [
+export type ImportModalTab = "prompt" | ImportSourceType;
+
+const TAB_ORDER: readonly ImportModalTab[] = [
+  "prompt",
   "recipe",
+  "fictil_package",
   "git",
   "local_dir",
   "zip",
   "portable_exe",
   "template",
 ] as const;
+
+const PROMPT_SURFACE_ORDER: readonly PromptSurfaceHint[] = [
+  "auto",
+  "desktop_widget",
+  "web_window",
+] as const;
+
+const PKG_RISK_STYLES: Record<
+  AuditRiskLevel,
+  { backgroundColor: string; color: string }
+> = {
+  green: {
+    backgroundColor: "var(--fictil-sage-soft)",
+    color: "var(--fictil-sage)",
+  },
+  yellow: {
+    backgroundColor: "var(--fictil-amber-soft)",
+    color: "var(--fictil-amber)",
+  },
+  red: {
+    backgroundColor: "var(--fictil-danger-soft)",
+    color: "var(--fictil-danger)",
+  },
+};
 
 const SWITCH_ATTRS = { switch: "" } as Record<string, string>;
 
@@ -55,9 +91,10 @@ const RECIPE_CATEGORY_ORDER: readonly (RecipeCategory | "all")[] = [
 
 interface ImportModalProps {
   open: boolean;
-  initialTab?: ImportSourceType;
+  initialTab?: ImportModalTab;
   onClose: () => void;
   onImported: (jobId: string, appId: string) => void;
+  onCreatedFromPrompt?: (result: CreateFromPromptResult) => void;
 }
 
 export function ImportModal({
@@ -65,13 +102,14 @@ export function ImportModal({
   initialTab,
   onClose,
   onImported,
+  onCreatedFromPrompt,
 }: ImportModalProps) {
   const { t, i18n } = useTranslation();
   const isEn = i18n.language === "en";
 
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const tabRefs = useRef<Partial<Record<ImportSourceType, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<ImportModalTab, HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const recipesReqSeqRef = useRef(0);
@@ -79,12 +117,24 @@ export function ImportModal({
 
   openRef.current = open;
 
-  const [tab, setTab] = useState<ImportSourceType>("recipe");
+  const [tab, setTab] = useState<ImportModalTab>("prompt");
   const [recipeCategory, setRecipeCategory] = useState<RecipeCategory | "all">("all");
   const recipeCategoryRef = useRef<RecipeCategory | "all">(recipeCategory);
   recipeCategoryRef.current = recipeCategory;
 
+  const [promptText, setPromptText] = useState("");
+  const [promptSurface, setPromptSurface] = useState<PromptSurfaceHint>("auto");
+  const [promptEmptyErr, setPromptEmptyErr] = useState(false);
+
   const [recipeId, setRecipeId] = useState("");
+  const [pkgPath, setPkgPath] = useState("");
+  const [pkgInspect, setPkgInspect] = useState<FictilPackageInspectReport | null>(
+    null,
+  );
+  const [pkgInspecting, setPkgInspecting] = useState(false);
+  const [pkgError, setPkgError] = useState<string | null>(null);
+  const pkgReqSeqRef = useRef(0);
+
   const [gitUrl, setGitUrl] = useState("");
   const [localDir, setLocalDir] = useState("");
   const [zipPath, setZipPath] = useState("");
@@ -135,6 +185,12 @@ export function ImportModal({
   }, [submitting]);
 
   const titleId = useId();
+  const promptInputId = useId();
+  const promptHintId = useId();
+  const promptErrId = useId();
+  const pkgInputId = useId();
+  const pkgHintId = useId();
+  const pkgErrId = useId();
   const recipeHintId = useId();
   const recipeErrId = useId();
   const gitInputId = useId();
@@ -150,6 +206,49 @@ export function ImportModal({
   const exeHintId = useId();
   const exeErrId = useId();
   const nameInputId = useId();
+
+  const runPkgInspect = useCallback(async (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed || !trimmed.toLowerCase().endsWith(".fictil")) {
+      setPkgInspect(null);
+      setPkgError(null);
+      return;
+    }
+    const seq = ++pkgReqSeqRef.current;
+    setPkgInspecting(true);
+    setPkgError(null);
+    try {
+      const report = await inspectFictilPackage(trimmed);
+      if (mountedRef.current && seq === pkgReqSeqRef.current) {
+        setPkgInspect(report);
+      }
+    } catch (err) {
+      if (mountedRef.current && seq === pkgReqSeqRef.current) {
+        setPkgInspect(null);
+        setPkgError(extractErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current && seq === pkgReqSeqRef.current) {
+        setPkgInspecting(false);
+      }
+    }
+  }, []);
+
+  const handleBrowsePkg = useCallback(async () => {
+    try {
+      const picked = await pickFictilPackageFile();
+      if (picked && mountedRef.current) {
+        setPkgPath(picked);
+        setFieldError(null);
+        setSubmitError(null);
+        void runPkgInspect(picked);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setPkgError(extractErrorMessage(err));
+      }
+    }
+  }, [runPkgInspect]);
 
   const runPeInspect = useCallback(async (targetPath: string) => {
     const trimmed = targetPath.trim();
@@ -285,9 +384,10 @@ export function ImportModal({
     };
   }, [open, templates.length]);
 
-  function selectTab(next: ImportSourceType) {
+  function selectTab(next: ImportModalTab) {
     setTab(next);
     setFieldError(null);
+    setPromptEmptyErr(false);
     setSubmitError(null);
     tabRefs.current[next]?.scrollIntoView?.({
       block: "nearest",
@@ -307,7 +407,7 @@ export function ImportModal({
     if (fieldError) setFieldError(null);
   }
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, current: ImportSourceType) {
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, current: ImportModalTab) {
     const idx = TAB_ORDER.indexOf(current);
     let nextIdx = -1;
     if (event.key === "ArrowRight") nextIdx = (idx + 1) % TAB_ORDER.length;
@@ -324,8 +424,12 @@ export function ImportModal({
 
   function currentRawValue(): string {
     switch (tab) {
+      case "prompt":
+        return promptText;
       case "recipe":
         return recipeId;
+      case "fictil_package":
+        return pkgPath;
       case "git":
         return gitUrl;
       case "local_dir":
@@ -342,6 +446,38 @@ export function ImportModal({
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setSubmitError(null);
+
+    if (tab === "prompt") {
+      const trimmedPrompt = promptText.trim();
+      if (!trimmedPrompt) {
+        setPromptEmptyErr(true);
+        return;
+      }
+      setPromptEmptyErr(false);
+      setSubmitting(true);
+      try {
+        const result = await createAppFromPrompt({
+          prompt: trimmedPrompt,
+          targetSurface: promptSurface,
+          name: customName.trim() || undefined,
+        });
+        if (!mountedRef.current) return;
+        setPromptText("");
+        setCustomName("");
+        if (!openRef.current) return;
+        onClose();
+        onCreatedFromPrompt?.(result);
+      } catch (err) {
+        if (mountedRef.current) {
+          setSubmitError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setSubmitting(false);
+        }
+      }
+      return;
+    }
 
     const raw = currentRawValue();
     const validationErr = validateImportSource(tab, raw);
@@ -360,27 +496,32 @@ export function ImportModal({
       const result = await importSource(
         tab === "recipe"
           ? { sourceType: "recipe", recipeId: recipeId.trim(), name: trimmedName }
-          : tab === "git"
-            ? { sourceType: "git", url: gitUrl.trim(), name: trimmedName }
-            : tab === "local_dir"
-              ? { sourceType: "local_dir", path: localDir.trim(), name: trimmedName }
-              : tab === "zip"
-                ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
-                : tab === "portable_exe"
-                  ? {
-                      sourceType: "portable_exe",
-                      path: exePath.trim(),
-                      wrapCliWithWebShell:
-                        peMeta?.subsystem === "console" ? wrapCliWithWebShell : false,
-                      name: trimmedName,
-                    }
-                  : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
+          : tab === "fictil_package"
+            ? { sourceType: "fictil_package", path: pkgPath.trim(), name: trimmedName }
+            : tab === "git"
+              ? { sourceType: "git", url: gitUrl.trim(), name: trimmedName }
+              : tab === "local_dir"
+                ? { sourceType: "local_dir", path: localDir.trim(), name: trimmedName }
+                : tab === "zip"
+                  ? { sourceType: "zip", path: zipPath.trim(), name: trimmedName }
+                  : tab === "portable_exe"
+                    ? {
+                        sourceType: "portable_exe",
+                        path: exePath.trim(),
+                        wrapCliWithWebShell:
+                          peMeta?.subsystem === "console" ? wrapCliWithWebShell : false,
+                        name: trimmedName,
+                      }
+                    : { sourceType: "template", templateId: templateId.trim(), name: trimmedName },
       );
       if (!mountedRef.current) return;
       setGitUrl("");
       setLocalDir("");
       setZipPath("");
       setExePath("");
+      setPkgPath("");
+      setPkgInspect(null);
+      setPkgError(null);
       setPeMeta(null);
       setPeError(null);
       setCustomName("");
@@ -399,8 +540,10 @@ export function ImportModal({
     }
   }
 
-  const tabMeta: Record<ImportSourceType, { icon: typeof GlobeIcon; label: string }> = {
-    recipe: { icon: SparkIcon, label: t("import.tabs.recipe") },
+  const tabMeta: Record<ImportModalTab, { icon: typeof GlobeIcon; label: string }> = {
+    prompt: { icon: SparkIcon, label: t("import.tabs.prompt") },
+    recipe: { icon: LayersIcon, label: t("import.tabs.recipe") },
+    fictil_package: { icon: PackageIcon, label: t("import.tabs.fictil_package") },
     git: { icon: GlobeIcon, label: t("import.tabs.git") },
     local_dir: { icon: FolderIcon, label: t("import.tabs.local_dir") },
     zip: { icon: ArchiveIcon, label: t("import.tabs.zip") },
@@ -494,6 +637,339 @@ export function ImportModal({
               <span>{submitError}</span>
             </div>
           )}
+
+          {/* Tab Panel: One-Sentence Prompt Creator */}
+          <div role="tabpanel" aria-labelledby="import-tab-prompt" hidden={tab !== "prompt"} className="space-y-4">
+            <div>
+              <label htmlFor={promptInputId} className="mb-1 block text-sm font-semibold">
+                {t("import.prompt.inputLabel")}
+              </label>
+              <p
+                id={promptHintId}
+                className="mb-2 text-xs leading-relaxed"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("import.prompt.hint")}
+              </p>
+              <textarea
+                id={promptInputId}
+                rows={3}
+                value={promptText}
+                placeholder={t("import.prompt.placeholder")}
+                aria-invalid={tab === "prompt" && promptEmptyErr ? "true" : "false"}
+                aria-describedby={
+                  tab === "prompt" && promptEmptyErr
+                    ? `${promptHintId} ${promptErrId}`
+                    : promptHintId
+                }
+                onChange={(e) => {
+                  setPromptText(e.target.value);
+                  if (promptEmptyErr) setPromptEmptyErr(false);
+                }}
+                className="fictil-input w-full resize-y rounded-xl px-3.5 py-2.5 text-sm leading-relaxed"
+              />
+              <div className="mt-1.5 min-h-5">
+                {tab === "prompt" && promptEmptyErr && (
+                  <p
+                    id={promptErrId}
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--fictil-danger)" }}
+                  >
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("import.errors.empty_prompt")}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <span
+                className="block text-xs font-medium"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("import.prompt.examplesLabel")}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(["pomodoro", "notes", "converter"] as const).map((exKey) => {
+                  const text = t(`import.prompt.examples.${exKey}`);
+                  return (
+                    <button
+                      key={exKey}
+                      type="button"
+                      onClick={() => {
+                        setPromptText(text);
+                        setPromptEmptyErr(false);
+                        if (exKey === "pomodoro" || exKey === "notes") {
+                          setPromptSurface("desktop_widget");
+                        } else {
+                          setPromptSurface("web_window");
+                        }
+                      }}
+                      className="rounded-full border px-3 py-1 text-left text-xs transition hover:opacity-90"
+                      style={{
+                        borderColor: "var(--fictil-border)",
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink)",
+                      }}
+                    >
+                      {text}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <fieldset className="space-y-2 border-0 p-0">
+              <legend className="text-xs font-semibold">
+                {t("import.prompt.surfaceLabel")}
+              </legend>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {PROMPT_SURFACE_ORDER.map((surface) => {
+                  const active = promptSurface === surface;
+                  return (
+                    <label
+                      key={surface}
+                      className="flex cursor-pointer flex-col gap-1 rounded-xl border p-3 transition"
+                      style={{
+                        borderColor: active
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-border)",
+                        backgroundColor: active
+                          ? "var(--fictil-accent-soft)"
+                          : "var(--fictil-surface)",
+                      }}
+                    >
+                      <span className="flex items-center gap-2 text-xs font-semibold">
+                        <input
+                          type="radio"
+                          name="promptSurface"
+                          value={surface}
+                          checked={active}
+                          onChange={() => setPromptSurface(surface)}
+                          className="fictil-accent-check h-3.5 w-3.5 shrink-0"
+                        />
+                        <span>{t(`import.prompt.surfaces.${surface}`)}</span>
+                      </span>
+                      <span
+                        className="text-[11px] leading-snug"
+                        style={{ color: "var(--fictil-ink-muted)" }}
+                      >
+                        {t(`import.prompt.surfaces.${surface}Desc`)}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          </div>
+
+          {/* Tab Panel: .fictil Portable Recipe Package */}
+          <div role="tabpanel" aria-labelledby="import-tab-fictil_package" hidden={tab !== "fictil_package"} className="space-y-3">
+            <div>
+              <label htmlFor={pkgInputId} className="mb-1 block text-sm font-medium">
+                {t("import.fictilPackage.pathLabel")}
+              </label>
+              <p
+                id={pkgHintId}
+                className="mb-2 text-xs leading-relaxed"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("import.fictilPackage.pathHint")}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  id={pkgInputId}
+                  type="text"
+                  value={pkgPath}
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  placeholder={t("import.fictilPackage.pathPlaceholder")}
+                  aria-invalid={tab === "fictil_package" && fieldError ? "true" : "false"}
+                  aria-describedby={
+                    tab === "fictil_package" && fieldError
+                      ? `${pkgHintId} ${pkgErrId}`
+                      : pkgHintId
+                  }
+                  onChange={(e) => {
+                    setPkgPath(e.target.value);
+                    if (fieldError) setFieldError(null);
+                  }}
+                  onBlur={() => {
+                    if (pkgPath.trim().length > 0) {
+                      const err = validateImportSource("fictil_package", pkgPath);
+                      setFieldError(err);
+                      if (!err) void runPkgInspect(pkgPath);
+                    }
+                  }}
+                  className="fictil-input font-mono-tech min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleBrowsePkg()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
+                  }}
+                >
+                  <PackageIcon className="h-4 w-4" />
+                  <span>{t("import.fictilPackage.browseBtn")}</span>
+                </button>
+              </div>
+              <div className="mt-1.5 min-h-5">
+                {tab === "fictil_package" && fieldError && (
+                  <p
+                    id={pkgErrId}
+                    className="flex items-center gap-1.5 text-xs font-medium"
+                    style={{ color: "var(--fictil-danger)" }}
+                  >
+                    <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t(`import.errors.${fieldError}`)}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {pkgInspecting && (
+              <div
+                className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
+                }}
+              >
+                <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                <span>{t("import.fictilPackage.inspecting")}</span>
+              </div>
+            )}
+
+            {pkgError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  backgroundColor: "var(--fictil-danger-soft)",
+                  borderColor: "var(--fictil-danger)",
+                  color: "var(--fictil-danger)",
+                }}
+              >
+                <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{pkgError}</span>
+              </div>
+            )}
+
+            {pkgInspect && (
+              <div
+                className="space-y-2.5 rounded-2xl border p-4"
+                style={{
+                  borderColor: "var(--fictil-border)",
+                  backgroundColor: "var(--fictil-surface-muted)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldKeyIcon
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--fictil-accent)" }}
+                    />
+                    <span className="text-xs font-semibold">
+                      {t("import.fictilPackage.inspectionTitle")} ·{" "}
+                      {pkgInspect.meta.appName}
+                    </span>
+                  </div>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={PKG_RISK_STYLES[pkgInspect.securityAudit.riskLevel]}
+                  >
+                    {t(`security.modal.auditRisk.${pkgInspect.securityAudit.riskLevel}`)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                  <span
+                    className="rounded-full px-2 py-0.5"
+                    style={{
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink)",
+                    }}
+                  >
+                    {t(`apps.kind.${pkgInspect.meta.kind}`)}
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5"
+                    style={{
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink-muted)",
+                    }}
+                  >
+                    {t("import.fictilPackage.fileCount", {
+                      count: pkgInspect.meta.fileCount,
+                    })}
+                  </span>
+                  {pkgInspect.meta.isWidget && (
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={{
+                        backgroundColor: "var(--fictil-accent-soft)",
+                        color: "var(--fictil-accent)",
+                      }}
+                    >
+                      {t("import.fictilPackage.widgetBadge")}
+                    </span>
+                  )}
+                  {pkgInspect.meta.hasUpstreamPatch && (
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={{
+                        backgroundColor: "var(--fictil-sage-soft)",
+                        color: "var(--fictil-sage)",
+                      }}
+                    >
+                      {t("import.fictilPackage.hasPatchBadge")}
+                    </span>
+                  )}
+                </div>
+
+                {pkgInspect.securityAudit.detectedDomains.length > 0 ? (
+                  <div className="space-y-1">
+                    <span
+                      className="block text-[11px] font-semibold"
+                      style={{ color: "var(--fictil-ink-muted)" }}
+                    >
+                      {t("import.fictilPackage.domainsTitle")}
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {pkgInspect.securityAudit.detectedDomains.slice(0, 8).map((dom) => (
+                        <span
+                          key={`${dom.domain}:${dom.sourceFile}`}
+                          className="font-mono-tech rounded-md px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--fictil-surface)",
+                            color: "var(--fictil-ink)",
+                          }}
+                          title={`${dom.domain} (${dom.classification}) — ${dom.sourceFile}`}
+                        >
+                          {dom.domain}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p
+                    className="text-xs leading-relaxed"
+                    style={{ color: "var(--fictil-sage)" }}
+                  >
+                    {t("import.fictilPackage.offlineClean")}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Tab Panel: Curated Recipes */}
           <div role="tabpanel" aria-labelledby="import-tab-recipe" hidden={tab !== "recipe"}>
@@ -1265,9 +1741,13 @@ export function ImportModal({
           >
             {submitting && <RefreshIcon className="h-4 w-4 animate-spin" />}
             <span>
-              {submitting
-                ? t(isRemoteImport ? "import.submittingGit" : "import.submitting")
-                : t("import.submit")}
+              {tab === "prompt"
+                ? submitting
+                  ? t("import.prompt.submitting")
+                  : t("import.prompt.submit")
+                : submitting
+                  ? t(isRemoteImport ? "import.submittingGit" : "import.submitting")
+                  : t("import.submit")}
             </span>
           </button>
         </div>

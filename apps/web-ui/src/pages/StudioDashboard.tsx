@@ -16,6 +16,7 @@ import {
   SparkIcon,
 } from "../components/Icons";
 import { ImportModal } from "../components/ImportModal";
+import type { ImportModalTab } from "../components/ImportModal";
 import { InstallAppModal } from "../components/InstallAppModal";
 import { NetworkAlertToast } from "../components/NetworkAlertToast";
 import { OmniCommandBar } from "../components/OmniCommandBar";
@@ -46,6 +47,7 @@ import {
   cancelOnboarding,
   disableWidget,
   enableWidget,
+  exportFictilPackage,
   extractErrorMessage,
   formatBytes,
   getAppLogs,
@@ -65,18 +67,21 @@ import {
   listWidgets,
   openCompanionWindow,
   retryOnboarding,
+  saveFictilPackageFile,
+  sendCompanionMessage,
   setWidgetLayer,
   setWidgetLocked,
   stopApp,
+  syncAppUpstream,
   takePendingStudioAction,
 } from "../lib/fictilApi";
 import type {
   AppMeta,
   AppRecord,
   AppStorageEntry,
+  CreateFromPromptResult,
   CuratedRecipeInfo,
   DaemonStatus,
-  ImportSourceType,
   InstallAppResult,
   OnboardingJobSnapshot,
   OnboardingPhase,
@@ -244,9 +249,14 @@ export function StudioDashboard({
 
   // Overlays state
   const [importOpen, setImportOpen] = useState(false);
-  const [importInitialTab, setImportInitialTab] = useState<ImportSourceType | undefined>(
+  const [importInitialTab, setImportInitialTab] = useState<ImportModalTab | undefined>(
     undefined,
   );
+  const [ecosystemNotice, setEcosystemNotice] = useState<{
+    tone: "success" | "warning" | "info";
+    text: string;
+    conflictAppId?: string;
+  } | null>(null);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
@@ -1214,6 +1224,127 @@ export function StudioDashboard({
     }
   }, []);
 
+  const handleExportPackage = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setEcosystemNotice(null);
+      try {
+        const outPath = await saveFictilPackageFile(app.name);
+        if (!outPath || !mountedRef.current) return;
+        setBusyAppId(app.id);
+        const report = await exportFictilPackage(app.id, outPath);
+        if (mountedRef.current) {
+          setEcosystemNotice({
+            tone: "success",
+            text: t("ecosystem.exportSuccess", {
+              name: app.name,
+              files: report.meta.fileCount,
+              size: formatBytes(report.totalBytes),
+              path: report.outputPath,
+            }),
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [t],
+  );
+
+  const handleSyncUpstream = useCallback(
+    async (app: AppRecord) => {
+      setActionError(null);
+      setEcosystemNotice(null);
+      setBusyAppId(app.id);
+      try {
+        const report = await syncAppUpstream(app.id);
+        if (!mountedRef.current) return;
+        if (report.status === "already_up_to_date") {
+          setEcosystemNotice({
+            tone: "info",
+            text: t("ecosystem.syncUpToDate", { name: app.name }),
+          });
+        } else if (report.status === "merged") {
+          setEcosystemNotice({
+            tone: "success",
+            text: t("ecosystem.syncMerged", {
+              name: app.name,
+              count: report.changedFiles.length,
+            }),
+          });
+        } else {
+          setEcosystemNotice({
+            tone: "warning",
+            text: t("ecosystem.syncConflicts", {
+              name: app.name,
+              count: report.conflictFiles.length,
+              files: report.conflictFiles.join(", "),
+            }),
+            conflictAppId: app.id,
+          });
+        }
+        await Promise.all([refreshApps(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [refreshApps, refreshSummary, t],
+  );
+
+  const handleCreatedFromPrompt = useCallback(
+    async (result: CreateFromPromptResult) => {
+      setActionError(null);
+      setEcosystemNotice({
+        tone: "info",
+        text: t("ecosystem.promptCreatedBanner", { name: result.name }),
+      });
+      await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
+      try {
+        if (result.is_widget) {
+          await enableWidget(result.app_id);
+        } else {
+          await launchApp(result.app_id, true);
+        }
+        await openCompanionWindow(result.app_id);
+        if (aiKeyConfigured) {
+          void sendCompanionMessage({
+            appId: result.app_id,
+            prompt: result.prompt,
+          }).catch(() => {});
+        }
+        const nextStatus = await getDaemonStatus();
+        if (mountedRef.current) {
+          onStatusChange(nextStatus);
+        }
+        await Promise.all([refreshApps(), refreshWidgets(), refreshSummary()]);
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      }
+    },
+    [
+      aiKeyConfigured,
+      onStatusChange,
+      refreshApps,
+      refreshSummary,
+      refreshWidgets,
+      t,
+    ],
+  );
+
   const handleLaunchAndCustomize = useCallback(
     async (app: AppRecord) => {
       setActionError(null);
@@ -1610,6 +1741,57 @@ export function StudioDashboard({
 
           {/* 3. My Apps Section */}
           <section className="space-y-4" aria-labelledby="app-library-heading">
+            {ecosystemNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="fictil-surface-elevated flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  borderColor:
+                    ecosystemNotice.tone === "warning"
+                      ? "color-mix(in oklab, var(--fictil-amber) 45%, var(--fictil-border))"
+                      : ecosystemNotice.tone === "success"
+                        ? "color-mix(in oklab, var(--fictil-sage) 45%, var(--fictil-border))"
+                        : "color-mix(in oklab, var(--fictil-accent) 32%, var(--fictil-border))",
+                  backgroundColor:
+                    ecosystemNotice.tone === "warning"
+                      ? "var(--fictil-amber-soft)"
+                      : ecosystemNotice.tone === "success"
+                        ? "var(--fictil-sage-soft)"
+                        : "var(--fictil-accent-soft)",
+                }}
+              >
+                <span className="min-w-0 flex-1 break-words leading-relaxed font-medium">
+                  {ecosystemNotice.text}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {ecosystemNotice.conflictAppId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = ecosystemNotice.conflictAppId;
+                        if (targetId) void handleOpenCompanionById(targetId);
+                      }}
+                      className="inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                      style={{
+                        backgroundColor: "var(--fictil-accent)",
+                        color: "var(--fictil-accent-ink)",
+                      }}
+                    >
+                      <SparkIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("ecosystem.syncOpenCompanion")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEcosystemNotice(null)}
+                    className="fictil-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                  >
+                    {t("ecosystem.dismiss")}
+                  </button>
+                </div>
+              </div>
+            )}
             {showWidgetSurfaceHint && (
               <div
                 role="status"
@@ -1859,6 +2041,8 @@ export function StudioDashboard({
                         })
                       }
                       onOpenPermissions={(target) => setPermissionsTarget(target)}
+                      onExportPackage={(target) => void handleExportPackage(target)}
+                      onSyncUpstream={(target) => void handleSyncUpstream(target)}
                       onUninstall={(target) => setUninstallTarget(target)}
                     />
                   );
@@ -1916,6 +2100,7 @@ export function StudioDashboard({
           setImportInitialTab(undefined);
         }}
         onImported={handleImported}
+        onCreatedFromPrompt={(result) => void handleCreatedFromPrompt(result)}
       />
 
       <OnboardingDrawer
@@ -1978,6 +2163,7 @@ export function StudioDashboard({
           open={Boolean(permissionsTarget)}
           appId={permissionsTarget.id}
           appName={permissionsTarget.name}
+          advancedDeveloperMode={Boolean(settings.advancedDeveloperMode)}
           onClose={() => setPermissionsTarget(null)}
         />
       )}

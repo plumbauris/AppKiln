@@ -282,6 +282,7 @@ export interface Settings {
   autoUpdateEnabled?: boolean;
   updateChannel?: UpdateChannel;
   skippedUpdateVersion?: string | null;
+  advancedDeveloperMode?: boolean;
 }
 
 export interface DaemonStatus {
@@ -460,6 +461,7 @@ export type ImportSourceType =
   | "local_dir"
   | "zip"
   | "portable_exe"
+  | "fictil_package"
   | "template";
 
 export type ImportValidationError =
@@ -477,6 +479,7 @@ export type ImportValidationError =
   | "invalid_path_chars"
   | "not_zip"
   | "not_exe"
+  | "not_fictil_package"
   | "empty_template"
   | "empty_recipe"
   | null;
@@ -567,6 +570,16 @@ export function validateImportSource(
     const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
     if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
     if (!trimmed.toLowerCase().endsWith(".exe")) return "not_exe";
+    return null;
+  }
+
+  if (sourceType === "fictil_package") {
+    if (trimmed.length === 0) return "empty_path";
+    if (hasControlChars(trimmed)) return "path_nul_or_control";
+    const driveMatch = WINDOWS_DRIVE_ROOT_RE.exec(trimmed);
+    const segPart = driveMatch ? trimmed.slice(driveMatch[0].length) : trimmed;
+    if (WINDOWS_INVALID_SEG_CHARS_RE.test(segPart)) return "invalid_path_chars";
+    if (!trimmed.toLowerCase().endsWith(".fictil")) return "not_fictil_package";
     return null;
   }
 
@@ -732,6 +745,7 @@ export type ImportSourcePayload =
       wrapCliWithWebShell?: boolean;
       name?: string;
     }
+  | { sourceType: "fictil_package"; path: string; name?: string }
   | { sourceType: "template"; templateId: string; name?: string }
   | { sourceType: "recipe"; recipeId: string; name?: string };
 
@@ -823,7 +837,8 @@ export async function importSource(
     path:
       payload.sourceType === "local_dir" ||
       payload.sourceType === "zip" ||
-      payload.sourceType === "portable_exe"
+      payload.sourceType === "portable_exe" ||
+      payload.sourceType === "fictil_package"
         ? payload.path
         : null,
     templateId: payload.sourceType === "template" ? payload.templateId : null,
@@ -2472,5 +2487,211 @@ export async function pickExeFile(
   if (!isDesktopRuntime()) return null;
   return invoke<string | null>("pick_exe_file", {
     initialDir: initialDir ?? null,
+  });
+}
+
+// --- M8-D Context Triggers, .fictil Recipe Packages, Upstream Sync & Prompt Creator ---
+
+export interface ClipboardContextSnapshot {
+  text: string | null;
+  filePaths: string[];
+  hasImage: boolean;
+}
+
+export type TriggerMatchKind =
+  | "file_extension"
+  | "regex"
+  | "clipboard_image"
+  | "clipboard_text";
+
+export interface TriggerMatch {
+  appId: string;
+  appName: string;
+  triggerId: string;
+  triggerLabel: string;
+  matchKind: TriggerMatchKind;
+  matchedValue: string;
+  priority: number;
+}
+
+export interface InvokeTriggerInput {
+  appId: string;
+  triggerId?: string | null;
+  text?: string | null;
+  filePath?: string | null;
+  hasImage?: boolean;
+  openWindow?: boolean;
+  launch?: boolean;
+}
+
+export interface InvokeTriggerResult {
+  ok: boolean;
+  appId: string;
+  grantedFile: string | null;
+  triggerInboxPath: string;
+  launch?: LaunchAppResult | null;
+}
+
+export interface FictilPackageMeta {
+  formatVersion: number;
+  exportedAt: string;
+  appName: string;
+  kind: AppKind;
+  isWidget: boolean;
+  sourceType: string;
+  upstreamUrl?: string | null;
+  upstreamRev?: string | null;
+  hasUpstreamPatch: boolean;
+  fileCount: number;
+  manifestSha256: string;
+}
+
+export interface FictilPackageExportReport {
+  outputPath: string;
+  totalBytes: number;
+  meta: FictilPackageMeta;
+}
+
+export interface FictilPackageInspectReport {
+  meta: FictilPackageMeta;
+  manifest: Record<string, unknown>;
+  securityAudit: SecurityAuditReport;
+}
+
+export type UpstreamSyncStatus = "already_up_to_date" | "merged" | "conflicts";
+
+export interface UpstreamSyncReport {
+  status: UpstreamSyncStatus;
+  safetyRev: string;
+  mergedRev?: string | null;
+  upstreamRev: string;
+  incomingRev?: string | null;
+  changedFiles: string[];
+  conflictFiles: string[];
+}
+
+export type PromptSurfaceHint = "auto" | "web_window" | "desktop_widget";
+
+export interface CreateFromPromptResult {
+  ok: boolean;
+  app_id: string;
+  name: string;
+  template_id: string;
+  is_widget: boolean;
+  kind: AppKind;
+  prompt: string;
+}
+
+export function hasAnyTriggerContext(
+  ctx: Pick<ClipboardContextSnapshot, "text" | "filePaths" | "hasImage">,
+): boolean {
+  return (
+    Boolean(ctx.text && ctx.text.trim().length > 0) ||
+    ctx.filePaths.length > 0 ||
+    ctx.hasImage
+  );
+}
+
+export function basenameFromPath(rawPath: string): string {
+  const normalized = rawPath.replace(/[\\/]+$/, "");
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || rawPath;
+}
+
+export async function readClipboardContext(): Promise<ClipboardContextSnapshot> {
+  if (!isDesktopRuntime()) {
+    return { text: null, filePaths: [], hasImage: false };
+  }
+  return invoke<ClipboardContextSnapshot>("read_clipboard_context");
+}
+
+export async function pickFictilPackageFile(
+  initialDir?: string,
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string | null>("pick_fictil_package_file", {
+    initialDir: initialDir ?? null,
+  });
+}
+
+export async function saveFictilPackageFile(
+  defaultName?: string,
+  initialDir?: string,
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string | null>("save_fictil_package_file", {
+    defaultName: defaultName ?? null,
+    initialDir: initialDir ?? null,
+  });
+}
+
+export async function matchTriggers(params: {
+  text?: string | null;
+  filePaths?: string[] | null;
+  hasImage?: boolean;
+}): Promise<TriggerMatch[]> {
+  if (!isDesktopRuntime()) return [];
+  const res = await invoke<{ matches: TriggerMatch[] }>("match_triggers", {
+    text: params.text ?? null,
+    filePaths: params.filePaths ?? null,
+    hasImage: params.hasImage ?? false,
+  });
+  return Array.isArray(res?.matches) ? res.matches : [];
+}
+
+export async function invokeTrigger(
+  input: InvokeTriggerInput,
+): Promise<InvokeTriggerResult> {
+  return invoke<InvokeTriggerResult>("invoke_trigger", {
+    appId: input.appId,
+    triggerId: input.triggerId ?? null,
+    text: input.text ?? null,
+    filePath: input.filePath ?? null,
+    hasImage: input.hasImage ?? false,
+    openWindow: input.openWindow ?? true,
+    launch: input.launch ?? true,
+  });
+}
+
+export async function exportFictilPackage(
+  appId: string,
+  outPath: string,
+): Promise<FictilPackageExportReport> {
+  const res = await invoke<{ ok: boolean; report: FictilPackageExportReport }>(
+    "export_fictil_package",
+    { appId, outPath },
+  );
+  return res.report;
+}
+
+export async function inspectFictilPackage(
+  path: string,
+): Promise<FictilPackageInspectReport> {
+  const res = await invoke<{ report: FictilPackageInspectReport }>(
+    "inspect_fictil_package",
+    { path },
+  );
+  return res.report;
+}
+
+export async function syncAppUpstream(
+  appId: string,
+): Promise<UpstreamSyncReport> {
+  const res = await invoke<{ ok: boolean; report: UpstreamSyncReport }>(
+    "sync_app_upstream",
+    { appId },
+  );
+  return res.report;
+}
+
+export async function createAppFromPrompt(params: {
+  prompt: string;
+  targetSurface?: PromptSurfaceHint;
+  name?: string;
+}): Promise<CreateFromPromptResult> {
+  return invoke<CreateFromPromptResult>("create_app_from_prompt", {
+    prompt: params.prompt,
+    targetSurface: params.targetSurface ?? "auto",
+    name: params.name ?? null,
   });
 }

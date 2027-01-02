@@ -56,6 +56,8 @@ export interface AppCardProps {
   onOpenLogs: (app: AppRecord) => void;
   onOpenSecrets: (app: AppRecord) => void;
   onOpenPermissions?: (app: AppRecord) => void;
+  onExportPackage?: (app: AppRecord) => void;
+  onSyncUpstream?: (app: AppRecord) => void;
   onUninstall: (app: AppRecord) => void;
 }
 
@@ -87,6 +89,8 @@ export function AppCard({
   onOpenLogs,
   onOpenSecrets,
   onOpenPermissions,
+  onExportPackage,
+  onSyncUpstream,
   onUninstall,
 }: AppCardProps) {
   const { t } = useTranslation();
@@ -525,6 +529,46 @@ export function AppCard({
                     <span>{t("security.menuAction")}</span>
                   </button>
                 )}
+
+                {(app.state === "draft" || app.state === "installed") &&
+                  onExportPackage && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        closePopover();
+                        onExportPackage(app);
+                      }}
+                      className={menuItemClass}
+                      style={{ color: "var(--fictil-ink)" }}
+                    >
+                      <PackageIcon
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--fictil-ink-muted)" }}
+                      />
+                      <span>{t("ecosystem.actions.exportPackage")}</span>
+                    </button>
+                  )}
+
+                {(app.state === "draft" || app.state === "installed") &&
+                  onSyncUpstream && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        closePopover();
+                        onSyncUpstream(app);
+                      }}
+                      className={menuItemClass}
+                      style={{ color: "var(--fictil-ink)" }}
+                    >
+                      <RefreshIcon
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--fictil-ink-muted)" }}
+                      />
+                      <span>{t("ecosystem.actions.syncUpstream")}</span>
+                    </button>
+                  )}
               </>
             )}
 

@@ -42,6 +42,7 @@ export interface AppPermissionsModalProps {
   open: boolean;
   appId: string;
   appName?: string;
+  advancedDeveloperMode?: boolean;
   onClose: () => void;
 }
 
@@ -67,12 +68,16 @@ export function AppPermissionsModal({
   open,
   appId,
   appName,
+  advancedDeveloperMode = false,
   onClose,
 }: AppPermissionsModalProps) {
   const { t, i18n } = useTranslation();
   const titleId = useId();
   const domainInputId = useId();
+  const hostConfirmDescId = useId();
+  const hostConfirmCheckId = useId();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const hostCancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
 
   const [perms, setPerms] = useState<AppPermissionsView | null>(null);
@@ -87,6 +92,10 @@ export function AppPermissionsModal({
   const [folderMode, setFolderMode] = useState<FolderAccessMode>("read_only");
   const [domainInput, setDomainInput] = useState("");
   const [domainError, setDomainError] = useState<string | null>(null);
+  const [pendingHostLevel, setPendingHostLevel] = useState<
+    "host_user" | "host_admin" | null
+  >(null);
+  const [hostConfirmChecked, setHostConfirmChecked] = useState(false);
 
   const isZh = i18n.language.toLowerCase().startsWith("zh");
 
@@ -124,12 +133,29 @@ export function AppPermissionsModal({
 
   useEffect(() => {
     if (open) {
+      setPendingHostLevel(null);
+      setHostConfirmChecked(false);
       void loadAll();
     }
   }, [open, loadAll]);
 
+  useEffect(() => {
+    if (pendingHostLevel) {
+      window.requestAnimationFrame(() => {
+        hostCancelBtnRef.current?.focus();
+      });
+    }
+  }, [pendingHostLevel]);
+
   async function handleIsolationChange(next: IsolationLevel) {
-    if (!perms || saving) return;
+    if (!perms || saving || perms.isolationLevel === next) return;
+    if (next === "host_user" || next === "host_admin") {
+      setPendingHostLevel(next);
+      setHostConfirmChecked(false);
+      return;
+    }
+    setPendingHostLevel(null);
+    setHostConfirmChecked(false);
     setSaving(true);
     setError(null);
     try {
@@ -138,6 +164,28 @@ export function AppPermissionsModal({
         isolationLevel: next,
       });
       if (mountedRef.current) setPerms(updated);
+    } catch (err) {
+      if (mountedRef.current) setError(extractErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
+  }
+
+  async function handleConfirmHostIsolation() {
+    if (!perms || !pendingHostLevel || !hostConfirmChecked || saving) return;
+    const targetLevel = pendingHostLevel;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateAppPermissions({
+        appId,
+        isolationLevel: targetLevel,
+      });
+      if (mountedRef.current) {
+        setPerms(updated);
+        setPendingHostLevel(null);
+        setHostConfirmChecked(false);
+      }
     } catch (err) {
       if (mountedRef.current) setError(extractErrorMessage(err));
     } finally {
@@ -426,8 +474,21 @@ export function AppPermissionsModal({
               </div>
 
               <div className="grid gap-2 sm:grid-cols-2">
-                {(["appcontainer", "userland_compat"] as const).map((level) => {
+                {(
+                  advancedDeveloperMode ||
+                  perms.isolationLevel === "host_user" ||
+                  perms.isolationLevel === "host_admin"
+                    ? ([
+                        "appcontainer",
+                        "userland_compat",
+                        "host_user",
+                        "host_admin",
+                      ] as const)
+                    : (["appcontainer", "userland_compat"] as const)
+                ).map((level) => {
                   const selected = perms.isolationLevel === level;
+                  const isHostDanger =
+                    level === "host_user" || level === "host_admin";
                   return (
                     <button
                       key={level}
@@ -438,21 +499,38 @@ export function AppPermissionsModal({
                       className="rounded-xl border p-3 text-left transition disabled:opacity-60"
                       style={{
                         borderColor: selected
-                          ? "var(--fictil-accent)"
-                          : "var(--fictil-border)",
+                          ? isHostDanger
+                            ? "var(--fictil-danger)"
+                            : "var(--fictil-accent)"
+                          : isHostDanger
+                            ? "color-mix(in oklab, var(--fictil-danger) 42%, var(--fictil-border))"
+                            : "var(--fictil-border)",
                         backgroundColor: selected
-                          ? "var(--fictil-accent-soft)"
+                          ? isHostDanger
+                            ? "var(--fictil-danger-soft)"
+                            : "var(--fictil-accent-soft)"
                           : "var(--fictil-surface-muted)",
                       }}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">
+                        <span
+                          className="text-xs font-semibold"
+                          style={
+                            isHostDanger
+                              ? { color: "var(--fictil-danger)" }
+                              : undefined
+                          }
+                        >
                           {t(`security.modal.isolation.${level}`)}
                         </span>
                         {selected && (
                           <CheckIcon
                             className="h-4 w-4 shrink-0"
-                            style={{ color: "var(--fictil-accent)" }}
+                            style={{
+                              color: isHostDanger
+                                ? "var(--fictil-danger)"
+                                : "var(--fictil-accent)",
+                            }}
                           />
                         )}
                       </div>
@@ -466,6 +544,88 @@ export function AppPermissionsModal({
                   );
                 })}
               </div>
+
+              {pendingHostLevel && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-xl border p-3.5 text-xs"
+                  style={{
+                    backgroundColor: "var(--fictil-danger-soft)",
+                    borderColor: "var(--fictil-danger)",
+                  }}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertIcon
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      style={{ color: "var(--fictil-danger)" }}
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <p
+                        className="font-bold"
+                        style={{ color: "var(--fictil-danger)" }}
+                      >
+                        {t("security.modal.hostConfirm.title")}
+                      </p>
+                      <p
+                        id={hostConfirmDescId}
+                        className="leading-relaxed"
+                        style={{ color: "var(--fictil-ink)" }}
+                      >
+                        {pendingHostLevel === "host_admin"
+                          ? t("security.modal.hostConfirm.bodyAdmin")
+                          : t("security.modal.hostConfirm.bodyUser")}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2">
+                    <input
+                      id={hostConfirmCheckId}
+                      type="checkbox"
+                      checked={hostConfirmChecked}
+                      onChange={(e) => setHostConfirmChecked(e.target.checked)}
+                      className="fictil-accent-check mt-0.5 h-4 w-4 shrink-0"
+                    />
+                    <label
+                      htmlFor={hostConfirmCheckId}
+                      className="cursor-pointer leading-relaxed font-medium"
+                      style={{ color: "var(--fictil-ink)" }}
+                    >
+                      {t("security.modal.hostConfirm.checkbox")}
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={!hostConfirmChecked || saving}
+                      aria-describedby={hostConfirmDescId}
+                      onClick={() => void handleConfirmHostIsolation()}
+                      className="inline-flex min-h-8 items-center justify-center rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50"
+                      style={{ backgroundColor: "var(--fictil-danger)" }}
+                    >
+                      {t("security.modal.hostConfirm.confirm")}
+                    </button>
+                    <button
+                      ref={hostCancelBtnRef}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setPendingHostLevel(null);
+                        setHostConfirmChecked(false);
+                      }}
+                      className="inline-flex min-h-8 items-center justify-center rounded-lg border px-3 py-1.5 text-xs font-semibold"
+                      style={{
+                        borderColor: "var(--fictil-border-strong)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-ink)",
+                      }}
+                    >
+                      {t("security.modal.hostConfirm.cancel")}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {perms.degradedReason === "fictil_guard_not_installed" && (
                 <div

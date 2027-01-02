@@ -308,7 +308,9 @@
     "subtitle": "选择一种来源，Fictil 将在独立沙盒中自动扫描兼容性并完成依赖装配。",
     "tablistLabel": "导入来源方式",
     "tabs": {
+      "prompt": "一句话捏造",
       "recipe": "精选配方",
+      "fictil_package": ".fictil 配方包",
       "git": "GitHub / Git",
       "local_dir": "本地文件夹",
       "zip": "ZIP 压缩包",
@@ -367,6 +369,8 @@
       "invalid_path_chars": "路径不能包含 '<'、'>'、':'、'\"'、'|'、'?'、'*' 等非法字符。",
       "not_zip": "请选择以 .zip 结尾的压缩包文件。",
       "not_exe": "请选择以 .exe 结尾的 Windows 可执行文件。",
+      "not_fictil_package": "请选择以 .fictil 结尾的安全配方包文件。",
+      "empty_prompt": "请用一句话描述你想做的小工具或桌面小组件。",
       "empty_template": "请先选择一个内置模板。",
       "empty_recipe": "请先选择一个精选配方。"
     },
@@ -391,6 +395,42 @@
       "defaultIsolationNote": "将自动配置为 AppContainer L2 隔离 + 默认断网；停止时优先发送 WM_CLOSE 优雅保存退出。",
       "wrapCliLabel": "为命令行工具生成可塑 Web 界面壳",
       "wrapCliHint": "自动生成零 Shell 拼接（shell=false）的本地 Web 操作界面，导入即可点选运行，并可随时用 AI 定制专属表单与结果面板。"
+    },
+    "prompt": {
+      "title": "用一句话描述你想要的小工具",
+      "hint": "无需懂任何编程术语，软陶会自动匹配最轻量的独立沙盒坯子，并立即呼出 AI 伴随工坊按你的要求现场定制。",
+      "inputLabel": "我想做一个什么工具？",
+      "placeholder": "例如：帮我做一个极简桌面番茄钟小组件，25 分钟专注 5 分钟休息，带今日完成统计",
+      "surfaceLabel": "展示形态",
+      "surfaces": {
+        "auto": "智能推荐",
+        "autoDesc": "根据描述自动选择独立窗口或桌面小组件",
+        "web_window": "独立窗口应用",
+        "web_windowDesc": "常规工具窗口，适合表单、表格与批量处理",
+        "desktop_widget": "透明桌面小组件",
+        "desktop_widgetDesc": "轻巧贴在桌面或置顶悬浮，随时一眼可见"
+      },
+      "examplesLabel": "试试这些灵感",
+      "examples": {
+        "pomodoro": "桌面极简番茄钟小组件，25分钟专注并记录今日完成数",
+        "notes": "贴在桌面角落的暖色磨砂便签小组件，支持快捷清单和置顶",
+        "converter": "离线 JSON 格式化与时间戳转换工具，深色护眼主题"
+      },
+      "submit": "立即创建并唤醒 AI 定制",
+      "submitting": "正在初始化安全沙盒…"
+    },
+    "fictilPackage": {
+      "pathLabel": ".fictil 安全配方包路径",
+      "pathPlaceholder": "D:\\Recipes\\my-tool.fictil",
+      "pathHint": "仅包含可复现的配方与工作区源码，零私密密钥、零本地数据库、零路径泄露；导入前自动执行离线安全体检。",
+      "browseBtn": "选择 .fictil",
+      "inspecting": "正在离线体检配方包…",
+      "inspectionTitle": "配方包安全体检预览",
+      "fileCount": "{{count}} 个源码文件",
+      "hasPatchBadge": "含个性化差量补丁",
+      "widgetBadge": "支持桌面小组件",
+      "domainsTitle": "检测到的潜在外联域名",
+      "offlineClean": "未检测到可疑外联脚本，导入后默认运行在 AppContainer 强隔离与离线保护下。"
     }
   },
   "onboarding": {
@@ -1240,7 +1280,17 @@
         "userland_compat": "兼容沙盒（用户态重定向）",
         "userland_compatDesc": "通过环境变量与网关隔离数据目录，适合需要兼容旧工具或暂未启用系统护盾的 Web 应用。",
         "host_user": "宿主机标准权限",
-        "host_admin": "宿主机管理员权限"
+        "host_userDesc": "高级模式：直接使用当前用户宿主机权限运行系统工具（无 AppContainer 隔离，仅由进程树看门狗托管退出）。",
+        "host_admin": "宿主机管理员权限",
+        "host_adminDesc": "高级高危：显式通过 Windows UAC 申请管理员权限启动（受控宿主机工具模式，禁止后台静默提权）。"
+      },
+      "hostConfirm": {
+        "title": "确认切换至无沙盒宿主机模式？",
+        "bodyUser": "「宿主机标准权限」会解除 Windows AppContainer 隔离，该应用将拥有与你本人相同的本机文件读写权限。仅对完全信任的本地系统工具启用。",
+        "bodyAdmin": "「宿主机管理员权限」将通过 Windows UAC 提权执行，软陶无法拦截其对系统目录、注册表或磁盘的破坏性操作。请务必确认软件来源可靠！",
+        "checkbox": "我已了解无沙盒风险，且完全信任此应用的来源与行为",
+        "confirm": "确认启用宿主机模式",
+        "cancel": "保持安全沙盒"
       },
       "degradedBanner": "当前未启用系统级网络护盾，该 Web 应用已自动降级为「兼容沙盒 + 网关/WebView2 域名过滤」。启用可选护盾后可解锁内核级强隔离。",
       "filesSection": "能看哪些文件",
@@ -1313,6 +1363,44 @@
       "blockAlways": "永久拦截",
       "dismiss": "忽略",
       "actionsAvailableAnnouncement": "已拦截 {{app}} 连接 {{host}}。提供快捷处理操作。"
+    },
+    "devMode": {
+      "title": "高级开发者与系统工具模式",
+      "subtitle": "默认关闭。开启后，可在单个应用的「权限与安全」弹窗中解锁宿主机标准权限（host_user）与显式 UAC 管理员模式（host_admin），用于托管必须直接访问宿主机资源的系统工具。",
+      "toggleLabel": "启用高级开发者模式（解锁宿主机系统工具模式）",
+      "warningNote": "该开关仅保存在本机配置中，永不随配置同步传播。新建或导入的普通应用仍默认处于 AppContainer L2 强隔离。"
+    }
+  },
+  "ecosystem": {
+    "actions": {
+      "exportPackage": "导出 .fictil 配方包",
+      "syncUpstream": "同步上游更新"
+    },
+    "exportSuccess": "已导出零隐私配方包「{{name}}」（{{files}} 个文件，{{size}}，自动剔除密钥与本地数据）：{{path}}",
+    "syncUpToDate": "「{{name}}」已是最新上游版本，无需合并。",
+    "syncMerged": "「{{name}}」上游三方合并成功（{{count}} 个文件更新），已保留你的本地定制并备份合并前快照。",
+    "syncConflicts": "「{{name}}」上游同步发现 {{count}} 处合并冲突（已保留安全快照，可在伴随 AI 工坊协助解决或一键回滚）：{{files}}",
+    "syncOpenCompanion": "在 AI 工坊处理冲突",
+    "promptCreatedBanner": "已创建「{{name}}」，正在唤醒伴随 AI 工坊按你的描述定制…",
+    "dismiss": "知道了",
+    "triggers": {
+      "peekClipboard": "识别剪贴板",
+      "peeking": "识别中…",
+      "sectionTitle": "上下文直达推荐",
+      "clearContext": "清除",
+      "fileSingleAclNote": "单文件临时只读授权，绝不暴露同目录其他文件",
+      "clipboardNote": "按需传递当前剪贴板快照至应用沙盒收件箱",
+      "dropActiveTitle": "松开以按文件类型匹配已安装工具",
+      "dropActiveHint": "仅对拖入的单文件授予临时只读 ACL，应用退出即自动撤销",
+      "noMatchNotice": "暂未找到声明处理该上下文的应用（可在应用清单配置 triggers 规则）。",
+      "invokedSuccess": "已将上下文安全送达「{{app}}」并启动。",
+      "matchKinds": {
+        "file_extension": "文件匹配",
+        "regex": "规则匹配",
+        "clipboard_image": "图片剪贴板",
+        "clipboard_text": "文本剪贴板"
+      },
+      "openWith": "直达处理"
     }
   }
 }

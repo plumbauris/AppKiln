@@ -17,15 +17,20 @@ import {
   StopIcon,
 } from "../components/Icons";
 import {
+  basenameFromPath,
   disableWidget,
   enableWidget,
   extractErrorMessage,
   getPillState,
   getPillSummary,
+  hasAnyTriggerContext,
   importSource,
+  invokeTrigger,
   isDesktopRuntime,
   launchApp,
+  matchTriggers,
   openCompanionWindow,
+  readClipboardContext,
   respondApproval,
   respondCompanionApproval,
   respondStudioAssistantApproval,
@@ -37,11 +42,13 @@ import {
 } from "../lib/fictilApi";
 import type {
   ApprovalDecision,
+  ClipboardContextSnapshot,
   OnboardingJobSnapshot,
   PillAppEntry,
   PillPendingApproval,
   PillStateSnapshot,
   PillSummary,
+  TriggerMatch,
 } from "../lib/fictilApi";
 import { classifyOmniInput } from "../lib/theme";
 
@@ -118,6 +125,13 @@ export function PillView() {
   const [importing, setImporting] = useState(false);
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [triggerCtx, setTriggerCtx] = useState<ClipboardContextSnapshot | null>(
+    null,
+  );
+  const [triggerMatches, setTriggerMatches] = useState<TriggerMatch[]>([]);
+  const [triggerLoading, setTriggerLoading] = useState(false);
+  const [triggerNotice, setTriggerNotice] = useState<string | null>(null);
+  const [dragHovering, setDragHovering] = useState(false);
   const [dockPointerSlot, setDockPointerSlot] = useState<number | null>(null);
   const [hoveredDockMeta, setHoveredDockMeta] = useState<{
     label: string;
@@ -241,6 +255,165 @@ export function PillView() {
     return () => window.cancelAnimationFrame(raf);
   }, [pillState.expanded]);
 
+  const runTriggerMatch = useCallback(
+    async (ctx: ClipboardContextSnapshot, showEmptyNotice: boolean) => {
+      if (!inDesktop) return;
+      if (!hasAnyTriggerContext(ctx)) {
+        setTriggerCtx(null);
+        setTriggerMatches([]);
+        if (showEmptyNotice) {
+          setTriggerNotice(t("ecosystem.triggers.noMatchNotice"));
+        }
+        return;
+      }
+      setTriggerCtx(ctx);
+      setTriggerLoading(true);
+      setTriggerNotice(null);
+      try {
+        const matches = await matchTriggers({
+          text: ctx.text,
+          filePaths: ctx.filePaths,
+          hasImage: ctx.hasImage,
+        });
+        if (!mountedRef.current) return;
+        setTriggerMatches(matches);
+        if (showEmptyNotice && matches.length === 0) {
+          setTriggerNotice(t("ecosystem.triggers.noMatchNotice"));
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setTriggerLoading(false);
+        }
+      }
+    },
+    [inDesktop, t],
+  );
+
+  const handlePeekClipboard = useCallback(async () => {
+    if (!inDesktop) return;
+    setActionError(null);
+    setTriggerNotice(null);
+    setTriggerLoading(true);
+    try {
+      const snap = await readClipboardContext();
+      if (!mountedRef.current) return;
+      await runTriggerMatch(snap, true);
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(extractErrorMessage(err));
+        setTriggerLoading(false);
+      }
+    }
+  }, [inDesktop, runTriggerMatch]);
+
+  const handleInvokeTriggerMatch = useCallback(
+    async (match: TriggerMatch) => {
+      if (!inDesktop) return;
+      setActionError(null);
+      setTriggerNotice(null);
+      setBusyAppId(match.appId);
+      try {
+        const filePath =
+          match.matchKind === "file_extension"
+            ? match.matchedValue
+            : (triggerCtx?.filePaths[0] ?? null);
+        await invokeTrigger({
+          appId: match.appId,
+          triggerId: match.triggerId,
+          text: triggerCtx?.text ?? (omniValue.trim() || null),
+          filePath,
+          hasImage: triggerCtx?.hasImage ?? false,
+          openWindow: true,
+          launch: true,
+        });
+        if (!mountedRef.current) return;
+        setTriggerNotice(
+          t("ecosystem.triggers.invokedSuccess", { app: match.appName }),
+        );
+        await refreshSummary();
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(extractErrorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyAppId(null);
+        }
+      }
+    },
+    [inDesktop, omniValue, refreshSummary, t, triggerCtx],
+  );
+
+  // Listen to native OS drag-drop onto the Pill window (auto-expands & matches file triggers).
+  useEffect(() => {
+    if (!inDesktop) return;
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+
+    const extractPaths = (payload: unknown): string[] => {
+      if (Array.isArray(payload)) {
+        return payload.filter((v): v is string => typeof v === "string");
+      }
+      if (
+        payload &&
+        typeof payload === "object" &&
+        "paths" in payload &&
+        Array.isArray((payload as { paths?: unknown }).paths)
+      ) {
+        return ((payload as { paths: unknown[] }).paths).filter(
+          (v): v is string => typeof v === "string",
+        );
+      }
+      return [];
+    };
+
+    void Promise.all([
+      listen("tauri://drag-enter", () => {
+        if (active) setDragHovering(true);
+      }),
+      listen("tauri://drag-leave", () => {
+        if (active) setDragHovering(false);
+      }),
+      listen("tauri://drag-drop", (event) => {
+        if (!active) return;
+        setDragHovering(false);
+        const paths = extractPaths(event.payload);
+        if (paths.length === 0) return;
+        void (async () => {
+          try {
+            const next = await setPillExpanded(true);
+            if (active) setPillState(next);
+          } catch {
+            // Non-fatal: continue matching even if already expanded.
+          }
+          if (active) {
+            await runTriggerMatch(
+              { text: null, filePaths: paths, hasImage: false },
+              true,
+            );
+          }
+        })();
+      }),
+    ])
+      .then((fns) => {
+        if (!active) {
+          fns.forEach((fn) => fn());
+        } else {
+          unlisteners.push(...fns);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [inDesktop, runTriggerMatch]);
+
   const handleCollapse = useCallback(async () => {
     pendingScrollToApprovalsRef.current = false;
     setOmniError(null);
@@ -309,6 +482,21 @@ export function PillView() {
     () => classifyOmniInput(omniValue),
     [omniValue],
   );
+
+  // Debounced regex/text trigger matching as user types in the expanded Omni search bar.
+  useEffect(() => {
+    if (!inDesktop || !pillState.expanded) return;
+    if (omniClassification.kind !== "search") return;
+    const trimmed = omniValue.trim();
+    if (trimmed.length < 3) return;
+    const timer = window.setTimeout(() => {
+      void runTriggerMatch(
+        { text: trimmed, filePaths: [], hasImage: false },
+        false,
+      );
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [inDesktop, omniClassification.kind, omniValue, pillState.expanded, runTriggerMatch]);
 
   const activeJobAppIds = useMemo(
     () => new Set((summary?.active_jobs ?? []).map((job) => job.app_id)),
@@ -958,6 +1146,26 @@ export function PillView() {
             </div>
             <button
               type="button"
+              disabled={triggerLoading}
+              aria-label={t("ecosystem.triggers.peekClipboard")}
+              title={t("ecosystem.triggers.peekClipboard")}
+              onClick={() => void handlePeekClipboard()}
+              className="fictil-glass-btn inline-flex h-8 shrink-0 items-center gap-1 rounded-xl px-2 text-[11px] font-semibold disabled:opacity-60"
+              style={{ color: "var(--fictil-accent)" }}
+            >
+              {triggerLoading ? (
+                <RefreshIcon className="h-3.5 w-3.5 motion-safe:animate-spin" />
+              ) : (
+                <SparkIcon className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {triggerLoading
+                  ? t("ecosystem.triggers.peeking")
+                  : t("ecosystem.triggers.peekClipboard")}
+              </span>
+            </button>
+            <button
+              type="button"
               aria-label={t("pill.collapseAria")}
               onClick={() => void handleCollapse()}
               className="fictil-glass-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
@@ -1017,6 +1225,128 @@ export function PillView() {
 
         {/* Scrollable Content */}
         <div className="fictil-pill-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+          {/* Drag-Drop Hover Callout */}
+          {dragHovering && (
+            <div
+              role="status"
+              className="rounded-xl border border-dashed px-3 py-2.5 text-center text-xs"
+              style={{
+                borderColor: "var(--fictil-accent)",
+                backgroundColor: "var(--fictil-accent-soft)",
+                color: "var(--fictil-ink)",
+              }}
+            >
+              <p className="font-semibold">{t("ecosystem.triggers.dropActiveTitle")}</p>
+              <p
+                className="mt-0.5 text-[11px]"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("ecosystem.triggers.dropActiveHint")}
+              </p>
+            </div>
+          )}
+
+          {/* Context-Aware Trigger Quick-Match Bar */}
+          {(triggerMatches.length > 0 || triggerNotice) && (
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <h2
+                  className="text-[11px] font-semibold tracking-wide"
+                  style={{ color: "var(--fictil-accent)" }}
+                >
+                  {t("ecosystem.triggers.sectionTitle")}
+                  {triggerMatches.length > 0 ? ` (${triggerMatches.length})` : ""}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTriggerCtx(null);
+                    setTriggerMatches([]);
+                    setTriggerNotice(null);
+                  }}
+                  className="text-[11px] font-medium hover:underline"
+                  style={{ color: "var(--fictil-ink-muted)" }}
+                >
+                  {t("ecosystem.triggers.clearContext")}
+                </button>
+              </div>
+
+              {triggerMatches.length > 0 && (
+                <div className="space-y-1.5">
+                  <p
+                    className="px-0.5 text-[10.5px]"
+                    style={{ color: "var(--fictil-ink-muted)" }}
+                  >
+                    {triggerCtx && triggerCtx.filePaths.length > 0
+                      ? t("ecosystem.triggers.fileSingleAclNote")
+                      : t("ecosystem.triggers.clipboardNote")}
+                  </p>
+                  <ul className="space-y-1.5">
+                    {triggerMatches.slice(0, 5).map((match) => {
+                      const busy = busyAppId === match.appId;
+                      return (
+                        <li
+                          key={`${match.appId}:${match.triggerId}:${match.matchedValue}`}
+                          className="fictil-glass-card flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-semibold">
+                                {match.appName}
+                              </span>
+                              <span className="fictil-soft-badge shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold">
+                                {t(`ecosystem.triggers.matchKinds.${match.matchKind}`)}
+                              </span>
+                            </div>
+                            <p
+                              className="font-mono-tech mt-0.5 truncate text-[10.5px]"
+                              style={{ color: "var(--fictil-ink-muted)" }}
+                              title={match.matchedValue}
+                            >
+                              {match.triggerLabel} ·{" "}
+                              {match.matchKind === "file_extension"
+                                ? basenameFromPath(match.matchedValue)
+                                : match.matchedValue}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleInvokeTriggerMatch(match)}
+                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-60"
+                            style={{
+                              backgroundColor: "var(--fictil-accent)",
+                              color: "var(--fictil-accent-ink)",
+                            }}
+                          >
+                            <LaunchIcon className="h-3 w-3 shrink-0" />
+                            <span>{t("ecosystem.triggers.openWith")}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {triggerNotice && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl border px-2.5 py-1.5 text-[11px]"
+                  style={{
+                    borderColor:
+                      "color-mix(in oklab, var(--fictil-sage) 40%, transparent)",
+                    backgroundColor: "var(--fictil-sage-soft)",
+                    color: "var(--fictil-ink)",
+                  }}
+                >
+                  {triggerNotice}
+                </p>
+              )}
+            </section>
+          )}
+
           {/* Pending Approvals */}
           {pendingApprovals.length > 0 && (
             <section ref={approvalsRef} className="space-y-2">
