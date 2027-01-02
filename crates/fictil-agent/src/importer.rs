@@ -375,9 +375,12 @@ pub async fn import_source_with_options(
                 .map_err(|e| AgentError::ToolExecution(format!("local copy task failed: {e}")))??;
             let app_name =
                 trimmed_preferred.unwrap_or_else(|| derive_name_from_path_dir(path, &app_id));
+            let canonical_source = fs::canonicalize(path)
+                .map(|p| strip_windows_verbatim_prefix(&p))
+                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
             let meta = SourceMeta {
                 source_type: "local".into(),
-                url: None,
+                url: Some(canonical_source),
                 imported_at,
             };
             (app_name, meta)
@@ -978,6 +981,17 @@ pub fn ensure_no_reparse_or_escape(workspace_dir: &Path) -> Result<(), AgentErro
         }
     }
     Ok(())
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    }
 }
 
 pub(crate) fn is_skipped_dir_name(name: &str) -> bool {

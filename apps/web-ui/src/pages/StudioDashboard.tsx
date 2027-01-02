@@ -1271,13 +1271,33 @@ export function StudioDashboard({
             text: t("ecosystem.syncUpToDate", { name: app.name }),
           });
         } else if (report.status === "merged") {
-          setEcosystemNotice({
-            tone: "success",
-            text: t("ecosystem.syncMerged", {
-              name: app.name,
-              count: report.changedFiles.length,
-            }),
-          });
+          if (report.rebuildWarning) {
+            setEcosystemNotice({
+              tone: "warning",
+              text: t("ecosystem.syncMergedRebuildFailed", {
+                name: app.name,
+                count: report.changedFiles.length,
+                reason: report.rebuildWarning,
+              }),
+              conflictAppId: app.id,
+            });
+          } else if (report.rebuilt) {
+            setEcosystemNotice({
+              tone: "success",
+              text: t("ecosystem.syncMergedRebuilt", {
+                name: app.name,
+                count: report.changedFiles.length,
+              }),
+            });
+          } else {
+            setEcosystemNotice({
+              tone: "success",
+              text: t("ecosystem.syncMerged", {
+                name: app.name,
+                count: report.changedFiles.length,
+              }),
+            });
+          }
         } else {
           setEcosystemNotice({
             tone: "warning",

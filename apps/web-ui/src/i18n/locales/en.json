@@ -1452,6 +1452,8 @@
     "exportSuccess": "Exported zero-secret recipe \"{{name}}\" ({{files}} files, {{size}}, secrets & local data stripped): {{path}}",
     "syncUpToDate": "\"{{name}}\" is already up to date with upstream.",
     "syncMerged": "Three-way merge succeeded for \"{{name}}\" ({{count}} file(s) updated) while preserving your customizations and pre-merge snapshot.",
+    "syncMergedRebuilt": "Three-way merge succeeded for \"{{name}}\" ({{count}} file(s) updated) with customizations preserved, safety snapshot saved, and incremental rebuild completed.",
+    "syncMergedRebuildFailed": "Upstream changes merged for \"{{name}}\" ({{count}} file(s) updated, safety snapshot saved), but automatic rebuild failed — troubleshoot in AI Workshop: {{reason}}",
     "syncConflicts": "Upstream sync for \"{{name}}\" found {{count}} conflict(s) (safety snapshot preserved; resolve in AI Companion or roll back): {{files}}",
     "syncOpenCompanion": "Resolve in AI Workshop",
     "promptCreatedBanner": "Created \"{{name}}\" — opening AI Companion Workshop with your prompt…",

@@ -2626,6 +2626,8 @@ export interface UpstreamSyncReport {
   incomingRev?: string | null;
   changedFiles: string[];
   conflictFiles: string[];
+  rebuilt?: boolean;
+  rebuildWarning?: string | null;
 }
 
 export type PromptSurfaceHint = "auto" | "web_window" | "desktop_widget";
@@ -2735,11 +2737,17 @@ export async function inspectFictilPackage(
 export async function syncAppUpstream(
   appId: string,
 ): Promise<UpstreamSyncReport> {
-  const res = await invoke<{ ok: boolean; report: UpstreamSyncReport }>(
-    "sync_app_upstream",
-    { appId },
-  );
-  return res.report;
+  const res = await invoke<{
+    ok: boolean;
+    report: UpstreamSyncReport;
+    rebuilt?: boolean;
+    rebuild_warning?: string | null;
+  }>("sync_app_upstream", { appId });
+  return {
+    ...res.report,
+    rebuilt: Boolean(res.rebuilt),
+    rebuildWarning: res.rebuild_warning ?? null,
+  };
 }
 
 export async function createAppFromPrompt(params: {

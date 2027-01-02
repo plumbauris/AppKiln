@@ -27,11 +27,12 @@ pub use importer::{
     ImportResult, ImportSource,
 };
 pub use onboarding::{
-    approved_start_path, ensure_plain_userdata_dirs, is_safe_manifest_start_command,
-    load_approved_start, matches_approved_start, permissions_for_trust_mode,
-    recommend_install_plan, resolve_trusted_runtime_stem, save_approved_start,
-    wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner, InstallPlanDecision,
-    InstallPlanPrompter, OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
+    approved_start_path, ensure_plain_userdata_dirs, ensure_tauri_custom_protocol_feature,
+    is_compiled_build_step, is_safe_manifest_start_command, load_approved_start,
+    matches_approved_start, permissions_for_trust_mode, recommend_install_plan,
+    resolve_trusted_runtime_stem, save_approved_start, wait_for_visible_window,
+    ApprovedStartRecord, ByokProxyProvisioner, InstallPlanDecision, InstallPlanPrompter,
+    OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
     OnboardingOrchestrator, OnboardingOutcome, OnboardingPhase, PreInstallPlan, SecretPrompter,
     SecretSubmission, APPROVED_START_FILENAME,
 };

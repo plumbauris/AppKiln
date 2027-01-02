@@ -675,18 +675,25 @@ impl OnboardingOrchestrator {
                 self.emit_log("manifest", redactor, &msg);
             }
             current_manifest = reloaded.map(|mut m| {
+                let mut needs_save = false;
+                if preserve_imported_source_meta(&mut m, &imported.source_meta) {
+                    needs_save = true;
+                }
                 let effective_mode = policy.trust_mode();
                 if interactive_plan_selected || effective_mode != OnboardingTrustMode::Strict {
                     m.declared_permissions = Some(permissions_for_trust_mode(
                         effective_mode,
                         audit_report.as_ref(),
                     ));
-                    let _ = m.save(&imported.sandbox_dir.join("fictil.manifest.json"));
+                    needs_save = true;
                 } else if m.declared_permissions.is_none() {
                     if let Some(ref sec_report) = audit_report {
                         m.declared_permissions = Some(sec_report.recommended_permissions.clone());
-                        let _ = m.save(&imported.sandbox_dir.join("fictil.manifest.json"));
+                        needs_save = true;
                     }
+                }
+                if needs_save {
+                    let _ = m.save(&imported.sandbox_dir.join("fictil.manifest.json"));
                 }
                 m
             });
@@ -836,6 +843,8 @@ impl OnboardingOrchestrator {
                         self.emit_log("manifest", redactor, &msg);
                     }
                     if let Some(mut next_manifest) = reloaded {
+                        let mut needs_save =
+                            preserve_imported_source_meta(&mut next_manifest, &imported.source_meta);
                         let effective_mode = policy.trust_mode();
                         if interactive_plan_selected || effective_mode != OnboardingTrustMode::Strict
                         {
@@ -843,6 +852,9 @@ impl OnboardingOrchestrator {
                                 effective_mode,
                                 audit_report.as_ref(),
                             ));
+                            needs_save = true;
+                        }
+                        if needs_save {
                             let _ = next_manifest
                                 .save(&imported.sandbox_dir.join("fictil.manifest.json"));
                         }
@@ -2681,7 +2693,7 @@ fn build_runtime_spec_from_scan(required_toolchains: &[String]) -> RuntimeSpec {
     spec
 }
 
-fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
+pub fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
     let stem = Path::new(cmd.trim())
         .file_stem()
         .and_then(|s| s.to_str())
@@ -2697,10 +2709,41 @@ fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
         .any(|a| a.to_ascii_lowercase().contains("tauri") || a.to_ascii_lowercase().contains("wails"))
 }
 
+/// Ensures an AI-authored `fictil.manifest.json` never erases the authoritative
+/// `source.type` / `source.url` captured when the user imported the project.
+fn preserve_imported_source_meta(
+    manifest: &mut FictilManifest,
+    imported_source: &fictil_core::SourceMeta,
+) -> bool {
+    let imported_has_url = imported_source
+        .url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|u| !u.is_empty());
+    let manifest_has_url = manifest
+        .source
+        .url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|u| !u.is_empty());
+    if imported_has_url && manifest.source.url != imported_source.url {
+        manifest.source = imported_source.clone();
+        return true;
+    }
+    if !manifest_has_url
+        && !imported_source.source_type.trim().is_empty()
+        && manifest.source.source_type != imported_source.source_type
+    {
+        manifest.source = imported_source.clone();
+        return true;
+    }
+    false
+}
+
 /// For direct `cargo build --release` commands inside a Tauri repository, ensures
 /// `--features tauri/custom-protocol` is passed when `custom-protocol` is not already
 /// specified so Tauri embeds `frontendDist` instead of trying to connect to `devUrl`.
-pub(crate) fn ensure_tauri_custom_protocol_feature(
+pub fn ensure_tauri_custom_protocol_feature(
     cwd: &Path,
     workspace_dir: &Path,
     cmd: &str,
@@ -3334,5 +3377,27 @@ mod tests {
         // Debug builds stay untouched.
         let mut debug_args = vec!["build".into()];
         assert!(!ensure_tauri_custom_protocol_feature(&ws, &ws, "cargo", &mut debug_args));
+    }
+
+    #[test]
+    fn preserve_imported_source_meta_restores_local_path_when_ai_overwrites_it() {
+        let mut manifest = FictilManifest::sample_web("local-app", "Local App");
+        manifest.source = fictil_core::SourceMeta {
+            source_type: "workspace".into(),
+            url: None,
+            imported_at: "2026-02-01T00:00:00Z".into(),
+        };
+        let imported = fictil_core::SourceMeta {
+            source_type: "local".into(),
+            url: Some("D:\\projects\\Littora".into()),
+            imported_at: "2027-01-02T10:00:00Z".into(),
+        };
+
+        assert!(preserve_imported_source_meta(&mut manifest, &imported));
+        assert_eq!(manifest.source.source_type, "local");
+        assert_eq!(manifest.source.url.as_deref(), Some("D:\\projects\\Littora"));
+
+        // Second call is idempotent when already matching.
+        assert!(!preserve_imported_source_meta(&mut manifest, &imported));
     }
 }

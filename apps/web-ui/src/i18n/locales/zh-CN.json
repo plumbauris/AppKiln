@@ -1452,6 +1452,8 @@
     "exportSuccess": "已导出零隐私配方包「{{name}}」（{{files}} 个文件，{{size}}，自动剔除密钥与本地数据）：{{path}}",
     "syncUpToDate": "「{{name}}」已是最新上游版本，无需合并。",
     "syncMerged": "「{{name}}」上游三方合并成功（{{count}} 个文件更新），已保留你的本地定制并备份合并前快照。",
+    "syncMergedRebuilt": "「{{name}}」上游三方合并成功（{{count}} 个文件更新），已保留你的本地定制、备份安全快照并自动完成增量重编。",
+    "syncMergedRebuildFailed": "「{{name}}」上游代码已合并（{{count}} 个文件更新，已备份安全快照），但自动重编失败，可在伴随 AI 工坊排查修复：{{reason}}",
     "syncConflicts": "「{{name}}」上游同步发现 {{count}} 处合并冲突（已保留安全快照，可在伴随 AI 工坊协助解决或一键回滚）：{{files}}",
     "syncOpenCompanion": "在 AI 工坊处理冲突",
     "promptCreatedBanner": "已创建「{{name}}」，正在唤醒伴随 AI 工坊按你的描述定制…",

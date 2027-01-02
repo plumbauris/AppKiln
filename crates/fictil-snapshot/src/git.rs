@@ -484,7 +484,8 @@ pub(crate) fn sync_upstream_and_merge(
     }
     let is_file = url.starts_with("file://");
     let is_http = url.starts_with("https://") || url.starts_with("http://127.0.0.1");
-    if !is_file && !is_http {
+    let is_local_dir = !url.contains("://") && Path::new(url).is_absolute();
+    if !is_file && !is_http && !is_local_dir {
         return Err(SnapshotError::InvalidInput(format!(
             "unsupported upstream URL scheme: {repo_url:?}"
         )));
@@ -516,7 +517,9 @@ pub(crate) fn sync_upstream_and_merge(
         root_sha
     };
 
-    // 2. Clone latest upstream into an isolated scratch folder with hardened git flags.
+    // 2. Stage latest upstream into an isolated scratch folder:
+    //    - Local source directory: safely copy non-ignored regular files (zero symlinks/reparse).
+    //    - Git URL (`https://`, `http://127.0.0.1`, `file://`): shallow clone with hardened git flags.
     let stage_root = engine
         .sandbox_dir
         .join(".fictil")
@@ -525,40 +528,44 @@ pub(crate) fn sync_upstream_and_merge(
     let _stage_cleanup = TempDirCleanup(stage_root.clone());
     let clone_dir = stage_root.join("clone");
 
-    let mut clone_cmd = runner.base_command();
-    let allow_proto = if is_file { "file" } else { "https:http" };
-    let file_allow = if is_file { "always" } else { "never" };
-    clone_cmd
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_ALLOW_PROTOCOL", allow_proto);
-    if !is_file {
-        for (k, v) in proxy_env {
-            clone_cmd.env(k, v);
+    if is_local_dir {
+        copy_local_upstream_tree(Path::new(url), &engine.sandbox_dir, &clone_dir, manifest)?;
+    } else {
+        let mut clone_cmd = runner.base_command();
+        let allow_proto = if is_file { "file" } else { "https:http" };
+        let file_allow = if is_file { "always" } else { "never" };
+        clone_cmd
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .env("GIT_ALLOW_PROTOCOL", allow_proto);
+        if !is_file {
+            for (k, v) in proxy_env {
+                clone_cmd.env(k, v);
+            }
         }
+        clone_cmd
+            .args([
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.symlinks=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                &format!("protocol.file.allow={file_allow}"),
+                "clone",
+                "--depth",
+                "1",
+                "--no-recurse-submodules",
+                "--",
+                url,
+            ])
+            .arg(&clone_dir);
+        let clone_out = clone_cmd.output()?;
+        ensure_success(&["clone", url], clone_out)?;
     }
-    clone_cmd
-        .args([
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.symlinks=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            &format!("protocol.file.allow={file_allow}"),
-            "clone",
-            "--depth",
-            "1",
-            "--no-recurse-submodules",
-            "--",
-            url,
-        ])
-        .arg(&clone_dir);
-    let clone_out = clone_cmd.output()?;
-    ensure_success(&["clone", url], clone_out)?;
 
     // Reject symlinks/reparse points inside freshly cloned upstream tree.
     let rel_files = collect_safe_clone_files(&clone_dir, manifest)?;
@@ -799,7 +806,15 @@ fn collect_safe_clone_files(
             if meta.is_dir() {
                 if matches!(
                     name_lc.as_str(),
-                    ".git" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | ".next" | ".fictil"
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                        | "dist"
+                        | ".next"
+                        | ".fictil"
                 ) {
                     continue;
                 }
@@ -825,6 +840,88 @@ fn collect_safe_clone_files(
     }
     files.sort();
     Ok(files)
+}
+
+fn copy_local_upstream_tree(
+    src_root: &Path,
+    sandbox_dir: &Path,
+    dst_root: &Path,
+    manifest: &FictilManifest,
+) -> Result<(), SnapshotError> {
+    let src_meta = fs::symlink_metadata(src_root).map_err(|e| {
+        SnapshotError::InvalidInput(format!(
+            "local upstream directory is not accessible ({}): {e}",
+            src_root.display()
+        ))
+    })?;
+    if is_reparse_or_symlink_meta(&src_meta) || !src_meta.is_dir() {
+        return Err(SnapshotError::InvalidInput(format!(
+            "local upstream source must be a regular directory: {}",
+            src_root.display()
+        )));
+    }
+    let canon_src = fs::canonicalize(src_root)?;
+    if let Ok(canon_sandbox) = fs::canonicalize(sandbox_dir) {
+        if canon_src.starts_with(&canon_sandbox) || canon_sandbox.starts_with(&canon_src) {
+            return Err(SnapshotError::InvalidInput(
+                "local upstream directory must not overlap with the app sandbox".into(),
+            ));
+        }
+    }
+
+    fs::create_dir_all(dst_root)?;
+    let mut stack = vec![canon_src.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_reparse_or_symlink_meta(&meta) {
+                continue;
+            }
+            let name_lc = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let rel = path
+                .strip_prefix(&canon_src)
+                .map_err(|_| SnapshotError::PathEscape(path.clone()))?;
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+
+            if meta.is_dir() {
+                if matches!(
+                    name_lc.as_str(),
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                        | "dist"
+                        | ".next"
+                        | ".fictil"
+                ) {
+                    continue;
+                }
+                stack.push(path);
+            } else if meta.is_file() {
+                if name_lc == ".env"
+                    || (name_lc.starts_with(".env.")
+                        && !matches!(
+                            name_lc.as_str(),
+                            ".env.example" | ".env.template" | ".env.sample"
+                        ))
+                    || name_lc.ends_with(".dpapi")
+                    || is_protected_manifest_or_userdata(&rel_str, manifest)
+                {
+                    continue;
+                }
+                let target = dst_root.join(rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&path, &target)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {

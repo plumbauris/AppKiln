@@ -5,14 +5,16 @@ use crate::rpc::{
 };
 use fictil_agent::{
     export_fictil_package, import_source_with_options, inspect_fictil_package,
-    save_approved_start, select_starter_for_prompt, ImportSource, PromptSurfaceHint,
+    save_approved_start, select_starter_for_prompt, touches_dependency_manifest, ImportSource,
+    PromptSurfaceHint,
 };
 use fictil_core::{
-    AppPermissionsRecord, AppRecord, AppState, FictilManifest, IsolationLevel, NetworkPolicy,
+    AppKind, AppPermissionsRecord, AppRecord, AppState, FictilManifest, IsolationLevel,
+    NetworkPolicy,
 };
 use fictil_ipc::RpcError;
 use fictil_sandbox::{resolve_proxy_env_overrides, RuntimeKind};
-use fictil_snapshot::SnapshotEngine;
+use fictil_snapshot::{SnapshotEngine, UpstreamSyncStatus};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -114,7 +116,7 @@ impl DaemonHandler {
             .filter(|u| !u.trim().is_empty())
             .ok_or_else(|| {
                 RpcError::invalid_request(
-                    "this app has no upstream Git repository URL configured in manifest.source.url",
+                    "this app has no upstream Git repository URL or local source directory configured in manifest.source.url",
                 )
             })?;
 
@@ -126,17 +128,103 @@ impl DaemonHandler {
             .unwrap_or_else(|| PathBuf::from("git"));
         let proxy_overrides = resolve_proxy_env_overrides(settings.inherit_system_proxy);
         let proxy_pairs: Vec<(String, String)> = proxy_overrides.set.into_iter().collect();
+        let sandbox_for_sync = sandbox_dir.clone();
+        let manifest_for_sync = manifest.clone();
 
         let report = tokio::task::spawn_blocking(move || {
-            let engine = SnapshotEngine::new(sandbox_dir, git_exe);
-            engine.sync_upstream_and_merge(&repo_url, &manifest, &proxy_pairs)
+            let engine = SnapshotEngine::new(sandbox_for_sync, git_exe);
+            engine.sync_upstream_and_merge(&repo_url, &manifest_for_sync, &proxy_pairs)
         })
         .await
         .map_err(|e| RpcError::internal(format!("upstream sync task failed: {e}")))?
         .map_err(|e| RpcError::internal(e.to_string()))?;
 
+        // After a clean 3-way merge, automatically rebuild compiled/bundled artifacts or
+        // refresh dependencies so the next launch runs the updated build immediately.
+        // Merge commits and safety snapshots are already persisted, so rebuild errors are
+        // surfaced as `rebuild_warning` rather than failing the RPC.
+        let mut rebuilt = false;
+        let mut rebuild_warning: Option<String> = None;
+        if report.status == UpstreamSyncStatus::Merged {
+            let latest_manifest = read_manifest_if_present(&sandbox_dir).unwrap_or(manifest);
+            let has_output_binary = latest_manifest
+                .build
+                .as_ref()
+                .and_then(|b| b.output_binary_trimmed())
+                .is_some();
+            let has_static_dist = latest_manifest
+                .build
+                .as_ref()
+                .and_then(|b| b.static_dist_trimmed())
+                .is_some();
+            let deps_changed = touches_dependency_manifest(&report.changed_files);
+            let is_compiled_native =
+                latest_manifest.kind == AppKind::NativeGui && !latest_manifest.setup.is_empty();
+
+            if has_output_binary {
+                match self
+                    .supervisor
+                    .run_binary_build(&root, &settings, &app_id, &latest_manifest)
+                    .await
+                {
+                    Ok(Ok(_)) => rebuilt = true,
+                    Ok(Err(err)) | Err(err) => {
+                        rebuild_warning =
+                            Some(self.supervisor.redact_text(&root, &app_id, &err));
+                    }
+                }
+            } else if has_static_dist {
+                let setup_ok = if deps_changed && !latest_manifest.setup.is_empty() {
+                    match self
+                        .supervisor
+                        .run_setup_commands(&root, &settings, &app_id, &latest_manifest)
+                        .await
+                    {
+                        Ok(()) => true,
+                        Err(err) => {
+                            rebuild_warning =
+                                Some(self.supervisor.redact_text(&root, &app_id, &err));
+                            false
+                        }
+                    }
+                } else {
+                    true
+                };
+                if setup_ok {
+                    match self
+                        .supervisor
+                        .run_static_build(&root, &settings, &app_id, &latest_manifest)
+                        .await
+                    {
+                        Ok(Ok(_)) => rebuilt = true,
+                        Ok(Err(err)) | Err(err) => {
+                            rebuild_warning =
+                                Some(self.supervisor.redact_text(&root, &app_id, &err));
+                        }
+                    }
+                }
+            } else if is_compiled_native || (deps_changed && !latest_manifest.setup.is_empty()) {
+                match self
+                    .supervisor
+                    .run_setup_commands(&root, &settings, &app_id, &latest_manifest)
+                    .await
+                {
+                    Ok(()) => rebuilt = true,
+                    Err(err) => {
+                        rebuild_warning =
+                            Some(self.supervisor.redact_text(&root, &app_id, &err));
+                    }
+                }
+            }
+        }
+
         self.touch_activity().await;
-        Ok(json!({ "ok": true, "report": report }))
+        Ok(json!({
+            "ok": true,
+            "report": report,
+            "rebuilt": rebuilt,
+            "rebuild_warning": rebuild_warning,
+        }))
     }
 
     pub(super) async fn handle_create_app_from_prompt(

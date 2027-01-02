@@ -75,6 +75,13 @@ pub struct SecurityAuditReport {
     pub scanned_files: usize,
 }
 
+const SELF_UPDATER_NPM_PACKAGES: &[&str] = &[
+    "@tauri-apps/plugin-updater",
+    "electron-updater",
+    "update-electron-app",
+    "electron-squirrel-startup",
+];
+
 const TELEMETRY_PACKAGES: &[&str] = &[
     "posthog-js",
     "posthog-node",
@@ -231,6 +238,10 @@ pub fn audit_workspace(workspace_dir: &Path) -> Result<SecurityAuditReport, Agen
         scanned_files += 1;
         inspect_package_json(&pkg_path, &mut findings);
     }
+
+    // 1b. Inspect package.json, Cargo.toml / src-tauri/Cargo.toml, and tauri.conf.json
+    //     for installer-based in-app self-updaters.
+    inspect_self_updaters(workspace_dir, &mut scanned_files, &mut findings);
 
     // 2. Inspect build scripts (setup.py / pyproject.toml / build.rs / CMakeLists.txt).
     for build_name in ["setup.py", "pyproject.toml", "build.rs", "CMakeLists.txt"] {
@@ -587,6 +598,95 @@ fn inspect_package_json(path: &Path, findings: &mut Vec<AuditFinding>) {
                 "Dependencies include: {joined}. Fictil's default policy excludes telemetry endpoints."
             ),
             file: Some("package.json".into()),
+            evidence: Some(joined),
+        });
+    }
+}
+
+fn inspect_self_updaters(
+    workspace_dir: &Path,
+    scanned_files: &mut usize,
+    findings: &mut Vec<AuditFinding>,
+) {
+    let mut evidences: BTreeSet<String> = BTreeSet::new();
+    let mut first_file: Option<String> = None;
+
+    let mut record = |file: &str, label: String| {
+        if first_file.is_none() {
+            first_file = Some(file.to_string());
+        }
+        evidences.insert(label);
+    };
+
+    // 1. Node/Electron/Tauri frontend dependencies in package.json.
+    let pkg_path = workspace_dir.join("package.json");
+    if let Some(raw) = read_bounded_utf8(&pkg_path, MAX_JSON_BYTES) {
+        if let Ok(json) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
+            for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+                if let Some(obj) = json.get(section).and_then(Value::as_object) {
+                    for dep in obj.keys() {
+                        let lower = dep.to_ascii_lowercase();
+                        if SELF_UPDATER_NPM_PACKAGES.iter().any(|p| lower == *p) {
+                            record("package.json", dep.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Rust Cargo manifests (`Cargo.toml`, `src-tauri/Cargo.toml`).
+    for rel in ["Cargo.toml", "src-tauri/Cargo.toml"] {
+        let candidate = workspace_dir.join(rel);
+        if let Some(raw) = read_bounded_utf8(&candidate, MAX_SOURCE_BYTES) {
+            *scanned_files += 1;
+            if raw.to_ascii_lowercase().contains("tauri-plugin-updater") {
+                record(rel, "tauri-plugin-updater".into());
+            }
+        }
+    }
+
+    // 3. Tauri configuration (`src-tauri/tauri.conf.json`, `tauri.conf.json`).
+    for rel in ["src-tauri/tauri.conf.json", "tauri.conf.json"] {
+        let candidate = workspace_dir.join(rel);
+        if let Some(raw) = read_bounded_utf8(&candidate, MAX_JSON_BYTES) {
+            *scanned_files += 1;
+            if let Ok(json) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
+                let v2_updater = json
+                    .get("plugins")
+                    .and_then(|p| p.get("updater"))
+                    .is_some_and(|v| !v.is_null());
+                let v1_updater = json
+                    .get("tauri")
+                    .and_then(|t| t.get("updater"))
+                    .and_then(|u| u.get("active"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if v2_updater {
+                    record(rel, format!("{rel} (plugins.updater)"));
+                } else if v1_updater {
+                    record(rel, format!("{rel} (tauri.updater.active)"));
+                }
+            }
+        }
+    }
+
+    if !evidences.is_empty() {
+        let joined = evidences.into_iter().collect::<Vec<_>>().join(", ");
+        findings.push(AuditFinding {
+            id: "in-app-self-updater".into(),
+            severity: AuditRiskLevel::Yellow,
+            category: "self_updater".into(),
+            title_zh: "检测到应用内置自动更新器（建议改用 Fictil 上游同步）".into(),
+            title_en: "Detected built-in in-app self-updater (use Fictil Sync Upstream instead)"
+                .into(),
+            detail_zh: format!(
+                "检测到内置更新组件：{joined}。应用自带安装包自更新可能会尝试覆写沙盒外目录或在隔离环境中失败；建议关闭应用内自动更新，改用 Fictil 的「同步上游更新」保留定制并安全升级。"
+            ),
+            detail_en: format!(
+                "Detected built-in updater components: {joined}. In-app installer self-updates may attempt to write outside the sandbox or fail under isolation; disable in-app auto-updates and use Fictil's \"Sync Upstream\" instead to preserve customizations safely."
+            ),
+            file: first_file,
             evidence: Some(joined),
         });
     }

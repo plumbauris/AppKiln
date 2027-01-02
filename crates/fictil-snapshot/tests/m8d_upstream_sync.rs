@@ -128,3 +128,69 @@ fn upstream_sync_three_way_merges_cleanly_detects_conflicts_and_exports_patch() 
         "body { color: coral; }\n"
     );
 }
+
+#[test]
+fn upstream_sync_supports_local_directory_and_skips_build_artifacts() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Plain local source folder (no .git needed) with build artifacts that must be skipped.
+    let local_src = tmp.path().join("local_source");
+    fs::create_dir_all(local_src.join("src")).unwrap();
+    fs::create_dir_all(local_src.join("target/release")).unwrap();
+    fs::create_dir_all(local_src.join("node_modules/pkg")).unwrap();
+    fs::write(local_src.join("src/main.rs"), "fn main() { println!(\"v1\"); }\n").unwrap();
+    fs::write(local_src.join("theme.css"), "body { color: black; }\n").unwrap();
+    fs::write(local_src.join("target/release/huge.bin"), "build-artifact").unwrap();
+    fs::write(local_src.join("node_modules/pkg/index.js"), "ignored").unwrap();
+
+    // 2. Seed sandbox workspace matching v1 & pin refs/fictil/upstream.
+    let sandbox_dir = tmp.path().join("sandbox");
+    let ws = sandbox_dir.join("workspace");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(ws.join("src/main.rs"), "fn main() { println!(\"v1\"); }\n").unwrap();
+    fs::write(ws.join("theme.css"), "body { color: black; }\n").unwrap();
+
+    let manifest = FictilManifest::sample_web("local-sync-demo", "Local Sync Demo");
+    manifest.save(&ws.join("fictil.manifest.json")).unwrap();
+    let engine = SnapshotEngine::new(sandbox_dir.clone(), PathBuf::from("git"));
+    engine.init_or_sync(&manifest).unwrap();
+    engine.commit_snapshot("Initial local import").unwrap();
+    engine.pin_upstream_ref(None).unwrap();
+
+    // 3. User customizes theme.css inside Fictil sandbox.
+    fs::write(ws.join("theme.css"), "body { color: coral; }\n").unwrap();
+    engine.commit_snapshot("Local AI customization").unwrap();
+
+    let local_src_str = local_src.to_string_lossy().to_string();
+
+    // 4. Unchanged local source -> AlreadyUpToDate.
+    let noop = engine
+        .sync_upstream_and_merge(&local_src_str, &manifest, &[])
+        .unwrap();
+    assert_eq!(noop.status, UpstreamSyncStatus::AlreadyUpToDate);
+
+    // 5. Local source updates src/main.rs and adds a new file.
+    fs::write(local_src.join("src/main.rs"), "fn main() { println!(\"v2\"); }\n").unwrap();
+    fs::write(local_src.join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
+
+    let merged = engine
+        .sync_upstream_and_merge(&local_src_str, &manifest, &[])
+        .unwrap();
+    assert_eq!(merged.status, UpstreamSyncStatus::Merged);
+    assert!(merged.conflict_files.is_empty());
+    assert!(merged.changed_files.contains(&"src/main.rs".to_string()));
+    assert!(merged.changed_files.contains(&"src/extra.rs".to_string()));
+    assert!(fs::read_to_string(ws.join("src/main.rs")).unwrap().contains("v2"));
+    assert!(fs::read_to_string(ws.join("theme.css")).unwrap().contains("coral"));
+    assert!(!ws.join("target/release/huge.bin").exists());
+    assert!(!ws.join("node_modules/pkg/index.js").exists());
+
+    // 6. Reject local upstream directory overlapping the sandbox itself.
+    let overlap_err = engine
+        .sync_upstream_and_merge(&ws.to_string_lossy(), &manifest, &[])
+        .unwrap_err();
+    assert!(
+        overlap_err.to_string().contains("overlap"),
+        "expected overlap error, got: {overlap_err}"
+    );
+}

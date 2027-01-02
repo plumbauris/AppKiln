@@ -3,7 +3,10 @@ use crate::supervisor::state::{
     is_reparse_or_symlink, is_safe_file_within, load_and_normalize_manifest, merge_command_env,
     DenyAllPrompter, ManagedAppSupervisor, RebuildOutcome, ServeMode,
 };
-use fictil_agent::{resolve_trusted_runtime_stem, PolicyDecision, ToolPolicyGate};
+use fictil_agent::{
+    ensure_tauri_custom_protocol_feature, is_compiled_build_step, resolve_trusted_runtime_stem,
+    PolicyDecision, ToolPolicyGate,
+};
 use fictil_core::{
     is_protected_manifest_env_key, AppKind, AppState, DeclaredPermissions, FictilManifest,
     FictilRoot, IsolationLevel, NetworkPolicy, Settings,
@@ -19,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+const COMPILED_SETUP_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Package registry and China-mirror domains permitted during Stage 1 dependency
 /// fetch of a two-stage compiled build. Stage 2 (actual compilation) runs strictly
@@ -78,12 +82,20 @@ impl ManagedAppSupervisor {
             app_id.to_string(),
             Arc::new(DenyAllPrompter),
         );
+        let mut build_args = build.args.clone();
+        let workspace_dir = sandbox_dir.join("workspace");
+        ensure_tauri_custom_protocol_feature(
+            &workspace_dir,
+            &workspace_dir,
+            &build.cmd,
+            &mut build_args,
+        );
         let build_cwd = validate_manifest_command_for_exec(
             root,
             &sandbox_dir,
             &policy,
             &build.cmd,
-            &build.args,
+            &build_args,
             ".",
         )?;
         let Some(static_dist) = build.static_dist_trimmed() else {
@@ -316,9 +328,14 @@ impl ManagedAppSupervisor {
         let driver = self
             .resolve_driver_for_app(root, app_id, manifest)
             .ok_or_else(|| "fictil_root is not configured".to_string())?;
+        driver
+            .ensure_runtimes(&manifest.runtimes, None)
+            .await
+            .map_err(|e| format!("failed to provision required runtimes: {e}"))?;
         let sandbox_dir = root
             .try_sandbox_dir(app_id)
             .map_err(|e| format!("invalid app_id: {e}"))?;
+        let workspace_dir = sandbox_dir.join("workspace");
         let policy = ToolPolicyGate::new(
             sandbox_dir.clone(),
             app_id.to_string(),
@@ -343,24 +360,39 @@ impl ManagedAppSupervisor {
                 }
             }
             let cwd_rel = step.cwd.as_deref().unwrap_or(".");
+            let cwd_preview = policy
+                .check_read_path(cwd_rel)
+                .map_err(|e| format!("invalid command cwd {cwd_rel:?}: {e}"))?;
+            let mut step_args = step.args.clone();
+            ensure_tauri_custom_protocol_feature(
+                &cwd_preview,
+                &workspace_dir,
+                &step.cmd,
+                &mut step_args,
+            );
             let cwd = validate_manifest_command_for_exec(
                 root,
                 &sandbox_dir,
                 &policy,
                 &step.cmd,
-                &step.args,
+                &step_args,
                 cwd_rel,
             )?;
+            let step_timeout = if is_compiled_build_step(&step.cmd, &step_args) {
+                COMPILED_SETUP_TIMEOUT
+            } else {
+                DEFAULT_SETUP_TIMEOUT
+            };
             let step_env = merge_command_env(&step.env, &extra_env);
             let output = driver
                 .exec_command(
                     &sandbox_ctx,
                     CommandSpec {
                         program: PathBuf::from(&step.cmd),
-                        args: step.args.clone(),
+                        args: step_args,
                         cwd,
                         env: step_env,
-                        timeout: DEFAULT_SETUP_TIMEOUT,
+                        timeout: step_timeout,
                         hide_window: true,
                     },
                 )
@@ -396,7 +428,13 @@ impl ManagedAppSupervisor {
         app_id: &str,
         manifest: &FictilManifest,
     ) -> Result<Result<PathBuf, String>, String> {
-        self.run_binary_build_with_timeout(root, settings, app_id, manifest, DEFAULT_BUILD_TIMEOUT)
+        let timeout = manifest
+            .build
+            .as_ref()
+            .filter(|b| is_compiled_build_step(&b.cmd, &b.args))
+            .map(|_| COMPILED_SETUP_TIMEOUT)
+            .unwrap_or(DEFAULT_BUILD_TIMEOUT);
+        self.run_binary_build_with_timeout(root, settings, app_id, manifest, timeout)
             .await
     }
 
@@ -424,12 +462,20 @@ impl ManagedAppSupervisor {
             app_id.to_string(),
             Arc::new(DenyAllPrompter),
         );
+        let mut build_args = build.args.clone();
+        let workspace_dir = sandbox_dir.join("workspace");
+        ensure_tauri_custom_protocol_feature(
+            &workspace_dir,
+            &workspace_dir,
+            &build.cmd,
+            &mut build_args,
+        );
         let build_cwd = validate_manifest_command_for_exec(
             root,
             &sandbox_dir,
             &policy,
             &build.cmd,
-            &build.args,
+            &build_args,
             ".",
         )?;
 
@@ -563,7 +609,7 @@ impl ManagedAppSupervisor {
                 &stage2_ctx,
                 CommandSpec {
                     program: PathBuf::from(&build.cmd),
-                    args: build.args.clone(),
+                    args: build_args,
                     cwd: build_cwd,
                     env: stage2_env,
                     timeout,

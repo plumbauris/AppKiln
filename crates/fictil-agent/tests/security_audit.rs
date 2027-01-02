@@ -141,3 +141,41 @@ fn domain_classifier_and_extractor_handle_edge_cases() {
     );
     assert_eq!(extracted, vec!["api.github.com", "auth.example.io"]);
 }
+
+#[test]
+fn in_app_self_updaters_are_flagged_as_deduplicated_yellow_advisory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    fs::create_dir_all(ws.join("src-tauri")).unwrap();
+    fs::write(
+        ws.join("package.json"),
+        "\u{feff}{\"name\":\"desktop-notes\",\"dependencies\":{\"@tauri-apps/plugin-updater\":\"^2.0.0\"}}",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("src-tauri/Cargo.toml"),
+        "[package]\nname = \"desktop-notes\"\n[dependencies]\ntauri-plugin-updater = \"2\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("src-tauri/tauri.conf.json"),
+        "\u{feff}{\"plugins\":{\"updater\":{\"endpoints\":[\"https://updates.example.net/latest.json\"]}}}",
+    )
+    .unwrap();
+
+    let report = audit_workspace(ws).unwrap();
+    assert_eq!(report.risk_level, AuditRiskLevel::Yellow);
+    let updater_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.category == "self_updater")
+        .collect();
+    assert_eq!(updater_findings.len(), 1);
+    let finding = updater_findings[0];
+    assert_eq!(finding.id, "in-app-self-updater");
+    assert_eq!(finding.severity, AuditRiskLevel::Yellow);
+    let evidence = finding.evidence.as_deref().unwrap_or_default();
+    assert!(evidence.contains("@tauri-apps/plugin-updater"));
+    assert!(evidence.contains("tauri-plugin-updater"));
+    assert!(evidence.contains("plugins.updater"));
+}
