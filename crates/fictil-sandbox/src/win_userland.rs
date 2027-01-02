@@ -768,8 +768,42 @@ pub fn strip_ansi_escapes(raw: &str) -> String {
     out
 }
 
+pub fn decode_console_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{
+            MultiByteToWideChar, CP_ACP, CP_OEMCP, MB_ERR_INVALID_CHARS, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+        };
+        let try_cp = |cp: u32, flags: MULTI_BYTE_TO_WIDE_CHAR_FLAGS| -> Option<String> {
+            let needed = unsafe { MultiByteToWideChar(cp, flags, bytes, None) };
+            if needed <= 0 {
+                return None;
+            }
+            let mut wide = vec![0u16; needed as usize];
+            let written = unsafe { MultiByteToWideChar(cp, flags, bytes, Some(&mut wide)) };
+            if written <= 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&wide[..written as usize]))
+        };
+        if let Some(decoded) = try_cp(CP_ACP, MB_ERR_INVALID_CHARS)
+            .or_else(|| try_cp(CP_OEMCP, MB_ERR_INVALID_CHARS))
+            .or_else(|| try_cp(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0)))
+        {
+            return decoded;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn emit_cleaned_line(raw_line: &[u8], sink: &OutputLineSink, last_line: &mut String) {
-    let text = String::from_utf8_lossy(raw_line);
+    let text = decode_console_bytes(raw_line);
     let cleaned = strip_ansi_escapes(&text).trim().to_string();
     if cleaned.is_empty() || cleaned == *last_line {
         return;
@@ -830,7 +864,7 @@ async fn finish_pipe_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> S
         return String::new();
     };
     match timeout(READER_DRAIN_TIMEOUT, handle).await {
-        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(Ok(bytes)) => decode_console_bytes(&bytes),
         _ => String::new(),
     }
 }
@@ -881,6 +915,19 @@ mod tests {
     }
 
     #[test]
+    fn decode_console_bytes_preserves_utf8_and_decodes_non_utf8_ansi() {
+        assert_eq!(decode_console_bytes("正常 UTF-8 日志".as_bytes()), "正常 UTF-8 日志");
+        // Non-UTF-8 bytes (e.g. GBK/CP936 PowerShell stderr on Chinese Windows) must decode cleanly without replacement chars when matching system ANSI codepage.
+        let gbk_node_err = b"node : \xce\xde\xb7\xa8\xbd\xab\xa1\xb0node\xa1\xb1\xca\xb6\xb1\xf0";
+        let decoded = decode_console_bytes(gbk_node_err);
+        assert!(decoded.starts_with("node : "));
+        assert!(
+            !decoded.contains('\u{fffd}'),
+            "expected native Windows ANSI decoding without U+FFFD mojibake, got: {decoded:?}"
+        );
+    }
+
+    #[test]
     fn strip_exe_suffix_handles_non_ascii_without_panicking() {
         assert_eq!(strip_exe_suffix("工具"), "工具");
         assert_eq!(strip_exe_suffix("脚本.EXE"), "脚本");
@@ -917,7 +964,10 @@ mod tests {
         let sandbox = WinUserlandSandbox::new(root.clone(), Settings::default());
 
         // Without managed Python installed, bare `python` falls back unchanged for parent PATH lookup.
-        assert_eq!(sandbox.resolve_program(Path::new("python")), PathBuf::from("python"));
+        assert_eq!(
+            sandbox.resolve_program(Path::new("python"), tmp.path()),
+            PathBuf::from("python")
+        );
 
         // Stage two managed Python versions; newest matching entry wins.
         let py311 = root
@@ -934,9 +984,18 @@ mod tests {
         fs::write(py312.join("python.exe"), b"py312").unwrap();
         fs::write(py312.join("pythonw.exe"), b"py312w").unwrap();
 
-        assert_eq!(sandbox.resolve_program(Path::new("python")), py312.join("python.exe"));
-        assert_eq!(sandbox.resolve_program(Path::new("python3")), py312.join("python.exe"));
-        assert_eq!(sandbox.resolve_program(Path::new("pythonw")), py312.join("pythonw.exe"));
+        assert_eq!(
+            sandbox.resolve_program(Path::new("python"), tmp.path()),
+            py312.join("python.exe")
+        );
+        assert_eq!(
+            sandbox.resolve_program(Path::new("python3"), tmp.path()),
+            py312.join("python.exe")
+        );
+        assert_eq!(
+            sandbox.resolve_program(Path::new("pythonw"), tmp.path()),
+            py312.join("pythonw.exe")
+        );
         assert_eq!(
             find_managed_python_in_store(&root, Some("3.11"), "python.exe"),
             Some(py311.join("python.exe"))

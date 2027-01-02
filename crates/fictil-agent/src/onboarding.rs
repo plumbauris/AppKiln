@@ -480,13 +480,43 @@ impl OnboardingOrchestrator {
         })?;
         let app_log_path = logs_dir.join("app.log");
 
-        // 4. If no valid manifest exists yet, invoke AI configuration agent first.
+        // 4. If no valid manifest exists yet, pre-provision detected runtimes/toolchains
+        //    (Step 3: ProvisioningRuntimes) BEFORE invoking the AI configuration agent (Step 4)
+        //    so `node`, `pnpm`, `uv`, `cargo`, `go`, etc. are already installed on PATH.
         if current_manifest.is_none() {
             let Some(provider) = self.deps.provider.clone() else {
                 return Err(AgentError::InvalidConfig(
                     "no fictil.manifest.json found and no AI provider is configured".into(),
                 ));
             };
+
+            if self.deps.config.auto_install_runtimes && !report.required_toolchains.is_empty() {
+                let pre_spec = build_runtime_spec_from_scan(&report.required_toolchains);
+                if !pre_spec.effective_toolchains().is_empty() {
+                    ensure_not_cancelled(&cancel)?;
+                    self.emit_phase(OnboardingPhase::ProvisioningRuntimes);
+                    let progress_sink = self.deps.event_sink.clone().map(|sink| -> ProgressSink {
+                        Arc::new(move |progress: ProgressEvent| {
+                            sink(OnboardingEvent::RuntimeProgress { progress });
+                        })
+                    });
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                        res = self.deps.driver.ensure_runtimes(&pre_spec, progress_sink) => {
+                            if let Err(err) = res {
+                                self.emit_log(
+                                    "runtimes",
+                                    redactor,
+                                    &format!("Pre-provisioning detected toolchains warning: {err}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            ensure_not_cancelled(&cancel)?;
             self.emit_phase(OnboardingPhase::ConfiguringWithAi);
             let combined = combine_secret_env(&secret_env, &byok_env);
             // Do not lock synthetic bootstrap userdata_paths in WorkspaceToolbox::write_manifest;
@@ -2335,7 +2365,7 @@ fn read_log_tail_redacted(path: &Path, redactor: &SecretRedactor, max_lines: usi
     } else {
         &buf[..]
     };
-    let raw = String::from_utf8_lossy(slice);
+    let raw = fictil_sandbox::decode_console_bytes(slice);
     // Always redact BEFORE stripping ANSI or capping lines/bytes so secrets crossing truncation bounds never leak.
     let redacted = redactor.redact(&raw);
     let cleaned = strip_ansi_escapes(&redacted);
@@ -2364,6 +2394,32 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     format!("{prefix}...")
 }
 
+fn build_runtime_spec_from_scan(required_toolchains: &[String]) -> RuntimeSpec {
+    let mut spec = RuntimeSpec::default();
+    for raw in required_toolchains {
+        let id = raw.trim().to_ascii_lowercase();
+        match id.as_str() {
+            "node" | "pnpm" => {
+                if spec.node.is_none() {
+                    spec.node = Some("22".into());
+                }
+            }
+            "uv" | "python" => {
+                if spec.python.is_none() {
+                    spec.python = Some("3.12".into());
+                }
+            }
+            // Skip proprietary license-gated `msvc` during unattended pre-scan provisioning;
+            // if already installed by the user it is automatically picked up via EnvBuilder.
+            "msvc" | "" => {}
+            other => {
+                spec.toolchains.insert(other.to_string(), "latest".into());
+            }
+        }
+    }
+    spec
+}
+
 fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
     let stem = Path::new(cmd.trim())
         .file_stem()
@@ -2387,6 +2443,7 @@ fn build_system_prompt(app_id: &str) -> String {
          - Always call write_manifest with id \"{app_id}\".\n\
          - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include persistent data patterns such as {DEFAULT_USERDATA_PATHS:?} as appropriate.\n\
          - Declare all needed managed runtimes/compilers in manifest.runtimes (use runtimes.node / runtimes.python and/or runtimes.toolchains with IDs from: \"node\", \"uv\", \"go\", \"rust\", \"cmake\", \"ninja\", \"llvm-mingw\", \"msvc\", \"dotnet\").\n\
+         - Detected managed runtimes/toolchains are already provisioned on PATH inside the sandbox; call `node`, `pnpm`, `uv`, `cargo`, `go`, `cmake`, `dotnet` directly rather than wrapping them inside `powershell`.\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
          - For compiled projects (Go, Rust, Tauri, Wails, C/C++ CMake, .NET): put build steps in manifest.setup and output the final Windows .exe INSIDE the workspace directory (note: CARGO_TARGET_DIR defaults to a temp dir outside workspace, so for Rust/Tauri pass `--target-dir ./target` or `--target-dir ./src-tauri/target`, and for Go pass `-o ./bin/app.exe`), then set start.cmd to that workspace-relative .exe path with kind \"native_gui\" and readiness `{{\"type\":\"window\",\"timeoutSec\":45}}` (or kind \"web\" with 127.0.0.1:{{{{PORT}}}} for HTTP servers).\n\
          - For Tauri projects on Windows: build the frontend first (`pnpm install`, `pnpm build`), then compile the Rust desktop binary (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target`) or `pnpm tauri build --no-bundle` and launch the resulting `.exe`. If linking fails due to missing `link.exe` / Windows SDK, tell the user clearly to enable portable MSVC + Windows SDK in Settings -> Runtimes & Toolchains.\n\

@@ -142,8 +142,8 @@ impl SandboxDriver for HostToolSandbox {
                 let _ = job.terminate_tree();
                 Ok(CommandOutput {
                     exit_code: out.status.code().unwrap_or(-1),
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    stdout: crate::win_userland::decode_console_bytes(&out.stdout),
+                    stderr: crate::win_userland::decode_console_bytes(&out.stderr),
                 })
             }
             Ok(Err(err)) => {

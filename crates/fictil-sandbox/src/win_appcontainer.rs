@@ -1513,7 +1513,7 @@ fn read_pipe_to_string(handle: OwnedHandle, on_line: Option<OutputLineSink>) -> 
             for &b in slice {
                 if b == b'\n' || b == b'\r' {
                     if !line_buf.is_empty() {
-                        let raw = String::from_utf8_lossy(&line_buf);
+                        let raw = crate::win_userland::decode_console_bytes(&line_buf);
                         let cleaned = strip_ansi_escapes(&raw);
                         let trimmed = cleaned.trim();
                         if !trimmed.is_empty() {
@@ -1529,7 +1529,7 @@ fn read_pipe_to_string(handle: OwnedHandle, on_line: Option<OutputLineSink>) -> 
     }
     if let Some(ref sink) = on_line {
         if !line_buf.is_empty() {
-            let raw = String::from_utf8_lossy(&line_buf);
+            let raw = crate::win_userland::decode_console_bytes(&line_buf);
             let cleaned = strip_ansi_escapes(&raw);
             let trimmed = cleaned.trim();
             if !trimmed.is_empty() {
@@ -1537,7 +1537,7 @@ fn read_pipe_to_string(handle: OwnedHandle, on_line: Option<OutputLineSink>) -> 
             }
         }
     }
-    String::from_utf8_lossy(&total).into_owned()
+    crate::win_userland::decode_console_bytes(&total)
 }
 
 fn join_pipe_thread(handle: std::thread::JoinHandle<String>) -> String {

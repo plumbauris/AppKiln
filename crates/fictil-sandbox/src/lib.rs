@@ -47,4 +47,4 @@ pub use win_appcontainer::{
     validate_grantable_host_file, validate_grantable_host_folder, AppContainerProfileInfo,
     WinAppContainerSandbox, APPCONTAINER_PROFILE_PREFIX,
 };
-pub use win_userland::{strip_ansi_escapes, WinUserlandSandbox};
+pub use win_userland::{decode_console_bytes, strip_ansi_escapes, WinUserlandSandbox};
