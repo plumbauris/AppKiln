@@ -40,7 +40,7 @@ const MAX_LOG_READ_BYTES: u64 = 256 * 1024;
 const MAX_LOG_TAIL_BYTES: usize = 32 * 1024;
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(300);
-const COMPILED_SETUP_TIMEOUT: Duration = Duration::from_secs(900);
+const COMPILED_SETUP_TIMEOUT: Duration = Duration::from_secs(1800);
 const MAX_TOOL_SUMMARY_CHARS: usize = 240;
 const OVERSIZED_LOG_LINE_PLACEHOLDER: &str =
     "...[single log line exceeded tail buffer; omitted for secret safety]...";
@@ -661,6 +661,7 @@ impl OnboardingOrchestrator {
                 redactor,
                 build_system_prompt(&imported.app_id),
                 user_prompt,
+                true,
                 &cancel,
             )
             .await?;
@@ -821,6 +822,7 @@ impl OnboardingOrchestrator {
                         redactor,
                         build_system_prompt(&imported.app_id),
                         repair_prompt,
+                        current_manifest.is_none(),
                         &cancel,
                     )
                     .await?;
@@ -1356,6 +1358,7 @@ impl OnboardingOrchestrator {
         redactor: &SecretRedactor,
         system_prompt: String,
         initial_user_prompt: String,
+        require_manifest: bool,
         cancel: &CancellationToken,
     ) -> Result<(), AgentError> {
         let toolbox = WorkspaceToolbox::new(
@@ -1371,8 +1374,31 @@ impl OnboardingOrchestrator {
         }];
 
         let max_turns = self.deps.config.max_agent_turns.max(1);
-        for _turn in 0..max_turns {
+        let nudge_turn = if max_turns >= 6 {
+            Some(max_turns - 4)
+        } else {
+            None
+        };
+        let mut nudged_for_manifest = false;
+        let mut hit_turn_limit = true;
+
+        for turn in 0..max_turns {
             ensure_not_cancelled(cancel)?;
+
+            if require_manifest
+                && !toolbox.manifest_changed()
+                && !nudged_for_manifest
+                && nudge_turn.is_some_and(|t| turn >= t)
+            {
+                nudged_for_manifest = true;
+                messages.push(ChatMessage {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(format!(
+                        "[Fictil] Only {} turns remain and fictil.manifest.json has not been saved yet. Stop exploring source files or running test builds, and call write_manifest NOW (put install/build steps in manifest.setup; Fictil will run them and verify launch).",
+                        max_turns.saturating_sub(turn)
+                    ))],
+                });
+            }
 
             let sink_opt = self.deps.event_sink.clone();
             let sink_redactor = redactor.clone();
@@ -1404,7 +1430,8 @@ impl OnboardingOrchestrator {
             }
 
             if resp.tool_calls.is_empty() {
-                return Ok(());
+                hit_turn_limit = false;
+                break;
             }
 
             let mut result_parts = Vec::with_capacity(resp.tool_calls.len());
@@ -1438,11 +1465,78 @@ impl OnboardingOrchestrator {
             });
         }
 
-        self.emit_log(
-            "agent",
-            redactor,
-            &format!("Reached max_agent_turns ({max_turns}); proceeding to launch verification"),
-        );
+        // If exploration hit the turn limit (or stopped) without saving a required manifest,
+        // execute one focused finalization turn exposing ONLY `write_manifest` so the model
+        // cannot spend another turn searching files or probing commands.
+        if require_manifest && !toolbox.manifest_changed() {
+            ensure_not_cancelled(cancel)?;
+            let manifest_only_tools: Vec<_> = tools
+                .into_iter()
+                .filter(|t| t.name == "write_manifest")
+                .collect();
+            if !manifest_only_tools.is_empty() {
+                self.emit_log(
+                    "agent",
+                    redactor,
+                    "Manifest not saved yet; requesting final write_manifest call before verification.",
+                );
+                messages.push(ChatMessage {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(
+                        "[Fictil] FINAL TURN: fictil.manifest.json is still missing. Call `write_manifest` immediately with your complete manifest JSON (put install and build steps inside `setup`, and set `start` to the built executable or server command)."
+                            .into(),
+                    )],
+                });
+                let sink_opt = self.deps.event_sink.clone();
+                let sink_redactor = redactor.clone();
+                let sink: StreamSink = Arc::new(move |ev| {
+                    if let (Some(ref out), LlmStreamEvent::TextDelta(delta)) = (&sink_opt, ev) {
+                        out(OnboardingEvent::AiTextDelta {
+                            delta: sink_redactor.redact(&delta),
+                        });
+                    }
+                });
+                let req = LlmRequest {
+                    system_prompt: Some(system_prompt),
+                    messages,
+                    tools: manifest_only_tools,
+                    max_tokens: None,
+                    temperature: Some(0.0),
+                };
+                if let Ok(resp) = provider.stream_chat(req, sink, cancel.clone()).await {
+                    ensure_not_cancelled(cancel)?;
+                    for call in resp.tool_calls {
+                        if call.name != "write_manifest" {
+                            continue;
+                        }
+                        ensure_not_cancelled(cancel)?;
+                        let exec_res = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                            res = toolbox.execute(&call.name, call.arguments) => res,
+                        };
+                        let (content, is_error) = match exec_res {
+                            Ok(out) => (redactor.redact(&out), false),
+                            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                            Err(err) => (redact_error_message(redactor, &err.to_string()), true),
+                        };
+                        self.emit(OnboardingEvent::ToolActivity {
+                            tool_name: call.name,
+                            summary: truncate_chars(&content, MAX_TOOL_SUMMARY_CHARS),
+                            is_error,
+                        });
+                    }
+                }
+            }
+        }
+
+        if hit_turn_limit {
+            self.emit_log(
+                "agent",
+                redactor,
+                &format!("Reached max_agent_turns ({max_turns}); proceeding to launch verification"),
+            );
+        }
         Ok(())
     }
 
@@ -2715,13 +2809,14 @@ fn build_system_prompt(app_id: &str) -> String {
     format!(
         "You are Fictil's zero-config onboarding engineer. Configure, build, and repair the imported app inside the isolated Windows x64 sandbox so it launches cleanly.\n\
          Rules:\n\
-         - Always call write_manifest with id \"{app_id}\".\n\
-         - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include persistent data patterns such as {DEFAULT_USERDATA_PATHS:?} as appropriate.\n\
+         - Be fast and decisive: read ONLY key config/build files (`package.json`, `Cargo.toml`, `src-tauri/tauri.conf.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, etc.), then call `write_manifest` promptly (aim for <= 5 turns) with id \"{app_id}\".\n\
+         - Do NOT exhaust turns auditing unrelated app source files or running long installs/compiles inside `run_command` — put install & build steps inside `manifest.setup` and let Fictil execute them with live progress and a 30-minute build timeout. If setup or launch fails, Fictil automatically provides the exact error logs in self-healing.\n\
+         - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include workspace-relative persistent data patterns such as {DEFAULT_USERDATA_PATHS:?}. Fictil automatically redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, and `XDG_*` into `<sandbox>/userdata/` — NEVER run commands probing `$env:APPDATA`, `%APPDATA%`, or `$env:USERPROFILE` (blocked by policy).\n\
          - Declare all needed managed runtimes/compilers in manifest.runtimes (use runtimes.node / runtimes.python and/or runtimes.toolchains with IDs from: \"node\", \"uv\", \"go\", \"rust\", \"cmake\", \"ninja\", \"llvm-mingw\", \"msvc\", \"dotnet\").\n\
-         - Detected managed runtimes/toolchains are already provisioned on PATH inside the sandbox. Use `list_files` and `read_file` to inspect files, and call `node`, `pnpm`, `uv`, `cargo`, `rustc`, `rustup`, `go`, `cmake`, `dotnet` directly as single commands instead of probing the filesystem with `powershell -Command \"a; b; c\"`.\n\
+         - Detected managed runtimes/toolchains (and host/portable MSVC + Windows SDK when available) are already wired onto PATH/INCLUDE/LIB inside the sandbox. Use `list_files` and `read_file` to inspect files, and call `node`, `pnpm`, `uv`, `cargo`, `rustc`, `rustup`, `go`, `cmake`, `dotnet` directly as single commands instead of probing the filesystem with `powershell -Command \"a; b; c\"`.\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
          - For compiled projects (Go, Rust, Tauri, Wails, C/C++ CMake, .NET): put build steps in manifest.setup and output the final Windows .exe INSIDE the workspace directory (note: CARGO_TARGET_DIR defaults to a temp dir outside workspace, so for Rust/Tauri pass `--target-dir ./target` or `--target-dir ./src-tauri/target`, and for Go pass `-o ./bin/app.exe`), then set start.cmd to that workspace-relative .exe path with kind \"native_gui\" and readiness `{{\"type\":\"window\",\"timeoutSec\":45}}` (or kind \"web\" with 127.0.0.1:{{{{PORT}}}} for HTTP servers).\n\
-         - For Tauri projects on Windows: build the frontend first (`pnpm install`, `pnpm build`), then compile the Rust desktop binary (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target`) or `pnpm tauri build --no-bundle` and launch the resulting `.exe`. If linking fails due to missing `link.exe` / Windows SDK, tell the user clearly to enable portable MSVC + Windows SDK in Settings -> Runtimes & Toolchains.\n\
+         - For Tauri v2 projects on Windows: in `manifest.setup`, run frontend install (`pnpm install`), frontend build (`pnpm build`), and release Rust build (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target` — `--release` automatically embeds `frontendDist` so no dev server is needed). Determine the exact `.exe` filename from `mainBinaryName` in `src-tauri/tauri.conf.json` (or `[package].name` in `src-tauri/Cargo.toml`), e.g. `./src-tauri/target/release/<binary>.exe`, and set `start.cmd` to that path with `kind: \"native_gui\"`.\n\
          - Never read, write, or ask for secret/.env values; reference only environment variable names in requiredSecrets.\n\
          - Make minimal, surgical edits via patch_file/write_file and do not leave background server processes running."
     )

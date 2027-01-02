@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -74,6 +74,166 @@ impl MsvcEnvManifest {
         let raw = fs::read_to_string(&path).ok()?;
         serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
     }
+
+    /// Read-only fallback probe for an existing host Visual Studio / Build Tools + Windows SDK
+    /// installation when portable `<FictilRoot>/runtimes/msvc` is not installed yet.
+    /// Cached once per process; performs zero writes to host files or registry.
+    pub fn detect_host_readonly() -> Option<Self> {
+        static CACHED: OnceLock<Option<MsvcEnvManifest>> = OnceLock::new();
+        CACHED.get_or_init(probe_host_msvc_readonly).clone()
+    }
+}
+
+#[cfg(windows)]
+fn probe_host_msvc_readonly() -> Option<MsvcEnvManifest> {
+    use std::os::windows::process::CommandExt;
+
+    let mut vs_roots: Vec<PathBuf> = Vec::new();
+
+    let pf86 = std::env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let vswhere = pf86
+        .join("Microsoft Visual Studio")
+        .join("Installer")
+        .join("vswhere.exe");
+    if vswhere.is_file() {
+        if let Ok(out) = std::process::Command::new(&vswhere)
+            .args([
+                "-latest",
+                "-products",
+                "*",
+                "-requires",
+                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                "-property",
+                "installationPath",
+            ])
+            .creation_flags(CREATE_NO_WINDOW_FLAG)
+            .output()
+        {
+            if out.status.success() {
+                let text = crate::decode_console_bytes(&out.stdout);
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        vs_roots.push(PathBuf::from(trimmed));
+                    }
+                }
+            }
+        }
+    }
+
+    let pf64 = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    for base in [&pf64, &pf86] {
+        for year in ["2022", "2019"] {
+            for edition in ["BuildTools", "Community", "Professional", "Enterprise"] {
+                let cand = base
+                    .join("Microsoft Visual Studio")
+                    .join(year)
+                    .join(edition);
+                if cand.is_dir() && !vs_roots.iter().any(|p| p == &cand) {
+                    vs_roots.push(cand);
+                }
+            }
+        }
+    }
+
+    let mut chosen_vc: Option<(PathBuf, PathBuf)> = None;
+    for vs_root in vs_roots {
+        let vc_root = vs_root.join("VC");
+        let tools_root = vc_root.join("Tools").join("MSVC");
+        if let Some(ver_dir) = newest_numeric_subdir(&tools_root, |dir| {
+            let bin = dir.join("bin").join("Hostx64").join("x64");
+            bin.join("cl.exe").is_file()
+                && bin.join("link.exe").is_file()
+                && dir.join("include").is_dir()
+                && dir.join("lib").join("x64").is_dir()
+        }) {
+            chosen_vc = Some((vc_root, ver_dir));
+            break;
+        }
+    }
+    let (vc_root, msvc_ver_dir) = chosen_vc?;
+
+    let sdk_root = pf86.join("Windows Kits").join("10");
+    let sdk_inc_root = sdk_root.join("Include");
+    let sdk_lib_root = sdk_root.join("Lib");
+    let sdk_bin_root = sdk_root.join("bin");
+    let sdk_ver_name = newest_numeric_subdir(&sdk_inc_root, |inc_ver_dir| {
+        let Some(ver_name) = inc_ver_dir.file_name() else {
+            return false;
+        };
+        let lib_ver = sdk_lib_root.join(ver_name);
+        inc_ver_dir.join("ucrt").is_dir()
+            && inc_ver_dir.join("um").is_dir()
+            && lib_ver.join("um").join("x64").join("kernel32.lib").is_file()
+            && lib_ver.join("ucrt").join("x64").join("ucrt.lib").is_file()
+    })
+    .and_then(|d| d.file_name().map(|n| n.to_os_string()))?;
+
+    let vc_bin = msvc_ver_dir.join("bin").join("Hostx64").join("x64");
+    let mut bin_dirs = vec![vc_bin.to_string_lossy().into_owned()];
+    let sdk_bin_x64 = sdk_bin_root.join(&sdk_ver_name).join("x64");
+    if sdk_bin_x64.is_dir() {
+        bin_dirs.push(sdk_bin_x64.to_string_lossy().into_owned());
+    }
+
+    let mut include_dirs = vec![msvc_ver_dir.join("include").to_string_lossy().into_owned()];
+    for sub in ["ucrt", "shared", "um", "winrt", "cppwinrt"] {
+        let dir = sdk_inc_root.join(&sdk_ver_name).join(sub);
+        if dir.is_dir() {
+            include_dirs.push(dir.to_string_lossy().into_owned());
+        }
+    }
+
+    let mut lib_dirs = vec![msvc_ver_dir.join("lib").join("x64").to_string_lossy().into_owned()];
+    for sub in ["ucrt", "um"] {
+        let dir = sdk_lib_root.join(&sdk_ver_name).join(sub).join("x64");
+        if dir.is_dir() {
+            lib_dirs.push(dir.to_string_lossy().into_owned());
+        }
+    }
+
+    Some(MsvcEnvManifest {
+        vc_install_dir: format!("{}\\", vc_root.to_string_lossy().trim_end_matches('\\')),
+        windows_sdk_dir: format!("{}\\", sdk_root.to_string_lossy().trim_end_matches('\\')),
+        bin_dirs,
+        include_dirs,
+        lib_dirs,
+    })
+}
+
+#[cfg(not(windows))]
+fn probe_host_msvc_readonly() -> Option<MsvcEnvManifest> {
+    None
+}
+
+#[cfg(windows)]
+fn newest_numeric_subdir<F>(parent: &Path, predicate: F) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    let rd = fs::read_dir(parent).ok()?;
+    let mut candidates: Vec<(Vec<u64>, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !predicate(&path) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let parts: Option<Vec<u64>> = name_str
+            .split('.')
+            .map(|seg| seg.parse::<u64>().ok())
+            .collect();
+        if let Some(nums) = parts {
+            candidates.push((nums, path));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.pop().map(|(_, p)| p)
 }
 
 #[derive(Clone)]

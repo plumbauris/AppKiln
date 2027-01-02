@@ -116,8 +116,11 @@ impl EnvBuilder {
         env.insert("GOMODCACHE".into(), path_str(&go_store.join("pkg").join("mod")));
         env.insert("GOCACHE".into(), path_str(&go_store.join("build-cache")));
         env.insert("GOTOOLCHAIN".into(), "local".into());
+        let msvc_env = MsvcEnvManifest::load_if_present(&runtimes.join("msvc"))
+            .or_else(MsvcEnvManifest::detect_host_readonly);
         if !runtimes.join("llvm-mingw").join("bin").join("gcc.exe").is_file()
             && !runtimes.join("msvc").join("vc").is_dir()
+            && msvc_env.is_none()
         {
             env.insert("CGO_ENABLED".into(), "0".into());
         }
@@ -158,9 +161,9 @@ impl EnvBuilder {
             runtimes.join("dotnet"),
         ];
 
-        // If user-accepted portable MSVC + Windows SDK is unpacked inside `<FictilRoot>/runtimes/msvc`,
-        // inject its `env.json` compiler/header/lib paths purely in userland (zero registry).
-        if let Some(msvc_env) = MsvcEnvManifest::load_if_present(&runtimes.join("msvc")) {
+        // Prefer user-accepted portable MSVC + Windows SDK under `<FictilRoot>/runtimes/msvc`;
+        // fall back to read-only host Visual Studio Build Tools + Windows SDK probe when absent.
+        if let Some(msvc_env) = msvc_env {
             for bin_dir in &msvc_env.bin_dirs {
                 path_entries.push(PathBuf::from(bin_dir));
             }

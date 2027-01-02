@@ -115,6 +115,7 @@ export function OnboardingDrawer({
   }, [onJobUpdated, onCompleted]);
 
   const [snapshot, setSnapshot] = useState<OnboardingJobSnapshot | null>(null);
+  const [lastActiveStepIdx, setLastActiveStepIdx] = useState<number>(-1);
   const [pollError, setPollError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -177,6 +178,7 @@ export function OnboardingDrawer({
       completedNotifiedRef.current = null;
       stickToBottomRef.current = true;
       setSnapshot(null);
+      setLastActiveStepIdx(-1);
     }
     setPollError(null);
 
@@ -256,13 +258,25 @@ export function OnboardingDrawer({
   const phaseKey = snapshot?.phase.phase ?? "scanning";
   const isTerminal = snapshot ? isTerminalOnboardingPhase(snapshot.phase.phase) : false;
   const activeStepIdx = stepIndexForPhase(phaseKey);
+
+  useEffect(() => {
+    if (activeStepIdx >= 0 && phaseKey !== "ready") {
+      setLastActiveStepIdx(activeStepIdx);
+    }
+  }, [activeStepIdx, phaseKey]);
+
   const failedStepIdx = (() => {
     if (phaseKey !== "failed") return -1;
     if (snapshot?.dep_progress && !snapshot.dep_progress.done) return 5;
     if (snapshot?.dep_progress?.done) return 6;
-    if (snapshot?.error?.includes("no AI provider is configured")) return 4;
+    if (
+      snapshot?.error?.includes("no AI provider is configured") ||
+      snapshot?.error?.includes("No valid fictil.manifest.json")
+    ) {
+      return 4;
+    }
     if (snapshot?.error?.includes("runtime provisioning failed")) return 3;
-    return -1;
+    return lastActiveStepIdx >= 0 ? lastActiveStepIdx : 4;
   })();
   const phaseLabel =
     snapshot?.phase.phase === "self_healing"
