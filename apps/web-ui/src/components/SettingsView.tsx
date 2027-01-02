@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AboutSettingsSection } from "./AboutSettingsSection";
@@ -144,7 +144,12 @@ export function SettingsView({
   const borderInputId = useId();
 
   const [actionError, setActionError] = useState<string | null>(null);
-  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [pendingPrefs, setPendingPrefs] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [optimisticPatch, setOptimisticPatch] = useState<Partial<Settings>>({});
+  const prefQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const prefSeqByKeyRef = useRef<Record<string, number>>({});
   const [switchingLang, setSwitchingLang] = useState(false);
   const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir ?? "");
   const [recordingHotkey, setRecordingHotkey] = useState(false);
@@ -323,23 +328,77 @@ export function SettingsView({
   const aiKeyConfigured = hasConfiguredAiKey(settings, configuredSecretKeys);
   const updateAvailable = hasActionableUpdate(updateState);
 
+  const effectiveSettings: Settings = useMemo(
+    () => ({ ...settings, ...optimisticPatch }),
+    [settings, optimisticPatch],
+  );
+
+  const isPrefPending = useCallback(
+    (key: string) => pendingPrefs.has(key),
+    [pendingPrefs],
+  );
+
   const runPrefUpdate = useCallback(
-    async (task: () => Promise<Settings>, after?: (next: Settings) => void) => {
+    (
+      key: string,
+      task: () => Promise<Settings>,
+      options?: {
+        optimistic?: Partial<Settings>;
+        after?: (next: Settings) => void;
+      },
+    ) => {
+      const seq = (prefSeqByKeyRef.current[key] ?? 0) + 1;
+      prefSeqByKeyRef.current[key] = seq;
       setActionError(null);
-      setSavingPrefs(true);
-      try {
-        const next = await task();
-        onSettingsChange(next);
-        after?.(next);
-      } catch (err) {
-        if (mountedRef.current) {
-          setActionError(extractErrorMessage(err));
-        }
-      } finally {
-        if (mountedRef.current) {
-          setSavingPrefs(false);
-        }
+      if (options?.optimistic) {
+        const patch = options.optimistic;
+        setOptimisticPatch((prev) => ({ ...prev, ...patch }));
       }
+      setPendingPrefs((prev) => {
+        if (prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+
+      const job = async () => {
+        try {
+          const next = await task();
+          onSettingsChange(next);
+          options?.after?.(next);
+        } catch (err) {
+          if (mountedRef.current) {
+            setActionError(extractErrorMessage(err));
+          }
+        } finally {
+          if (mountedRef.current && prefSeqByKeyRef.current[key] === seq) {
+            setPendingPrefs((prev) => {
+              if (!prev.has(key)) return prev;
+              const next = new Set(prev);
+              next.delete(key);
+              return next;
+            });
+            if (options?.optimistic) {
+              const keysToClear = Object.keys(options.optimistic) as (keyof Settings)[];
+              setOptimisticPatch((prev) => {
+                let changed = false;
+                const copy: Partial<Settings> = { ...prev };
+                for (const k of keysToClear) {
+                  if (k in copy) {
+                    delete copy[k];
+                    changed = true;
+                  }
+                }
+                return changed ? copy : prev;
+              });
+            }
+          }
+        }
+      };
+
+      const chained = prefQueueRef.current.then(job, job);
+      prefQueueRef.current = chained;
+      return chained;
     },
     [onSettingsChange],
   );
@@ -364,11 +423,14 @@ export function SettingsView({
   function handleSaveDownloadDir(rawDir: string | null) {
     const trimmed = rawDir?.trim() ?? "";
     void runPrefUpdate(
+      "downloadDir",
       () => saveSettings({ downloadDir: trimmed ? trimmed : null }),
-      (next) => {
-        if (mountedRef.current) {
-          setDownloadDirDraft(next.downloadDir ?? "");
-        }
+      {
+        after: (next) => {
+          if (mountedRef.current) {
+            setDownloadDirDraft(next.downloadDir ?? "");
+          }
+        },
       },
     );
   }
@@ -391,32 +453,32 @@ export function SettingsView({
   }
 
   function handleMirrorChange(preset: MirrorPreset) {
-    void runPrefUpdate(() => saveSettings({ mirrorPreset: preset }));
+    void runPrefUpdate("mirrorPreset", () => saveSettings({ mirrorPreset: preset }), {
+      optimistic: { mirrorPreset: preset },
+    });
   }
 
   function handleProxyToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ inheritSystemProxy: checked }));
+    void runPrefUpdate(
+      "inheritSystemProxy",
+      () => saveSettings({ inheritSystemProxy: checked }),
+      { optimistic: { inheritSystemProxy: checked } },
+    );
   }
 
-  async function handleThemeModeChange(mode: ThemeMode) {
-    setActionError(null);
-    setSavingPrefs(true);
-    try {
-      const next = await saveSettings({ themeMode: mode });
-      onSettingsChange(next);
-      const latestTokens = await getThemeTokens().catch(() => null);
-      if (latestTokens && mountedRef.current) {
-        onThemePreviewChange(latestTokens);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setActionError(extractErrorMessage(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setSavingPrefs(false);
-      }
-    }
+  function handleThemeModeChange(mode: ThemeMode) {
+    void runPrefUpdate("themeMode", () => saveSettings({ themeMode: mode }), {
+      optimistic: { themeMode: mode },
+      after: () => {
+        void getThemeTokens()
+          .then((latestTokens) => {
+            if (latestTokens && mountedRef.current) {
+              onThemePreviewChange(latestTokens);
+            }
+          })
+          .catch(() => {});
+      },
+    });
   }
 
   async function handleRefreshWallpaperTheme() {
@@ -439,23 +501,37 @@ export function SettingsView({
   }
 
   function handlePillEnabledToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ pillEnabled: checked }));
+    void runPrefUpdate("pillEnabled", () => saveSettings({ pillEnabled: checked }), {
+      optimistic: { pillEnabled: checked },
+    });
   }
 
   function handlePillAutoHideToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ pillAutoHide: checked }));
+    void runPrefUpdate("pillAutoHide", () => saveSettings({ pillAutoHide: checked }), {
+      optimistic: { pillAutoHide: checked },
+    });
   }
 
   function handleAutostartToggle(checked: boolean) {
-    void runPrefUpdate(() => setAutostart(checked));
+    void runPrefUpdate("autostartEnabled", () => setAutostart(checked), {
+      optimistic: { autostartEnabled: checked },
+    });
   }
 
   function handleAutoTileToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ autoTileCompanion: checked }));
+    void runPrefUpdate(
+      "autoTileCompanion",
+      () => saveSettings({ autoTileCompanion: checked }),
+      { optimistic: { autoTileCompanion: checked } },
+    );
   }
 
   function handleAdvancedDevModeToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ advancedDeveloperMode: checked }));
+    void runPrefUpdate(
+      "advancedDeveloperMode",
+      () => saveSettings({ advancedDeveloperMode: checked }),
+      { optimistic: { advancedDeveloperMode: checked } },
+    );
   }
 
   const commitPillHotkey = useCallback(
@@ -464,12 +540,14 @@ export function SettingsView({
       setHotkeyError(null);
       setRecordingHotkey(false);
       setHeldModifiers([]);
-      if (normalized === settings.pillHotkey) {
+      if (normalized === effectiveSettings.pillHotkey) {
         return;
       }
-      void runPrefUpdate(() => saveSettings({ pillHotkey: normalized }));
+      void runPrefUpdate("pillHotkey", () => saveSettings({ pillHotkey: normalized }), {
+        optimistic: { pillHotkey: normalized },
+      });
     },
-    [runPrefUpdate, settings.pillHotkey],
+    [effectiveSettings.pillHotkey, runPrefUpdate],
   );
 
   useEffect(() => {
@@ -543,14 +621,16 @@ export function SettingsView({
   }, [recordingHotkey, commitPillHotkey, t]);
 
   function handleStartHotkeyRecord() {
-    if (savingPrefs) return;
+    if (isPrefPending("pillHotkey")) return;
     setHotkeyError(null);
     setHeldModifiers([]);
     setRecordingHotkey((prev) => !prev);
   }
 
   function handleBorderVisibleToggle(checked: boolean) {
-    void runPrefUpdate(() => saveSettings({ borderVisible: checked }));
+    void runPrefUpdate("borderVisible", () => saveSettings({ borderVisible: checked }), {
+      optimistic: { borderVisible: checked },
+    });
   }
 
   const commitBorderWidth = useCallback(
@@ -566,7 +646,9 @@ export function SettingsView({
       if (clamped === clampBorderWidthPx(settings.borderWidthPx)) {
         return;
       }
-      void runPrefUpdate(() => saveSettings({ borderWidthPx: clamped }));
+      void runPrefUpdate("borderWidthPx", () => saveSettings({ borderWidthPx: clamped }), {
+        optimistic: { borderWidthPx: clamped },
+      });
     },
     [runPrefUpdate, settings.borderWidthPx],
   );
@@ -886,7 +968,7 @@ export function SettingsView({
                   {settings.downloadDir && (
                     <button
                       type="button"
-                      disabled={savingPrefs}
+                      disabled={isPrefPending("downloadDir")}
                       onClick={() => handleSaveDownloadDir(null)}
                       className="rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60"
                       style={{
@@ -904,7 +986,7 @@ export function SettingsView({
                   <input
                     type="text"
                     value={downloadDirDraft}
-                    disabled={savingPrefs}
+                    disabled={isPrefPending("downloadDir")}
                     spellCheck={false}
                     placeholder={t("dashboard.downloads.placeholder")}
                     aria-label={t("dashboard.downloads.title")}
@@ -919,7 +1001,7 @@ export function SettingsView({
                   />
                   <button
                     type="button"
-                    disabled={savingPrefs}
+                    disabled={isPrefPending("downloadDir")}
                     onClick={() => void handlePickDownloadDir()}
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60"
                     style={{
@@ -933,7 +1015,7 @@ export function SettingsView({
                   <button
                     type="button"
                     disabled={
-                      savingPrefs ||
+                      isPrefPending("downloadDir") ||
                       downloadDirDraft.trim() === (settings.downloadDir ?? "")
                     }
                     onClick={() => handleSaveDownloadDir(downloadDirDraft)}
@@ -970,22 +1052,22 @@ export function SettingsView({
                     </legend>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(["global", "china"] as const).map((preset) => {
-                        const active = settings.mirrorPreset === preset;
+                        const active = effectiveSettings.mirrorPreset === preset;
                         return (
                           <button
                             key={preset}
                             type="button"
-                            disabled={savingPrefs}
                             aria-pressed={active}
+                            aria-busy={isPrefPending("mirrorPreset") || undefined}
                             onClick={() => handleMirrorChange(preset)}
-                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                            className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition"
                             style={toggleBtnStyle(active)}
                           >
                             {t(`dashboard.prefs.${preset}`)}
                           </button>
                         );
                       })}
-                      {settings.mirrorPreset === "custom" && (
+                      {effectiveSettings.mirrorPreset === "custom" && (
                         <span
                           className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
                           style={{
@@ -1003,8 +1085,8 @@ export function SettingsView({
                   <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-xs font-medium">
                     <input
                       type="checkbox"
-                      checked={settings.inheritSystemProxy}
-                      disabled={savingPrefs}
+                      checked={effectiveSettings.inheritSystemProxy}
+                      aria-busy={isPrefPending("inheritSystemProxy") || undefined}
                       onChange={(e) => handleProxyToggle(e.target.checked)}
                       className="fictil-switch"
                       {...SWITCH_ATTRS}
@@ -1052,7 +1134,7 @@ export function SettingsView({
                       {t("dashboard.desktop.themeModeLabel")}
                     </legend>
                     {(["wallpaper_dynamic", "warm_clay"] as const).map((mode) => {
-                      const active = settings.themeMode === mode;
+                      const active = effectiveSettings.themeMode === mode;
                       const label =
                         mode === "wallpaper_dynamic"
                           ? t("dashboard.desktop.themeDynamic")
@@ -1061,10 +1143,10 @@ export function SettingsView({
                         <button
                           key={mode}
                           type="button"
-                          disabled={savingPrefs}
                           aria-pressed={active}
-                          onClick={() => void handleThemeModeChange(mode)}
-                          className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
+                          aria-busy={isPrefPending("themeMode") || undefined}
+                          onClick={() => handleThemeModeChange(mode)}
+                          className="min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold transition"
                           style={toggleBtnStyle(active)}
                         >
                           {label}
@@ -1170,8 +1252,8 @@ export function SettingsView({
                     </span>
                     <input
                       type="checkbox"
-                      checked={settings.pillEnabled}
-                      disabled={savingPrefs}
+                      checked={effectiveSettings.pillEnabled}
+                      aria-busy={isPrefPending("pillEnabled") || undefined}
                       onChange={(e) => handlePillEnabledToggle(e.target.checked)}
                       className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
@@ -1195,8 +1277,9 @@ export function SettingsView({
                     </span>
                     <input
                       type="checkbox"
-                      checked={settings.pillAutoHide}
-                      disabled={savingPrefs || !settings.pillEnabled}
+                      checked={effectiveSettings.pillAutoHide}
+                      disabled={!effectiveSettings.pillEnabled}
+                      aria-busy={isPrefPending("pillAutoHide") || undefined}
                       onChange={(e) => handlePillAutoHideToggle(e.target.checked)}
                       className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
@@ -1220,8 +1303,8 @@ export function SettingsView({
                     </span>
                     <input
                       type="checkbox"
-                      checked={settings.autostartEnabled}
-                      disabled={savingPrefs}
+                      checked={effectiveSettings.autostartEnabled}
+                      aria-busy={isPrefPending("autostartEnabled") || undefined}
                       onChange={(e) => handleAutostartToggle(e.target.checked)}
                       className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
@@ -1245,8 +1328,8 @@ export function SettingsView({
                     </span>
                     <input
                       type="checkbox"
-                      checked={settings.autoTileCompanion}
-                      disabled={savingPrefs}
+                      checked={effectiveSettings.autoTileCompanion}
+                      aria-busy={isPrefPending("autoTileCompanion") || undefined}
                       onChange={(e) => handleAutoTileToggle(e.target.checked)}
                       className="fictil-switch mt-0.5"
                       {...SWITCH_ATTRS}
@@ -1266,13 +1349,13 @@ export function SettingsView({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={savingPrefs}
+                        disabled={isPrefPending("pillHotkey")}
                         aria-pressed={recordingHotkey}
                         aria-label={
                           recordingHotkey
                             ? t("dashboard.desktop.hotkeyRecordingPrompt")
                             : t("dashboard.desktop.hotkeyRecordAria", {
-                                hotkey: settings.pillHotkey,
+                                hotkey: effectiveSettings.pillHotkey,
                               })
                         }
                         onClick={handleStartHotkeyRecord}
@@ -1308,7 +1391,7 @@ export function SettingsView({
                           </>
                         ) : (
                           <>
-                            <span>{settings.pillHotkey}</span>
+                            <span>{effectiveSettings.pillHotkey}</span>
                             <span
                               className="rounded px-1.5 py-0.5 font-sans text-[10px] font-medium"
                               style={{
@@ -1340,10 +1423,10 @@ export function SettingsView({
                           {t("common.cancel")}
                         </button>
                       ) : (
-                        settings.pillHotkey !== DEFAULT_PILL_HOTKEY && (
+                        effectiveSettings.pillHotkey !== DEFAULT_PILL_HOTKEY && (
                           <button
                             type="button"
-                            disabled={savingPrefs}
+                            disabled={isPrefPending("pillHotkey")}
                             onClick={() => commitPillHotkey(DEFAULT_PILL_HOTKEY)}
                             className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60"
                             style={{
@@ -1408,8 +1491,8 @@ export function SettingsView({
 
                   <input
                     type="checkbox"
-                    checked={settings.borderVisible}
-                    disabled={savingPrefs}
+                    checked={effectiveSettings.borderVisible}
+                    aria-busy={isPrefPending("borderVisible") || undefined}
                     aria-label={t("dashboard.border.visibleLabel")}
                     onChange={(e) => handleBorderVisibleToggle(e.target.checked)}
                     className="fictil-switch mt-0.5"
@@ -1421,7 +1504,7 @@ export function SettingsView({
                   className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 transition-opacity"
                   style={{
                     borderColor: "var(--fictil-border)",
-                    opacity: settings.borderVisible ? 1 : 0.5,
+                    opacity: effectiveSettings.borderVisible ? 1 : 0.5,
                   }}
                 >
                   <div className="min-w-0">
@@ -1445,7 +1528,7 @@ export function SettingsView({
                       max={MAX_BORDER_WIDTH_PX}
                       step={1}
                       value={borderWidthDraft}
-                      disabled={savingPrefs || !settings.borderVisible}
+                      disabled={!effectiveSettings.borderVisible}
                       aria-valuetext={`${borderWidthDraft}px`}
                       onChange={(e) => scheduleBorderWidthCommit(Number(e.target.value))}
                       onPointerUp={flushPendingBorderWidth}
@@ -1469,7 +1552,7 @@ export function SettingsView({
                         type="text"
                         inputMode="numeric"
                         pattern="[0-9]*"
-                        disabled={savingPrefs || !settings.borderVisible}
+                        disabled={!effectiveSettings.borderVisible}
                         value={borderWidthText}
                         onChange={(e) => handleBorderTextChange(e.target.value)}
                         onBlur={handleBorderTextCommit}
@@ -1489,7 +1572,7 @@ export function SettingsView({
                     {borderWidthDraft !== DEFAULT_BORDER_WIDTH_PX && (
                       <button
                         type="button"
-                        disabled={savingPrefs || !settings.borderVisible}
+                        disabled={!effectiveSettings.borderVisible}
                         onClick={() => commitBorderWidth(DEFAULT_BORDER_WIDTH_PX)}
                         className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50"
                         style={{
@@ -2227,8 +2310,8 @@ export function SettingsView({
                   <label className="flex min-h-9 shrink-0 cursor-pointer items-center gap-2.5 text-xs font-semibold">
                     <input
                       type="checkbox"
-                      checked={Boolean(settings.advancedDeveloperMode)}
-                      disabled={savingPrefs}
+                      checked={Boolean(effectiveSettings.advancedDeveloperMode)}
+                      aria-busy={isPrefPending("advancedDeveloperMode") || undefined}
                       onChange={(e) =>
                         handleAdvancedDevModeToggle(e.target.checked)
                       }
