@@ -21,20 +21,26 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, HWND,
+    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, HGLOBAL,
+    HWND,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::{
     CreateProcessW, OpenProcess, TerminateProcess, CREATE_NO_WINDOW, DETACHED_PROCESS,
     PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    DragQueryFileW, FileOpenDialog, FileSaveDialog, HDROP, IFileOpenDialog, IFileSaveDialog,
+    IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -848,9 +854,17 @@ fn build_import_params(
                 map.insert("wrap_cli_with_web_shell".into(), json!(wrap));
             }
         }
+        "fictil_package" => {
+            let trimmed = path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "path is required for fictil_package import".to_string())?;
+            map.insert("source_type".into(), json!("fictil_package"));
+            map.insert("path".into(), json!(trimmed));
+        }
         other => {
             return Err(format!(
-                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', or 'portable_exe'"
+                "unsupported source_type '{other}'; expected 'git', 'local_dir', 'zip', 'template', 'recipe', 'portable_exe', or 'fictil_package'"
             ));
         }
     }
@@ -1654,6 +1668,339 @@ fn pick_exe_file_win32(
         let path_str = raw_path
             .to_string()
             .map_err(|e| format!("selected file path is not valid UTF-16: {e}"))?;
+        CoTaskMemFree(Some(raw_path.0.cast()));
+        Ok(Some(path_str))
+    }
+}
+
+const CF_BITMAP_FMT: u32 = 2;
+const CF_DIB_FMT: u32 = 8;
+const CF_UNICODETEXT_FMT: u32 = 13;
+const CF_HDROP_FMT: u32 = 15;
+const MAX_CLIPBOARD_UTF16_UNITS: usize = 16 * 1024;
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024;
+const MAX_CLIPBOARD_FILES: usize = 32;
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardContextSnapshot {
+    pub text: Option<String>,
+    pub file_paths: Vec<String>,
+    pub has_image: bool,
+}
+
+#[tauri::command]
+pub async fn read_clipboard_context() -> Result<ClipboardContextSnapshot, String> {
+    tokio::task::spawn_blocking(read_clipboard_context_win32)
+        .await
+        .map_err(|e| format!("clipboard read task failed: {e}"))?
+}
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+fn read_clipboard_context_win32() -> Result<ClipboardContextSnapshot, String> {
+    // OpenClipboard can transiently fail if another app is mid-copy; retry briefly.
+    let mut opened = false;
+    for attempt in 0..3 {
+        if unsafe { OpenClipboard(HWND::default()) }.is_ok() {
+            opened = true;
+            break;
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !opened {
+        return Ok(ClipboardContextSnapshot::default());
+    }
+
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+    let _guard = ClipboardGuard;
+
+    let mut snap = ClipboardContextSnapshot::default();
+    snap.has_image = unsafe {
+        IsClipboardFormatAvailable(CF_DIB_FMT).is_ok()
+            || IsClipboardFormatAvailable(CF_BITMAP_FMT).is_ok()
+    };
+
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP_FMT) }.is_ok() {
+        if let Ok(handle) = unsafe { GetClipboardData(CF_HDROP_FMT) } {
+            let hdrop = HDROP(handle.0);
+            let total = unsafe { DragQueryFileW(hdrop, u32::MAX, None) } as usize;
+            let count = total.min(MAX_CLIPBOARD_FILES);
+            for i in 0..count {
+                let len = unsafe { DragQueryFileW(hdrop, i as u32, None) } as usize;
+                if len == 0 || len > 4096 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let written = unsafe { DragQueryFileW(hdrop, i as u32, Some(&mut buf)) } as usize;
+                if written > 0 {
+                    let path = String::from_utf16_lossy(&buf[..written]);
+                    let trimmed = path.trim();
+                    if !trimmed.is_empty() {
+                        snap.file_paths.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_FMT) }.is_ok() {
+        if let Ok(handle) = unsafe { GetClipboardData(CF_UNICODETEXT_FMT) } {
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = unsafe { GlobalLock(hglobal) } as *const u16;
+            if !ptr.is_null() {
+                let mut units = Vec::new();
+                for offset in 0..MAX_CLIPBOARD_UTF16_UNITS {
+                    let ch = unsafe { *ptr.add(offset) };
+                    if ch == 0 {
+                        break;
+                    }
+                    units.push(ch);
+                }
+                unsafe {
+                    let _ = GlobalUnlock(hglobal);
+                }
+                let text = String::from_utf16_lossy(&units);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    snap.text = Some(truncate_utf8_prefix(trimmed, MAX_CLIPBOARD_TEXT_BYTES));
+                }
+            }
+        }
+    }
+
+    Ok(snap)
+}
+
+pub(crate) fn sanitize_fictil_filename(raw: &str) -> String {
+    let base = raw.trim().strip_suffix(".fictil").unwrap_or(raw.trim());
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            c if c.is_control() => '-',
+            _ => c,
+        })
+        .collect();
+    cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        cleaned = "app".to_string();
+    }
+    if cleaned.len() > 80 {
+        cleaned = truncate_utf8_prefix(&cleaned, 80);
+    }
+    format!("{cleaned}.fictil")
+}
+
+#[tauri::command]
+pub async fn pick_fictil_package_file(
+    app_handle: AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let owner_hwnd: isize = app_handle
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+
+    tokio::task::spawn_blocking(move || {
+        pick_fictil_package_file_win32(owner_hwnd, initial_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("fictil package picker task failed: {e}"))?
+}
+
+fn pick_fictil_package_file_win32(
+    owner_hwnd: isize,
+    initial_dir: Option<&str>,
+) -> Result<Option<String>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = com_hr.is_ok();
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(should_uninit);
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create Windows file picker: {e}"))?;
+
+    unsafe {
+        let mut opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("failed to query file picker options: {e}"))?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+        dialog
+            .SetOptions(opts)
+            .map_err(|e| format!("failed to configure file picker options: {e}"))?;
+
+        let filter = [COMDLG_FILTERSPEC {
+            pszName: w!("Fictil Recipe Packages (*.fictil)"),
+            pszSpec: w!("*.fictil"),
+        }];
+        let _ = dialog.SetFileTypes(&filter);
+
+        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(dir);
+            if path.is_dir() {
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Ok(folder_item) =
+                    SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            }
+        }
+
+        let owner = HWND(owner_hwnd as *mut core::ffi::c_void);
+        if let Err(err) = dialog.Show(owner) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(format!("file picker dialog failed: {err}"));
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("failed to read selected file: {e}"))?;
+        let raw_path = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("failed to read selected file path: {e}"))?;
+        let path_str = raw_path
+            .to_string()
+            .map_err(|e| format!("selected file path is not valid UTF-16: {e}"))?;
+        CoTaskMemFree(Some(raw_path.0.cast()));
+        Ok(Some(path_str))
+    }
+}
+
+#[tauri::command]
+pub async fn save_fictil_package_file(
+    app_handle: AppHandle,
+    default_name: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let owner_hwnd: isize = app_handle
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    let suggested = sanitize_fictil_filename(default_name.as_deref().unwrap_or("app"));
+
+    tokio::task::spawn_blocking(move || {
+        save_fictil_package_file_win32(owner_hwnd, &suggested, initial_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("fictil package save dialog task failed: {e}"))?
+}
+
+fn save_fictil_package_file_win32(
+    owner_hwnd: isize,
+    suggested_filename: &str,
+    initial_dir: Option<&str>,
+) -> Result<Option<String>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = com_hr.is_ok();
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(should_uninit);
+
+    let dialog: IFileSaveDialog =
+        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create Windows save dialog: {e}"))?;
+
+    unsafe {
+        let mut opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("failed to query save dialog options: {e}"))?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
+        dialog
+            .SetOptions(opts)
+            .map_err(|e| format!("failed to configure save dialog options: {e}"))?;
+
+        let filter = [COMDLG_FILTERSPEC {
+            pszName: w!("Fictil Recipe Packages (*.fictil)"),
+            pszSpec: w!("*.fictil"),
+        }];
+        let _ = dialog.SetFileTypes(&filter);
+        let _ = dialog.SetDefaultExtension(w!("fictil"));
+
+        let wide_name: Vec<u16> = suggested_filename
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = dialog.SetFileName(PCWSTR(wide_name.as_ptr()));
+
+        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(dir);
+            if path.is_dir() {
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Ok(folder_item) =
+                    SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            }
+        }
+
+        let owner = HWND(owner_hwnd as *mut core::ffi::c_void);
+        if let Err(err) = dialog.Show(owner) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(format!("save dialog failed: {err}"));
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("failed to read save path: {e}"))?;
+        let raw_path = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("failed to read save file path: {e}"))?;
+        let path_str = raw_path
+            .to_string()
+            .map_err(|e| format!("save file path is not valid UTF-16: {e}"))?;
         CoTaskMemFree(Some(raw_path.0.cast()));
         Ok(Some(path_str))
     }
@@ -2627,6 +2974,119 @@ pub async fn inspect_portable_exe(
 }
 
 #[tauri::command]
+pub async fn match_triggers(
+    state: State<'_, StudioState>,
+    text: Option<String>,
+    file_paths: Option<Vec<String>>,
+    has_image: Option<bool>,
+) -> Result<Value, String> {
+    let mut map = serde_json::Map::new();
+    if let Some(t) = text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("text".into(), json!(t));
+    }
+    if let Some(paths) = file_paths.filter(|v| !v.is_empty()) {
+        map.insert("filePaths".into(), json!(paths));
+    }
+    if let Some(img) = has_image {
+        map.insert("hasImage".into(), json!(img));
+    }
+    rpc_call(&state, "match_triggers", Value::Object(map)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn invoke_trigger(
+    state: State<'_, StudioState>,
+    app_id: String,
+    trigger_id: Option<String>,
+    text: Option<String>,
+    file_path: Option<String>,
+    has_image: Option<bool>,
+    open_window: Option<bool>,
+    launch: Option<bool>,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let mut map = serde_json::Map::new();
+    map.insert("appId".into(), json!(aid));
+    if let Some(tid) = trigger_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("triggerId".into(), json!(tid));
+    }
+    if let Some(t) = text.filter(|s| !s.is_empty()) {
+        map.insert("text".into(), json!(t));
+    }
+    if let Some(fp) = file_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("filePath".into(), json!(fp));
+    }
+    if let Some(img) = has_image {
+        map.insert("hasImage".into(), json!(img));
+    }
+    if let Some(open) = open_window {
+        map.insert("openWindow".into(), json!(open));
+    }
+    if let Some(do_launch) = launch {
+        map.insert("launch".into(), json!(do_launch));
+    }
+    rpc_call(&state, "invoke_trigger", Value::Object(map)).await
+}
+
+#[tauri::command]
+pub async fn export_fictil_package(
+    state: State<'_, StudioState>,
+    app_id: String,
+    out_path: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    let trimmed_path = require_non_empty(&out_path, "out_path")?;
+    rpc_call(
+        &state,
+        "export_fictil_package",
+        json!({ "appId": aid, "outPath": trimmed_path }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_fictil_package(
+    state: State<'_, StudioState>,
+    path: String,
+) -> Result<Value, String> {
+    let trimmed = require_non_empty(&path, "path")?;
+    rpc_call(&state, "inspect_fictil_package", json!({ "path": trimmed })).await
+}
+
+#[tauri::command]
+pub async fn sync_app_upstream(
+    state: State<'_, StudioState>,
+    app_id: String,
+) -> Result<Value, String> {
+    let aid = require_valid_app_id(&app_id)?;
+    rpc_call(&state, "sync_app_upstream", json!({ "appId": aid })).await
+}
+
+#[tauri::command]
+pub async fn create_app_from_prompt(
+    state: State<'_, StudioState>,
+    prompt: String,
+    target_surface: Option<String>,
+    name: Option<String>,
+) -> Result<Value, String> {
+    let trimmed_prompt = require_non_empty(&prompt, "prompt")?;
+    let mut map = serde_json::Map::new();
+    map.insert("prompt".into(), json!(trimmed_prompt));
+    if let Some(surface) = target_surface
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("targetSurface".into(), json!(surface));
+    }
+    if let Some(n) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("name".into(), json!(n));
+    }
+    rpc_call(&state, "create_app_from_prompt", Value::Object(map)).await
+}
+
+#[tauri::command]
 pub fn quit_app(app_handle: AppHandle, state: State<'_, StudioState>) {
     state.set_explicit_quit(true);
     app_handle.exit(0);
@@ -2653,7 +3113,7 @@ mod tests {
     }
 
     #[test]
-    fn build_import_params_validates_all_six_source_types() {
+    fn build_import_params_validates_all_seven_source_types() {
         let git = build_import_params(
             "git",
             Some(" https://github.com/a/b.git "),
@@ -2737,6 +3197,20 @@ mod tests {
         assert_eq!(exe["wrap_cli_with_web_shell"], true);
         assert_eq!(exe["name"], "Ripgrep");
 
+        let pkg = build_import_params(
+            "fictil_package",
+            None,
+            Some("D:\\recipes\\demo.fictil"),
+            None,
+            None,
+            Some("Demo Recipe"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(pkg["source_type"], "fictil_package");
+        assert_eq!(pkg["path"], "D:\\recipes\\demo.fictil");
+        assert_eq!(pkg["name"], "Demo Recipe");
+
         assert!(build_import_params("git", Some("  "), None, None, None, None, None).is_err());
         assert!(build_import_params("local_dir", None, None, None, None, None, None).is_err());
         assert!(build_import_params("zip", None, Some(""), None, None, None, None).is_err());
@@ -2744,10 +3218,19 @@ mod tests {
         assert!(build_import_params("recipe", None, None, None, None, None, None).is_err());
         assert!(build_import_params("recipe", None, None, None, Some("   "), None, None).is_err());
         assert!(build_import_params("portable_exe", None, Some("   "), None, None, None, None).is_err());
+        assert!(build_import_params("fictil_package", None, Some("   "), None, None, None, None).is_err());
         assert!(
             build_import_params("svn", Some("https://example.com"), None, None, None, None, None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn sanitize_fictil_filename_strips_illegal_windows_chars_and_appends_ext() {
+        assert_eq!(sanitize_fictil_filename("My Tool"), "My Tool.fictil");
+        assert_eq!(sanitize_fictil_filename("demo.fictil"), "demo.fictil");
+        assert_eq!(sanitize_fictil_filename("bad:/\\*?name"), "bad-----name.fictil");
+        assert_eq!(sanitize_fictil_filename("   "), "app.fictil");
     }
 
     #[test]
