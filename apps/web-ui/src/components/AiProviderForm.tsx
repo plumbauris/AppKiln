@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -364,7 +364,7 @@ export function AiProviderForm({
         activeModelId: normalized.activeModelId,
         activeModelUid,
         activeReasoningLevel: normalized.activeReasoningLevel,
-        selectedProviderId: normalized.activeProviderId,
+        selectedProviderId: null as string | null,
       };
     },
     [toUiModel],
@@ -380,9 +380,10 @@ export function AiProviderForm({
   const [activeReasoningLevel, setActiveReasoningLevel] = useState<string | null>(
     initialState.activeReasoningLevel,
   );
-  const [selectedProviderId, setSelectedProviderId] = useState(
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     initialState.selectedProviderId,
   );
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [showKey, setShowKey] = useState(false);
@@ -392,7 +393,6 @@ export function AiProviderForm({
   const [expandedModelUids, setExpandedModelUids] = useState<Record<string, boolean>>({});
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [addMenuAlignEnd, setAddMenuAlignEnd] = useState(false);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
 
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -441,6 +441,7 @@ export function AiProviderForm({
   onSavingChangeRef.current = onSavingChange;
 
   const formId = useId();
+  const activeModelSelectId = `${formId}-active-model-quick`;
   const apiKeyId = `${formId}-api-key`;
   const cliPathId = `${formId}-cli-path`;
   const cliPathHelpId = `${formId}-cli-path-help`;
@@ -571,28 +572,7 @@ export function AiProviderForm({
     };
   }, [loadSecretHints, loadLocalClis, clearAutoFetchTimer]);
 
-  // Keep the "+ Add provider" popover horizontally inside the provider strip at all widths.
-  useLayoutEffect(() => {
-    if (!addMenuOpen) return;
-    const updateAlign = () => {
-      const btn = addBtnRef.current;
-      if (!btn) return;
-      const btnRect = btn.getBoundingClientRect();
-      const container = btn.parentElement?.parentElement ?? bodyRef.current;
-      const bounds = container
-        ? container.getBoundingClientRect()
-        : { left: 0, right: window.innerWidth };
-      const menuWidth = 240; // w-60
-      const overflowsRight = btnRect.left + menuWidth > bounds.right;
-      const fitsFromEnd = btnRect.right - menuWidth >= bounds.left;
-      setAddMenuAlignEnd(overflowsRight && fitsFromEnd);
-    };
-    updateAlign();
-    window.addEventListener("resize", updateAlign);
-    return () => window.removeEventListener("resize", updateAlign);
-  }, [addMenuOpen]);
-
-  // Dismiss the "+ Add provider" popover on outside click or Escape (without closing parent modal).
+  // Dismiss the "+ Add provider" panel on outside click or Escape (without closing parent modal).
   useEffect(() => {
     if (!addMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -627,6 +607,7 @@ export function AiProviderForm({
     }
     lastResetTokenRef.current = resetToken;
     isDirtyRef.current = false;
+    setHasUnsavedChanges(false);
     lastSyncedAiSnapshotRef.current = serializeAiConfigSnapshot(
       settingsAiRef.current,
     );
@@ -695,9 +676,7 @@ export function AiProviderForm({
     );
     setActiveReasoningLevel(synced.activeReasoningLevel);
     setSelectedProviderId((prev) =>
-      synced.providers.some((p) => p.id === prev)
-        ? prev
-        : synced.activeProviderId,
+      prev && synced.providers.some((p) => p.id === prev) ? prev : null,
     );
     setConfirmDeleteProviderId((prev) =>
       prev && synced.providers.some((p) => p.id === prev) ? prev : null,
@@ -706,8 +685,11 @@ export function AiProviderForm({
     setSavedMsg(null);
   }, [settings.ai, nextUid]);
 
-  const selectedProvider =
-    providers.find((p) => p.id === selectedProviderId) ?? providers[0];
+  const selectedProvider = selectedProviderId
+    ? (providers.find((p) => p.id === selectedProviderId) ?? null)
+    : null;
+  const activeProvider =
+    providers.find((p) => p.id === activeProviderId) ?? providers[0] ?? null;
 
   const selectedSecretKey = selectedProvider?.secretKeyName ?? "OPENAI_API_KEY";
   const selectedDraftKey = keyDrafts[selectedSecretKey] ?? "";
@@ -873,6 +855,7 @@ export function AiProviderForm({
 
   function markDirty() {
     isDirtyRef.current = true;
+    setHasUnsavedChanges(true);
     clearFeedback();
   }
 
@@ -909,9 +892,8 @@ export function AiProviderForm({
     setFetchSearch("");
   }
 
-  function handleSelectProvider(providerId: string) {
-    if (providerId === selectedProviderId) return;
-    setSelectedProviderId(providerId);
+  function handleToggleExpandProvider(providerId: string) {
+    setSelectedProviderId((prev) => (prev === providerId ? null : providerId));
     setShowKey(false);
     setConfirmDeleteProviderId(null);
     resetFetchState();
@@ -1007,15 +989,15 @@ export function AiProviderForm({
     }
 
     if (remaining.length === 0) {
-      setSelectedProviderId("");
+      setSelectedProviderId(null);
       setActiveProviderId("");
       setActiveModelId("");
       setActiveModelUid(null);
       setActiveReasoningLevel(null);
       setShowKey(false);
     } else {
-      if (deletingSelected && fallback) {
-        setSelectedProviderId(fallback.id);
+      if (deletingSelected) {
+        setSelectedProviderId(null);
         setShowKey(false);
       }
       if (activeProviderId === target.id && fallback) {
@@ -1574,16 +1556,15 @@ export function AiProviderForm({
       );
       userEditedFetchInputRef.current = null;
       const savedNormalized = normalizeAiConfigForUi(nextSettings.ai);
-      const postSaveSelected =
-        savedNormalized.providers.find((p) => p.id === selectedProviderId) ??
-        savedNormalized.providers[0];
-      lastAutoFetchSigRef.current = postSaveSelected
-        ? `${postSaveSelected.id}|${postSaveSelected.protocol}|${(postSaveSelected.baseUrl ?? "").trim()}|${(postSaveSelected.cliPath ?? "").trim()}||${refreshedKeys.includes(postSaveSelected.secretKeyName) ? "1" : "0"}`
-        : "";
+      lastAutoFetchSigRef.current = "";
 
       if (mountedRef.current) {
+        setHasUnsavedChanges(false);
         setKeyDrafts({});
         setShowKey(false);
+        setSelectedProviderId(null);
+        setConfirmDeleteProviderId(null);
+        setAddMenuOpen(false);
         const mergedProviders = mergeSyncedUiProviders(
           providersRef.current,
           savedNormalized.providers,
@@ -1640,452 +1621,35 @@ export function AiProviderForm({
   const invalidTokenMsg = t("aiSettings.validationInvalidToken");
   const outputExceedsMsg = t("aiSettings.validationOutputExceedsContext");
 
-  const fields = (
-    <>
-      <datalist id={reasoningDatalistId}>
-        <option value="off" />
-        <option value="low" />
-        <option value="medium" />
-        <option value="high" />
-        <option value="xhigh" />
-      </datalist>
-
-      <div aria-live="polite" className="visually-hidden">
-        {reorderAnnouncement}
+  const expandedEditorPanel = selectedProvider ? (
+    <div
+      id={`${formId}-panel-${selectedProvider.id}`}
+      className="mt-3.5 space-y-4 border-t pt-4"
+      style={{ borderColor: "var(--fictil-border)" }}
+    >
+      {/* Selected Provider Meta */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span
+          className="font-mono-tech rounded-md px-2 py-0.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--fictil-surface-muted)",
+            color: "var(--fictil-ink-muted)",
+          }}
+        >
+          {selectedProvider.id}
+        </span>
+        <span
+          className="font-mono-tech rounded-md px-2 py-0.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--fictil-surface-muted)",
+            color: "var(--fictil-ink-muted)",
+          }}
+        >
+          {protocolShortBadge(selectedProvider.protocol)}
+        </span>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
-          style={{
-            backgroundColor: "var(--fictil-danger-soft)",
-            borderColor: "var(--fictil-danger)",
-            color: "var(--fictil-danger)",
-          }}
-        >
-          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="min-w-0 break-words">{error}</span>
-        </div>
-      )}
-
-      {savedMsg && (
-        <div
-          role="status"
-          className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
-          style={{
-            backgroundColor: "var(--fictil-sage-soft)",
-            borderColor: "var(--fictil-sage)",
-            color: "var(--fictil-sage)",
-          }}
-        >
-          <CheckIcon className="h-4 w-4 shrink-0" />
-          <span>{savedMsg}</span>
-        </div>
-      )}
-
-      {/* 1. Zero-provider onboarding OR Provider Strip */}
-      {providers.length === 0 ? (
-        <div
-          className="space-y-4 rounded-2xl border border-dashed p-5 text-center sm:p-6"
-          style={{
-            borderColor: "var(--fictil-border-strong)",
-            backgroundColor: "var(--fictil-bg)",
-          }}
-        >
-          <div className="mx-auto max-w-md space-y-1.5">
-            <h2 className="text-base font-bold tracking-tight">
-              {t("aiSettings.emptyProvidersTitle")}
-            </h2>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
-              {t("aiSettings.emptyProvidersDesc")}
-            </p>
-          </div>
-
-          <div className="space-y-2.5">
-            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
-              {t("aiSettings.emptyProvidersTemplatesLabel")}
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {AI_PROVIDER_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.templateId}
-                  type="button"
-                  onClick={() => handleAddFromTemplate(tpl.templateId)}
-                  className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
-                  style={{
-                    borderColor: "var(--fictil-border-strong)",
-                    backgroundColor: "var(--fictil-surface)",
-                    color: "var(--fictil-ink)",
-                  }}
-                >
-                  <span>{tpl.displayName}</span>
-                  <span
-                    className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
-                    style={{
-                      backgroundColor: "var(--fictil-surface-muted)",
-                      color: "var(--fictil-ink-muted)",
-                    }}
-                  >
-                    {protocolShortBadge(tpl.protocol)}
-                  </span>
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={handleAddCustomProvider}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
-                style={{
-                  borderColor: "var(--fictil-accent)",
-                  backgroundColor: "var(--fictil-surface)",
-                  color: "var(--fictil-accent)",
-                }}
-              >
-                <PlusIcon className="h-3.5 w-3.5" />
-                <span>{t("aiSettings.customProvider")}</span>
-              </button>
-            </div>
-          </div>
-
-          <div
-            className="space-y-2.5 border-t pt-4"
-            style={{ borderColor: "var(--fictil-border)" }}
-          >
-            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
-              {t("aiSettings.emptyProvidersCliLabel")}
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {AI_LOCAL_CLI_TEMPLATES.map((tpl) => {
-                const detected = localCliStatuses[tpl.protocol];
-                const cliReady =
-                  Boolean(detected?.installed) &&
-                  detected?.authStatus !== "unauthenticated";
-                return (
-                  <button
-                    key={tpl.templateId}
-                    type="button"
-                    onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
-                    style={{
-                      borderColor: cliReady
-                        ? "var(--fictil-sage)"
-                        : "var(--fictil-border-strong)",
-                      backgroundColor: "var(--fictil-surface)",
-                      color: "var(--fictil-ink)",
-                    }}
-                  >
-                    {detected && (
-                      <span
-                        aria-hidden="true"
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: cliReady
-                            ? "var(--fictil-sage)"
-                            : "var(--fictil-amber)",
-                          forcedColorAdjust: "none",
-                        }}
-                      />
-                    )}
-                    <span>{tpl.displayName}</span>
-                    <span
-                      className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--fictil-surface-muted)",
-                        color: "var(--fictil-ink-muted)",
-                      }}
-                    >
-                      {t("aiSettings.localCli.sectionBadge")}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          {providers.map((p) => {
-            const isSelected = selectedProvider?.id === p.id;
-            const isActive = p.id === activeProviderId;
-            const isCli = isLocalCliProtocol(p.protocol);
-            const cliStatus = isCli ? localCliStatuses[p.protocol] : undefined;
-            const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
-            const isReady = isCli
-              ? !cliStatus ||
-                (cliStatus.installed && cliStatus.authStatus !== "unauthenticated")
-              : isOpenAiLoopbackUrl(p.protocol, p.baseUrl) ||
-                configuredKeys.includes(p.secretKeyName) ||
-                hasDraft;
-
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => handleSelectProvider(p.id)}
-                className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                  isSelected ? "" : "hover:bg-[var(--fictil-surface-muted)]"
-                }`}
-                style={
-                  isSelected
-                    ? {
-                        borderColor: "var(--fictil-accent)",
-                        backgroundColor: "var(--fictil-accent-soft)",
-                        color: "var(--fictil-accent)",
-                      }
-                    : {
-                        borderColor: "var(--fictil-border)",
-                        backgroundColor: "var(--fictil-surface)",
-                        color: "var(--fictil-ink)",
-                      }
-                }
-              >
-                <span
-                  role="img"
-                  aria-label={
-                    isReady
-                      ? t("aiSettings.providerKeyReady")
-                      : t("aiSettings.providerKeyMissing")
-                  }
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: isReady
-                      ? "var(--fictil-sage)"
-                      : "var(--fictil-amber)",
-                    forcedColorAdjust: "none",
-                  }}
-                />
-                <span className="truncate max-w-[160px]">{p.displayName || p.id}</span>
-                {isActive && (
-                  <span
-                    className="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
-                    style={{
-                      backgroundColor: "var(--fictil-accent)",
-                      color: "var(--fictil-accent-ink)",
-                    }}
-                  >
-                    {t("aiSettings.activeBadge")}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          {/* + Add Provider Dropdown */}
-          <div ref={addMenuRef} className="relative">
-            <button
-              ref={addBtnRef}
-              type="button"
-              aria-expanded={addMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setAddMenuOpen((prev) => !prev)}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
-              style={{
-                borderColor: "var(--fictil-border-strong)",
-                backgroundColor: "var(--fictil-surface)",
-                color: "var(--fictil-ink)",
-              }}
-            >
-              <PlusIcon className="h-3.5 w-3.5" />
-              <span>{t("aiSettings.addProvider")}</span>
-            </button>
-
-            {addMenuOpen && (
-              <div
-                role="menu"
-                aria-label={t("aiSettings.addProvider")}
-                className={`fictil-overflow-panel absolute top-full z-30 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ${
-                  addMenuAlignEnd ? "end-0" : "start-0"
-                }`}
-              >
-                {AI_PROVIDER_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.templateId}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)]"
-                  >
-                    <span className="truncate">{tpl.displayName}</span>
-                    <span
-                      className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--fictil-surface-muted)",
-                        color: "var(--fictil-ink-muted)",
-                      }}
-                    >
-                      {protocolShortBadge(tpl.protocol)}
-                    </span>
-                  </button>
-                ))}
-                <div
-                  className="my-1 border-t"
-                  style={{ borderColor: "var(--fictil-border)" }}
-                />
-                <div
-                  className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide"
-                  style={{ color: "var(--fictil-ink-muted)" }}
-                >
-                  {t("aiSettings.localCli.sectionBadge")}
-                </div>
-                {AI_LOCAL_CLI_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.templateId}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleAddFromTemplate(tpl.templateId)}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-medium transition hover:bg-[var(--fictil-surface-muted)]"
-                  >
-                    <span className="truncate">{tpl.displayName}</span>
-                    <span
-                      className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--fictil-surface-muted)",
-                        color: "var(--fictil-ink-muted)",
-                      }}
-                    >
-                      {protocolShortBadge(tpl.protocol)}
-                    </span>
-                  </button>
-                ))}
-                <div
-                  className="my-1 border-t"
-                  style={{ borderColor: "var(--fictil-border)" }}
-                />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleAddCustomProvider}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
-                  style={{ color: "var(--fictil-accent)" }}
-                >
-                  <PlusIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t("aiSettings.customProvider")}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {selectedProvider && (
-        <div
-          className="space-y-4 rounded-2xl border p-4 sm:p-5"
-          style={{
-            borderColor: "var(--fictil-border)",
-            backgroundColor: "var(--fictil-bg)",
-          }}
-        >
-          {/* 2. Selected Provider Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-              <h2 className="truncate text-base font-bold tracking-tight">
-                {selectedProvider.displayName || selectedProvider.id}
-              </h2>
-              <span
-                className="font-mono-tech rounded-md px-2 py-0.5 text-[11px]"
-                style={{
-                  backgroundColor: "var(--fictil-surface-muted)",
-                  color: "var(--fictil-ink-muted)",
-                }}
-              >
-                {selectedProvider.id}
-              </span>
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {selectedProvider.id !== activeProviderId ? (
-                <button
-                  type="button"
-                  onClick={() => handleSetActiveProvider(selectedProvider)}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
-                  style={{
-                    borderColor: "var(--fictil-accent)",
-                    backgroundColor: "var(--fictil-surface)",
-                    color: "var(--fictil-accent)",
-                  }}
-                >
-                  <CheckIcon className="h-3.5 w-3.5" />
-                  <span>{t("aiSettings.setAsActive")}</span>
-                </button>
-              ) : (
-                <span
-                  className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
-                  style={{
-                    backgroundColor: "var(--fictil-accent-soft)",
-                    color: "var(--fictil-accent)",
-                  }}
-                >
-                  <CheckIcon className="h-3.5 w-3.5" />
-                  <span>{t("aiSettings.activeBadge")}</span>
-                </span>
-              )}
-
-              <button
-                type="button"
-                aria-label={t("aiSettings.deleteProvider")}
-                onClick={() =>
-                  setConfirmDeleteProviderId((prev) =>
-                    prev === selectedProvider.id ? null : selectedProvider.id,
-                  )
-                }
-                className="inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-danger-soft)]"
-                style={{
-                  borderColor: "var(--fictil-border)",
-                  backgroundColor: "var(--fictil-surface)",
-                  color: "var(--fictil-danger)",
-                }}
-              >
-                <TrashIcon className="h-3.5 w-3.5" />
-                <span>{t("aiSettings.deleteProvider")}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Inline Delete Confirmation */}
-          {confirmDeleteProviderId === selectedProvider.id && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
-              style={{
-                borderColor: "var(--fictil-danger)",
-                backgroundColor: "var(--fictil-danger-soft)",
-              }}
-            >
-              <span className="min-w-0 flex-1" style={{ color: "var(--fictil-danger)" }}>
-                {t("aiSettings.deleteProviderConfirm", {
-                  name: selectedProvider.displayName || selectedProvider.id,
-                })}
-              </span>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteProviderId(null)}
-                  className="min-h-8 rounded-lg border px-3 py-1 text-xs font-medium"
-                  style={{
-                    borderColor: "var(--fictil-border-strong)",
-                    backgroundColor: "var(--fictil-surface)",
-                    color: "var(--fictil-ink)",
-                  }}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleConfirmDeleteProvider(selectedProvider)}
-                  className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold"
-                  style={{
-                    backgroundColor: "var(--fictil-danger)",
-                    color: "var(--fictil-danger-ink)",
-                  }}
-                >
-                  {t("apps.actions.confirmDelete")}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Local CLI Subscription Status Panel OR API Key Input Block */}
+      {/* Local CLI Subscription Status Panel OR API Key Input Block */}
           {selectedIsLocalCli ? (
             <div
               className="space-y-3 rounded-xl border p-3.5"
@@ -3196,6 +2760,583 @@ export function AiProviderForm({
               <span>{t("aiSettings.addModel")}</span>
             </button>
           </div>
+    </div>
+  ) : null;
+
+  const fields = (
+    <>
+      <datalist id={reasoningDatalistId}>
+        <option value="off" />
+        <option value="low" />
+        <option value="medium" />
+        <option value="high" />
+        <option value="xhigh" />
+      </datalist>
+
+      <div aria-live="polite" className="visually-hidden">
+        {reorderAnnouncement}
+      </div>
+
+      {/* Section Header (in Settings page) + Compact Active Model Quick Switcher */}
+      {(!isModal || (activeProvider && activeProvider.models.length > 0)) && (
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          {!isModal && (
+            <div className="min-w-0">
+              <h2 className="text-base font-bold tracking-tight">
+                {t("aiSettings.listTitle")}
+              </h2>
+              <p
+                className="mt-0.5 text-xs leading-relaxed"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("aiSettings.listSubtitle")}
+              </p>
+            </div>
+          )}
+
+          {/* Compact Active Model Quick Switcher (when configured) */}
+          {activeProvider && activeProvider.models.length > 0 && (
+            <div className="flex shrink-0 items-center gap-2">
+              <label
+                htmlFor={activeModelSelectId}
+                className="text-[11px] font-medium"
+                style={{ color: "var(--fictil-ink-muted)" }}
+              >
+                {t("aiSettings.activeModelQuickLabel")}
+              </label>
+              <select
+                id={activeModelSelectId}
+                value={activeModelUid ?? activeProvider.models[0]?._uid ?? ""}
+                onChange={(e) => {
+                  const chosen = activeProvider.models.find(
+                    (m) => m._uid === e.target.value,
+                  );
+                  if (chosen) handleSetActiveModel(activeProvider, chosen);
+                }}
+                className="fictil-input max-w-[220px] rounded-xl px-2.5 py-1.5 text-xs font-semibold"
+              >
+                {activeProvider.models.map((m) => (
+                  <option key={m._uid} value={m._uid}>
+                    {activeProvider.displayName || activeProvider.id} /{" "}
+                    {m.displayName || m.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+          style={{
+            backgroundColor: "var(--fictil-danger-soft)",
+            borderColor: "var(--fictil-danger)",
+            color: "var(--fictil-danger)",
+          }}
+        >
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="min-w-0 break-words">{error}</span>
+        </div>
+      )}
+
+      {savedMsg && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--fictil-sage-soft)",
+            borderColor: "var(--fictil-sage)",
+            color: "var(--fictil-sage)",
+          }}
+        >
+          <CheckIcon className="h-4 w-4 shrink-0" />
+          <span>{savedMsg}</span>
+        </div>
+      )}
+
+      {/* 1. Zero-provider onboarding OR Clean Collapsed Provider Card List */}
+      {providers.length === 0 ? (
+        <div
+          className="space-y-4 rounded-2xl border border-dashed p-5 text-center sm:p-6"
+          style={{
+            borderColor: "var(--fictil-border-strong)",
+            backgroundColor: "var(--fictil-bg)",
+          }}
+        >
+          <div className="mx-auto max-w-md space-y-1.5">
+            <h3 className="text-base font-bold tracking-tight">
+              {t("aiSettings.emptyProvidersTitle")}
+            </h3>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--fictil-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersDesc")}
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersTemplatesLabel")}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {AI_PROVIDER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.templateId}
+                  type="button"
+                  onClick={() => handleAddFromTemplate(tpl.templateId)}
+                  className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                  style={{
+                    borderColor: "var(--fictil-border-strong)",
+                    backgroundColor: "var(--fictil-surface)",
+                    color: "var(--fictil-ink)",
+                  }}
+                >
+                  <span>{tpl.displayName}</span>
+                  <span
+                    className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
+                    style={{
+                      backgroundColor: "var(--fictil-surface-muted)",
+                      color: "var(--fictil-ink-muted)",
+                    }}
+                  >
+                    {protocolShortBadge(tpl.protocol)}
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={handleAddCustomProvider}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
+                style={{
+                  borderColor: "var(--fictil-accent)",
+                  backgroundColor: "var(--fictil-surface)",
+                  color: "var(--fictil-accent)",
+                }}
+              >
+                <PlusIcon className="h-3.5 w-3.5" />
+                <span>{t("aiSettings.customProvider")}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="space-y-2.5 border-t pt-4"
+            style={{ borderColor: "var(--fictil-border)" }}
+          >
+            <p className="text-[11px] font-semibold" style={{ color: "var(--fictil-ink-muted)" }}>
+              {t("aiSettings.emptyProvidersCliLabel")}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {AI_LOCAL_CLI_TEMPLATES.map((tpl) => {
+                const detected = localCliStatuses[tpl.protocol];
+                const cliReady =
+                  Boolean(detected?.installed) &&
+                  detected?.authStatus !== "unauthenticated";
+                return (
+                  <button
+                    key={tpl.templateId}
+                    type="button"
+                    onClick={() => handleAddFromTemplate(tpl.templateId)}
+                    className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                    style={{
+                      borderColor: cliReady
+                        ? "var(--fictil-sage)"
+                        : "var(--fictil-border-strong)",
+                      backgroundColor: "var(--fictil-surface)",
+                      color: "var(--fictil-ink)",
+                    }}
+                  >
+                    {detected && (
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: cliReady
+                            ? "var(--fictil-sage)"
+                            : "var(--fictil-amber)",
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                    )}
+                    <span>{tpl.displayName}</span>
+                    <span
+                      className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: "var(--fictil-surface-muted)",
+                        color: "var(--fictil-ink-muted)",
+                      }}
+                    >
+                      {t("aiSettings.localCli.sectionBadge")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {providers.map((p) => {
+            const isExpanded = selectedProvider?.id === p.id;
+            const isActive = p.id === activeProviderId;
+            const isCustom = !p.templateId;
+            const isCli = isLocalCliProtocol(p.protocol);
+            const cliStatus = isCli ? localCliStatuses[p.protocol] : undefined;
+            const isLoopback = isOpenAiLoopbackUrl(p.protocol, p.baseUrl);
+            const hasDraft = (keyDrafts[p.secretKeyName] ?? "").trim().length > 0;
+            const hasKey = configuredKeys.includes(p.secretKeyName) || hasDraft;
+
+            let dotColor = "var(--fictil-danger)";
+            let statusText = t("aiSettings.statusKeyMissing");
+            let statusColor = "var(--fictil-danger)";
+
+            if (isCli) {
+              if (cliStatus?.installed && cliStatus.authStatus === "authenticated") {
+                dotColor = "var(--fictil-sage)";
+                statusText = t("aiSettings.statusCliReady");
+                statusColor = "var(--fictil-sage)";
+              } else if (cliStatus?.installed && cliStatus.authStatus === "unknown") {
+                dotColor = "var(--fictil-sage)";
+                statusText = t("aiSettings.statusCliDetected");
+                statusColor = "var(--fictil-ink-muted)";
+              } else if (cliStatus?.installed) {
+                dotColor = "var(--fictil-amber)";
+                statusText = t("aiSettings.statusCliUnauth");
+                statusColor = "var(--fictil-amber)";
+              } else {
+                dotColor = "var(--fictil-danger)";
+                statusText = t("aiSettings.statusCliMissing");
+                statusColor = "var(--fictil-danger)";
+              }
+            } else if (isLoopback) {
+              dotColor = "var(--fictil-sage)";
+              statusText = t("aiSettings.statusLoopback");
+              statusColor = "var(--fictil-sage)";
+            } else if (hasKey) {
+              dotColor = "var(--fictil-sage)";
+              statusText = t("aiSettings.statusConfigured");
+              statusColor = "var(--fictil-sage)";
+            }
+
+            return (
+              <div
+                key={p.id}
+                className="rounded-2xl border px-4 py-3 transition"
+                style={{
+                  borderColor: isExpanded
+                    ? "var(--fictil-accent)"
+                    : "var(--fictil-border)",
+                  backgroundColor: isExpanded
+                    ? "var(--fictil-bg)"
+                    : "var(--fictil-surface)",
+                }}
+              >
+                {/* Collapsed Single-Line Provider Header Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-semibold">
+                      {p.displayName || p.id}
+                    </span>
+
+                    {isCustom && (
+                      <span
+                        className="rounded-md border px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          borderColor: "var(--fictil-border-strong)",
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
+                        }}
+                      >
+                        {t("aiSettings.customBadge")}
+                      </span>
+                    )}
+
+                    {isCli && (
+                      <span
+                        className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: "var(--fictil-surface-muted)",
+                          color: "var(--fictil-ink-muted)",
+                        }}
+                      >
+                        {t("aiSettings.localCli.sectionBadge")}
+                      </span>
+                    )}
+
+                    {isActive && (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10px] font-bold leading-none"
+                        style={{
+                          backgroundColor: "var(--fictil-accent-soft)",
+                          color: "var(--fictil-accent)",
+                        }}
+                      >
+                        {t("aiSettings.activeBadge")}
+                      </span>
+                    )}
+
+                    <span className="inline-flex items-center gap-1.5 text-xs">
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: dotColor,
+                          forcedColorAdjust: "none",
+                        }}
+                      />
+                      <span style={{ color: statusColor }}>{statusText}</span>
+                      {p.models.length > 0 && (
+                        <span
+                          className="text-[11px]"
+                          style={{ color: "var(--fictil-ink-muted)" }}
+                        >
+                          · {t("aiSettings.catalogCount", { count: p.models.length })}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* Right Row Actions: Set Active / Edit / Delete */}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetActiveProvider(p)}
+                        className="min-h-8 rounded-lg px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-accent-soft)]"
+                        style={{ color: "var(--fictil-accent)" }}
+                      >
+                        {t("aiSettings.setAsActive")}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      aria-controls={`${formId}-panel-${p.id}`}
+                      onClick={() => handleToggleExpandProvider(p.id)}
+                      className="min-h-8 rounded-lg border px-3 py-1 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                      style={{
+                        borderColor: isExpanded
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-border-strong)",
+                        backgroundColor: isExpanded
+                          ? "var(--fictil-accent-soft)"
+                          : "var(--fictil-surface)",
+                        color: isExpanded
+                          ? "var(--fictil-accent)"
+                          : "var(--fictil-ink)",
+                      }}
+                    >
+                      {isExpanded
+                        ? t("aiSettings.collapseAction")
+                        : t("aiSettings.editAction")}
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`${t("aiSettings.deleteShort")} ${p.displayName || p.id}`}
+                      onClick={() =>
+                        setConfirmDeleteProviderId((prev) =>
+                          prev === p.id ? null : p.id,
+                        )
+                      }
+                      className="min-h-8 rounded-lg px-2.5 py-1 text-xs font-medium transition hover:bg-[var(--fictil-danger-soft)]"
+                      style={{ color: "var(--fictil-danger)" }}
+                    >
+                      {t("aiSettings.deleteShort")}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Delete Confirmation directly inside this card */}
+                {confirmDeleteProviderId === p.id && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
+                    style={{
+                      borderColor: "var(--fictil-danger)",
+                      backgroundColor: "var(--fictil-danger-soft)",
+                    }}
+                  >
+                    <span
+                      className="min-w-0 flex-1"
+                      style={{ color: "var(--fictil-danger)" }}
+                    >
+                      {t("aiSettings.deleteProviderConfirm", {
+                        name: p.displayName || p.id,
+                      })}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteProviderId(null)}
+                        className="min-h-8 rounded-lg border px-3 py-1 text-xs font-medium"
+                        style={{
+                          borderColor: "var(--fictil-border-strong)",
+                          backgroundColor: "var(--fictil-surface)",
+                          color: "var(--fictil-ink)",
+                        }}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmDeleteProvider(p)}
+                        className="min-h-8 rounded-lg px-3 py-1 text-xs font-semibold"
+                        style={{
+                          backgroundColor: "var(--fictil-danger)",
+                          color: "var(--fictil-danger-ink)",
+                        }}
+                      >
+                        {t("apps.actions.confirmDelete")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* On-Demand Expanded Configuration Panel */}
+                {isExpanded && expandedEditorPanel}
+              </div>
+            );
+          })}
+
+          {/* Full-Width Dashed "+ Add Model Provider" Button & Inline Picker */}
+          <div ref={addMenuRef} className="space-y-2.5 pt-1">
+            <button
+              ref={addBtnRef}
+              type="button"
+              aria-expanded={addMenuOpen}
+              onClick={() => setAddMenuOpen((prev) => !prev)}
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border border-dashed px-4 py-2.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+              style={{
+                borderColor: addMenuOpen
+                  ? "var(--fictil-accent)"
+                  : "var(--fictil-border-strong)",
+                backgroundColor: "transparent",
+                color: addMenuOpen ? "var(--fictil-accent)" : "var(--fictil-ink)",
+              }}
+            >
+              <PlusIcon className="h-4 w-4 shrink-0" />
+              <span>{t("aiSettings.addProviderFull")}</span>
+            </button>
+
+            {addMenuOpen && (
+              <div
+                className="space-y-3 rounded-2xl border p-4"
+                style={{
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-bg)",
+                }}
+              >
+                <div className="space-y-2">
+                  <p
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--fictil-ink-muted)" }}
+                  >
+                    {t("aiSettings.emptyProvidersTemplatesLabel")}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {AI_PROVIDER_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.templateId}
+                        type="button"
+                        onClick={() => handleAddFromTemplate(tpl.templateId)}
+                        className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                        style={{
+                          borderColor: "var(--fictil-border-strong)",
+                          backgroundColor: "var(--fictil-surface)",
+                          color: "var(--fictil-ink)",
+                        }}
+                      >
+                        <span>{tpl.displayName}</span>
+                        <span
+                          className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--fictil-surface-muted)",
+                            color: "var(--fictil-ink-muted)",
+                          }}
+                        >
+                          {protocolShortBadge(tpl.protocol)}
+                        </span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={handleAddCustomProvider}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-accent-soft)]"
+                      style={{
+                        borderColor: "var(--fictil-accent)",
+                        backgroundColor: "var(--fictil-surface)",
+                        color: "var(--fictil-accent)",
+                      }}
+                    >
+                      <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("aiSettings.customProvider")}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className="space-y-2 border-t pt-3"
+                  style={{ borderColor: "var(--fictil-border)" }}
+                >
+                  <p
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--fictil-ink-muted)" }}
+                  >
+                    {t("aiSettings.emptyProvidersCliLabel")}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {AI_LOCAL_CLI_TEMPLATES.map((tpl) => {
+                      const detected = localCliStatuses[tpl.protocol];
+                      const cliReady =
+                        Boolean(detected?.installed) &&
+                        detected?.authStatus !== "unauthenticated";
+                      return (
+                        <button
+                          key={tpl.templateId}
+                          type="button"
+                          onClick={() => handleAddFromTemplate(tpl.templateId)}
+                          className="inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--fictil-surface-muted)]"
+                          style={{
+                            borderColor: cliReady
+                              ? "var(--fictil-sage)"
+                              : "var(--fictil-border-strong)",
+                            backgroundColor: "var(--fictil-surface)",
+                            color: "var(--fictil-ink)",
+                          }}
+                        >
+                          {detected && (
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: cliReady
+                                  ? "var(--fictil-sage)"
+                                  : "var(--fictil-amber)",
+                                forcedColorAdjust: "none",
+                              }}
+                            />
+                          )}
+                          <span>{tpl.displayName}</span>
+                          <span
+                            className="font-mono-tech rounded px-1.5 py-0.5 text-[10px]"
+                            style={{
+                              backgroundColor: "var(--fictil-surface-muted)",
+                              color: "var(--fictil-ink-muted)",
+                            }}
+                          >
+                            {t("aiSettings.localCli.sectionBadge")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </>
@@ -3249,22 +3390,50 @@ export function AiProviderForm({
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-5">
       <div className="space-y-5">{fields}</div>
-      <div
-        className="flex items-center justify-end gap-2.5 border-t pt-4"
-        style={{ borderColor: "var(--fictil-border)" }}
-      >
-        <button
-          type="submit"
-          disabled={saving}
-          className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
-          style={{
-            backgroundColor: "var(--fictil-accent)",
-            color: "var(--fictil-accent-ink)",
-          }}
+      {(selectedProvider !== null || hasUnsavedChanges) && (
+        <div
+          className="flex items-center justify-between gap-3 border-t pt-4"
+          style={{ borderColor: "var(--fictil-border)" }}
         >
-          {saving ? t("aiSettings.saving") : t("aiSettings.save")}
-        </button>
-      </div>
+          <span
+            className="text-xs font-medium"
+            style={{
+              color: hasUnsavedChanges
+                ? "var(--fictil-amber)"
+                : "var(--fictil-ink-muted)",
+            }}
+          >
+            {hasUnsavedChanges ? t("aiSettings.unsavedHint") : ""}
+          </span>
+          <div className="flex items-center gap-2">
+            {selectedProvider !== null && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleToggleExpandProvider(selectedProvider.id)}
+                className="min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60"
+                style={{
+                  borderColor: "var(--fictil-border-strong)",
+                  backgroundColor: "var(--fictil-surface)",
+                }}
+              >
+                {t("aiSettings.collapseAction")}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-10 rounded-xl px-5 py-2 text-sm font-semibold transition disabled:opacity-60"
+              style={{
+                backgroundColor: "var(--fictil-accent)",
+                color: "var(--fictil-accent-ink)",
+              }}
+            >
+              {saving ? t("aiSettings.saving") : t("aiSettings.save")}
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }
