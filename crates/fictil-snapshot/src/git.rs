@@ -1,10 +1,15 @@
-use crate::{SnapshotEngine, SnapshotError, SnapshotInfo};
+use crate::{
+    SnapshotEngine, SnapshotError, SnapshotInfo, UpstreamSyncReport, UpstreamSyncStatus,
+};
 use fictil_core::FictilManifest;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use uuid::Uuid;
+
+const MAX_EXPORT_PATCH_BYTES: usize = 2 * 1024 * 1024;
 
 const AUTHOR_NAME: &str = "Fictil";
 const AUTHOR_EMAIL: &str = "snapshot@fictil.local";
@@ -428,6 +433,323 @@ pub(crate) fn pin_upstream_ref(
     let commit_sha = runner.resolve_commit(target)?;
     runner.update_ref(crate::UPSTREAM_REF, &commit_sha)?;
     Ok(commit_sha)
+}
+
+pub(crate) fn export_upstream_patch(
+    engine: &SnapshotEngine,
+) -> Result<Option<String>, SnapshotError> {
+    let runner = engine.git();
+    let Some(upstream) = runner.resolve_commit_optional(crate::UPSTREAM_REF) else {
+        return Ok(None);
+    };
+    if !runner.has_head()? {
+        return Ok(None);
+    }
+    let range = format!("{upstream}..HEAD");
+    let output = runner.run(&["diff", "--no-color", "--no-ext-diff", &range])?;
+    if output.stdout.is_empty() {
+        return Ok(None);
+    }
+    if output.stdout.len() > MAX_EXPORT_PATCH_BYTES {
+        return Err(SnapshotError::InvalidInput(format!(
+            "upstream customization patch exceeds {MAX_EXPORT_PATCH_BYTES} bytes"
+        )));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
+}
+
+struct TempDirCleanup(PathBuf);
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn sync_upstream_and_merge(
+    engine: &SnapshotEngine,
+    repo_url: &str,
+    manifest: &FictilManifest,
+    proxy_env: &[(String, String)],
+) -> Result<UpstreamSyncReport, SnapshotError> {
+    let url = repo_url.trim();
+    if url.is_empty() || url.starts_with('-') || url.contains('\0') {
+        return Err(SnapshotError::InvalidInput(format!(
+            "invalid upstream repo URL: {repo_url:?}"
+        )));
+    }
+    let is_file = url.starts_with("file://");
+    let is_http = url.starts_with("https://") || url.starts_with("http://127.0.0.1");
+    if !is_file && !is_http {
+        return Err(SnapshotError::InvalidInput(format!(
+            "unsupported upstream URL scheme: {repo_url:?}"
+        )));
+    }
+
+    init_or_sync(engine, manifest)?;
+    let runner = engine.git();
+    if !runner.has_head()? {
+        let _ = commit_snapshot(engine, "Initial workspace snapshot")?;
+    }
+
+    // 1. Always create a pre-sync safety snapshot commit so the user can 1-click rollback.
+    let _ = commit_if_dirty(engine, "Auto safety snapshot before upstream sync", manifest)?;
+    let safety_rev = runner.resolve_commit("HEAD")?;
+
+    // Ensure `refs/fictil/upstream` exists (default to earliest root commit if missing).
+    let upstream_rev = if let Some(existing) = runner.resolve_commit_optional(crate::UPSTREAM_REF) {
+        existing
+    } else {
+        let root_out = runner.run(&["rev-list", "--max-parents=0", "HEAD"])?;
+        let root_sha = String::from_utf8_lossy(&root_out.stdout)
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&safety_rev)
+            .to_string();
+        runner.update_ref(crate::UPSTREAM_REF, &root_sha)?;
+        root_sha
+    };
+
+    // 2. Clone latest upstream into an isolated scratch folder with hardened git flags.
+    let stage_root = engine
+        .sandbox_dir
+        .join(".fictil")
+        .join(format!("tmp-upstream-sync-{}", Uuid::new_v4().simple()));
+    fs::create_dir_all(&stage_root)?;
+    let _stage_cleanup = TempDirCleanup(stage_root.clone());
+    let clone_dir = stage_root.join("clone");
+
+    let mut clone_cmd = runner.base_command();
+    let allow_proto = if is_file { "file" } else { "https:http" };
+    let file_allow = if is_file { "always" } else { "never" };
+    clone_cmd
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("GIT_ALLOW_PROTOCOL", allow_proto);
+    if !is_file {
+        for (k, v) in proxy_env {
+            clone_cmd.env(k, v);
+        }
+    }
+    clone_cmd
+        .args([
+            "-c",
+            "core.symlinks=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            &format!("protocol.file.allow={file_allow}"),
+            "clone",
+            "--depth",
+            "1",
+            "--no-recurse-submodules",
+            "--",
+            url,
+        ])
+        .arg(&clone_dir);
+    let clone_out = clone_cmd.output()?;
+    ensure_success(&["clone", url], clone_out)?;
+
+    // Reject symlinks/reparse points inside freshly cloned upstream tree.
+    let rel_files = collect_safe_clone_files(&clone_dir, manifest)?;
+
+    // 3. Build an exact Git tree object for the incoming upstream snapshot using a scratch index.
+    let temp_index = stage_root.join("incoming.idx");
+    let mut stage_cmd = runner.base_command();
+    stage_cmd
+        .arg(format!("--git-dir={}", engine.history_dir().display()))
+        .arg(format!("--work-tree={}", clone_dir.display()))
+        .args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"])
+        .env("GIT_INDEX_FILE", &temp_index)
+        .current_dir(&clone_dir);
+
+    if !rel_files.is_empty() {
+        let payload = join_nul_strings(&rel_files);
+        let mut child = stage_cmd
+            .args([
+                "--literal-pathspecs",
+                "add",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&payload)?;
+        }
+        let add_out = child.wait_with_output()?;
+        ensure_success(&["add", "(incoming upstream)"], add_out)?;
+    }
+
+    let write_tree_out = runner
+        .base_command()
+        .arg(format!("--git-dir={}", engine.history_dir().display()))
+        .env("GIT_INDEX_FILE", &temp_index)
+        .args(["write-tree"])
+        .output()?;
+    let write_tree_ok = ensure_success(&["write-tree"], write_tree_out)?;
+    let incoming_tree = String::from_utf8_lossy(&write_tree_ok.stdout)
+        .trim()
+        .to_string();
+
+    let upstream_tree_spec = format!("{upstream_rev}^{{tree}}");
+    let upstream_tree_out = runner.run(&["rev-parse", &upstream_tree_spec])?;
+    let upstream_tree = String::from_utf8_lossy(&upstream_tree_out.stdout)
+        .trim()
+        .to_string();
+
+    if incoming_tree == upstream_tree {
+        return Ok(UpstreamSyncReport {
+            status: UpstreamSyncStatus::AlreadyUpToDate,
+            safety_rev,
+            merged_rev: None,
+            upstream_rev,
+            incoming_rev: None,
+            changed_files: Vec::new(),
+            conflict_files: Vec::new(),
+        });
+    }
+
+    // 4. Create synthetic upstream commit parented on `refs/fictil/upstream` so Git performs
+    //    an exact three-way merge preserving user's AI customizations between `upstream..HEAD`.
+    let commit_tree_out = runner.run(&[
+        "commit-tree",
+        &incoming_tree,
+        "-p",
+        &upstream_rev,
+        "-m",
+        "Incoming upstream snapshot",
+    ])?;
+    let incoming_commit = String::from_utf8_lossy(&commit_tree_out.stdout)
+        .trim()
+        .to_string();
+
+    let changed_files = changed_files_between(engine, &upstream_rev, &incoming_commit)?;
+
+    // 5. Execute three-way merge (`--no-commit --no-ff`).
+    let merge_out = runner.run_raw(&["merge", "--no-commit", "--no-ff", &incoming_commit])?;
+    if merge_out.status.success() {
+        let info = runner.commit_with_message("Sync upstream updates", true)?;
+        runner.update_ref(crate::UPSTREAM_REF, &incoming_commit)?;
+        return Ok(UpstreamSyncReport {
+            status: UpstreamSyncStatus::Merged,
+            safety_rev,
+            merged_rev: Some(info.rev),
+            upstream_rev: incoming_commit,
+            incoming_rev: None,
+            changed_files,
+            conflict_files: Vec::new(),
+        });
+    }
+
+    // Collect unmerged conflict paths and clear MERGE_HEAD via `reset --mixed HEAD`
+    // while keeping conflict markers in workspace for Companion AI resolution or 1-click rollback.
+    let conflict_out = runner.run_raw(&["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    let conflict_files = split_nul_strings(&conflict_out.stdout);
+    let _ = runner.run_raw(&["reset", "--mixed", "HEAD"]);
+    // Also remove leftover MERGE_* metadata files inside `.fictil/history.git`.
+    for meta_file in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "ORIG_HEAD"] {
+        let _ = fs::remove_file(engine.history_dir().join(meta_file));
+    }
+
+    if conflict_files.is_empty() {
+        return Err(SnapshotError::Git {
+            args: format!("merge --no-commit --no-ff {incoming_commit}"),
+            code: merge_out.status.code(),
+            stderr: String::from_utf8_lossy(&merge_out.stderr).trim().to_string(),
+        });
+    }
+
+    Ok(UpstreamSyncReport {
+        status: UpstreamSyncStatus::Conflicts,
+        safety_rev,
+        merged_rev: None,
+        upstream_rev,
+        incoming_rev: Some(incoming_commit),
+        changed_files,
+        conflict_files,
+    })
+}
+
+fn is_reparse_or_symlink_meta(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_safe_clone_files(
+    clone_root: &Path,
+    manifest: &FictilManifest,
+) -> Result<Vec<String>, SnapshotError> {
+    let mut files = Vec::new();
+    let mut stack = vec![clone_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_reparse_or_symlink_meta(&meta) {
+                return Err(SnapshotError::PathEscape(path));
+            }
+            let rel = path
+                .strip_prefix(clone_root)
+                .map_err(|_| SnapshotError::PathEscape(path.clone()))?;
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let name_lc = entry.file_name().to_string_lossy().to_ascii_lowercase();
+
+            if meta.is_dir() {
+                if matches!(
+                    name_lc.as_str(),
+                    ".git" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | ".next" | ".fictil"
+                ) {
+                    continue;
+                }
+                stack.push(path);
+            } else if meta.is_file() {
+                if name_lc == ".env"
+                    || (name_lc.starts_with(".env.")
+                        && !matches!(
+                            name_lc.as_str(),
+                            ".env.example" | ".env.template" | ".env.sample"
+                        ))
+                    || name_lc.ends_with(".dpapi")
+                {
+                    continue;
+                }
+                // Preserve user's `fictil.manifest.json` and declared userdata paths from upstream clobber.
+                if rel_str.eq_ignore_ascii_case("fictil.manifest.json")
+                    || manifest
+                        .userdata_paths
+                        .iter()
+                        .any(|pat| matches_userdata_pattern(&rel_str, pat))
+                {
+                    continue;
+                }
+                files.push(rel_str);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 pub(crate) fn tag_milestone(engine: &SnapshotEngine, tag: &str) -> Result<(), SnapshotError> {

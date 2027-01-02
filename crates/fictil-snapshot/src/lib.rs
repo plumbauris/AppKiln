@@ -72,6 +72,28 @@ pub struct RollbackReport {
     pub restored_backup_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamSyncStatus {
+    AlreadyUpToDate,
+    Merged,
+    Conflicts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamSyncReport {
+    pub status: UpstreamSyncStatus,
+    pub safety_rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_rev: Option<String>,
+    pub upstream_rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming_rev: Option<String>,
+    pub changed_files: Vec<String>,
+    pub conflict_files: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SnapshotEngine {
     pub(crate) sandbox_dir: PathBuf,
@@ -124,6 +146,25 @@ impl SnapshotEngine {
     /// Returns the commit SHA anchored at `refs/fictil/upstream`, if present.
     pub fn upstream_rev(&self) -> Option<String> {
         git::upstream_rev(self)
+    }
+
+    /// Exports the unified diff patch between `refs/fictil/upstream` and `HEAD`
+    /// representing the user's AI customizations (returns `Ok(None)` when clean
+    /// or when `refs/fictil/upstream` is not pinned).
+    pub fn export_upstream_patch(&self) -> Result<Option<String>, SnapshotError> {
+        git::export_upstream_patch(self)
+    }
+
+    /// Clones the latest upstream revision from `repo_url` into a temporary staging
+    /// directory and performs a three-way merge against `refs/fictil/upstream` and `HEAD`,
+    /// always creating a pre-sync safety snapshot commit first.
+    pub fn sync_upstream_and_merge(
+        &self,
+        repo_url: &str,
+        manifest: &FictilManifest,
+        proxy_env: &[(String, String)],
+    ) -> Result<UpstreamSyncReport, SnapshotError> {
+        git::sync_upstream_and_merge(self, repo_url, manifest, proxy_env)
     }
 
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotInfo>, SnapshotError> {
