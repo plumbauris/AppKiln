@@ -1,7 +1,7 @@
 use crate::error::AgentError;
 use crate::policy::{
-    is_blocked_secret_filename, is_reparse_or_symlink, normalize_win_segment, PolicyDecision,
-    ToolPolicyGate,
+    is_blocked_secret_filename, is_reparse_or_symlink, normalize_win_segment, OnboardingTrustMode,
+    PolicyDecision, ToolPolicyGate,
 };
 use crate::provider::ToolDefinition;
 use fictil_core::{is_protected_manifest_env_key, FictilManifest, SecretRedactor};
@@ -632,8 +632,11 @@ impl WorkspaceToolbox {
             targets.push((abs, rel, rel_str, is_dir));
         }
 
-        // Directory or batch multi-file delete always requires Yellow approval.
-        if has_dir || targets.len() > 1 {
+        // Directory or batch multi-file delete requires Yellow approval outside Trusted mode.
+        // Workspace confinement and userdataPaths protection above remain strictly enforced in all modes.
+        if (has_dir || targets.len() > 1)
+            && self.policy.trust_mode() != OnboardingTrustMode::Trusted
+        {
             let display_list: Vec<&str> = targets.iter().map(|(_, _, s, _)| s.as_str()).collect();
             let raw_cmd = format!("delete {}", display_list.join(", "));
             let req = self.policy.new_approval_request(

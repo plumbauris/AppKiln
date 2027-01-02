@@ -492,7 +492,7 @@
         "trusted": {
           "title": "Trusted Mode",
           "tagline": "Best for your own or audited code",
-          "setupDesc": "Setup: unattended inside the workspace — auto-allows build commands, shell scripts, and local downloads (path escapes & LAN binds still ask).",
+          "setupDesc": "Setup: unattended inside the sandbox — auto-allows build commands, scripts, workspace cleanup, local binds, and downloads (hard OS/credential red lines stay enforced).",
           "runtimeDesc": "Runtime: L1 isolated sandbox (zero host pollution, rollback & clean uninstall) with unrestricted networking."
         },
         "standard": {

@@ -575,6 +575,7 @@ impl OnboardingOrchestrator {
                 imported.app_id.clone(),
                 forwarding_prompter,
             )
+            .with_fictil_root(self.deps.root.root().to_path_buf())
             .with_trust_mode(selected_trust_mode),
         );
 

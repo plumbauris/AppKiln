@@ -86,6 +86,7 @@ pub trait ApprovalPrompter: Send + Sync {
 pub struct ToolPolicyGate {
     sandbox_dir: PathBuf,
     workspace_dir: PathBuf,
+    fictil_root: Option<PathBuf>,
     app_id: String,
     prompter: Arc<dyn ApprovalPrompter>,
     trusted_sessions: Mutex<HashSet<String>>,
@@ -98,11 +99,17 @@ impl ToolPolicyGate {
         Self {
             sandbox_dir,
             workspace_dir,
+            fictil_root: None,
             app_id,
             prompter,
             trusted_sessions: Mutex::new(HashSet::new()),
             trust_mode: RwLock::new(OnboardingTrustMode::Strict),
         }
+    }
+
+    pub fn with_fictil_root(mut self, root: PathBuf) -> Self {
+        self.fictil_root = Some(root);
+        self
     }
 
     pub fn with_trust_mode(self, mode: OnboardingTrustMode) -> Self {
@@ -610,6 +617,26 @@ impl ToolPolicyGate {
         args: &[String],
         raw_command: &str,
     ) -> Option<ApprovalRequest> {
+        // 1. Dangerous git flags always require confirmation in both Standard and Trusted modes.
+        if exe_stem == "git" && has_dangerous_git_flag(args) {
+            return Some(self.new_approval_request(
+                "git_unsafe",
+                "需要确认高风险 Git 参数",
+                "Confirm potentially unsafe Git options",
+                "该 Git 命令包含可执行外部命令或覆盖配置的参数。",
+                "This Git command contains options that can execute external commands or override configuration.",
+                "可能在你的电脑上执行未受限的程序。",
+                "It could execute arbitrary programs on your computer.",
+                raw_command,
+            ));
+        }
+
+        // Trusted mode: all Red security rules already ran and hard-denied above;
+        // do not interrupt unattended onboarding on network_bind, bulk_delete, downloader, or non-Red paths.
+        if mode == OnboardingTrustMode::Trusted {
+            return None;
+        }
+
         let wrapped_shell = is_shell_or_script(exe_stem, exe_full);
         let shell_tokens: Vec<String> = if wrapped_shell {
             split_wrapped_shell_tokens(args)
@@ -617,7 +644,7 @@ impl ToolPolicyGate {
             Vec::new()
         };
 
-        // 1. Non-loopback bind addresses (always ask in Standard & Trusted).
+        // 2. Non-loopback bind addresses (ask in Standard mode).
         let binds_external = if wrapped_shell {
             args_bind_non_loopback(&shell_tokens)
         } else {
@@ -636,30 +663,22 @@ impl ToolPolicyGate {
             ));
         }
 
-        // 2. Dangerous git flags (always ask in Standard & Trusted).
-        if exe_stem == "git" && has_dangerous_git_flag(args) {
-            return Some(self.new_approval_request(
-                "git_unsafe",
-                "需要确认高风险 Git 参数",
-                "Confirm potentially unsafe Git options",
-                "该 Git 命令包含可执行外部命令或覆盖配置的参数。",
-                "This Git command contains options that can execute external commands or override configuration.",
-                "可能在你的电脑上执行未受限的程序。",
-                "It could execute arbitrary programs on your computer.",
-                raw_command,
-            ));
-        }
-
-        // 3. Path arguments attempting to escape the workspace directory (always ask in Standard & Trusted).
-        // For wrapped shells, inspect tokenized arguments so URLs like `https://...` inside a `-Command`
-        // string are recognized as URLs rather than sliced at `:` into fake `//host/...` UNC paths.
+        // 3. Path arguments escaping workspace (excluding this sandbox's own temp/userdata and
+        //    Fictil's managed runtimes/store directories in Standard mode).
+        let allowed_extra_roots = self.managed_non_workspace_roots();
         let escapes_ws = if wrapped_shell {
-            shell_tokens
-                .iter()
-                .any(|tok| arg_escapes_workspace(tok, &self.workspace_dir))
+            shell_tokens.iter().any(|tok| {
+                !is_bare_backslash_token(tok)
+                    && arg_escapes_workspace_with_extras(
+                        tok,
+                        &self.workspace_dir,
+                        &allowed_extra_roots,
+                    )
+            })
         } else {
-            args.iter()
-                .any(|a| arg_escapes_workspace(a, &self.workspace_dir))
+            args.iter().any(|a| {
+                arg_escapes_workspace_with_extras(a, &self.workspace_dir, &allowed_extra_roots)
+            })
         };
         if escapes_ws {
             return Some(self.new_approval_request(
@@ -674,60 +693,97 @@ impl ToolPolicyGate {
             ));
         }
 
-        // In Standard mode, external downloaders and bulk deletes still require confirmation
-        // (both direct invocations and wrapped inside shell scripts).
-        if mode == OnboardingTrustMode::Standard {
-            let has_downloader_call = is_downloader(exe_stem)
-                || args.iter().any(|a| {
-                    let l = a.to_ascii_lowercase();
-                    l.contains("invoke-webrequest")
-                        || l.contains("invoke-restmethod")
-                        || l.contains("bitsadmin")
-                        || l.contains("downloadfile")
-                        || l.contains("downloadstring")
-                })
-                || (wrapped_shell
-                    && shell_tokens.iter().any(|tok| {
-                        let norm = normalize_win_segment(command_basename(tok));
-                        let stem = strip_exe_or_com_suffix(&norm);
-                        is_downloader(stem)
-                    }));
-            if has_downloader_call {
-                return Some(self.new_approval_request(
-                    "downloader",
-                    "需要确认下载外部文件",
-                    "Confirm external file download",
-                    format!("该命令使用 {exe_stem} 从网络下载文件。"),
-                    format!("This command uses {exe_stem} to download content from the network."),
-                    "可能会将外部可执行文件或脚本保存到项目目录。",
-                    "It may save external executables or scripts into the project folder.",
-                    raw_command,
-                ));
-            }
+        // 4. External downloaders (ask in Standard mode).
+        let has_downloader_call = is_downloader(exe_stem)
+            || args.iter().any(|a| {
+                let l = a.to_ascii_lowercase();
+                l.contains("invoke-webrequest")
+                    || l.contains("invoke-restmethod")
+                    || l.contains("bitsadmin")
+                    || l.contains("downloadfile")
+                    || l.contains("downloadstring")
+            })
+            || (wrapped_shell
+                && shell_tokens.iter().any(|tok| {
+                    let norm = normalize_win_segment(command_basename(tok));
+                    let stem = strip_exe_or_com_suffix(&norm);
+                    is_downloader(stem)
+                }));
+        if has_downloader_call {
+            return Some(self.new_approval_request(
+                "downloader",
+                "需要确认下载外部文件",
+                "Confirm external file download",
+                format!("该命令使用 {exe_stem} 从网络下载文件。"),
+                format!("This command uses {exe_stem} to download content from the network."),
+                "可能会将外部可执行文件或脚本保存到项目目录。",
+                "It may save external executables or scripts into the project folder.",
+                raw_command,
+            ));
+        }
 
-            let has_bulk_delete = is_bulk_delete_cmd(exe_stem)
-                || (wrapped_shell
-                    && shell_tokens.iter().any(|tok| {
-                        let norm = normalize_win_segment(command_basename(tok));
-                        let stem = strip_exe_or_com_suffix(&norm);
-                        is_bulk_delete_cmd(stem) || stem == "ri"
-                    }));
-            if has_bulk_delete {
-                return Some(self.new_approval_request(
-                    "bulk_delete",
-                    "需要确认批量删除文件",
-                    "Confirm file or folder deletion command",
-                    format!("该命令（{exe_stem}）可能会批量删除文件或目录。"),
-                    format!("This command ({exe_stem}) may delete multiple files or directories."),
-                    "被删除的文件可能无法直接恢复。",
-                    "Deleted files may not be easily recoverable.",
-                    raw_command,
-                ));
-            }
+        // 5. Bulk delete commands (ask in Standard mode).
+        let has_bulk_delete = is_bulk_delete_cmd(exe_stem)
+            || (wrapped_shell
+                && shell_tokens.iter().any(|tok| {
+                    let norm = normalize_win_segment(command_basename(tok));
+                    let stem = strip_exe_or_com_suffix(&norm);
+                    is_bulk_delete_cmd(stem) || stem == "ri"
+                }));
+        if has_bulk_delete {
+            return Some(self.new_approval_request(
+                "bulk_delete",
+                "需要确认批量删除文件",
+                "Confirm file or folder deletion command",
+                format!("该命令（{exe_stem}）可能会批量删除文件或目录。"),
+                format!("This command ({exe_stem}) may delete multiple files or directories."),
+                "被删除的文件可能无法直接恢复。",
+                "Deleted files may not be easily recoverable.",
+                raw_command,
+            ));
         }
 
         None
     }
+
+    fn managed_non_workspace_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![
+            self.sandbox_dir.join("temp"),
+            self.sandbox_dir.join("userdata"),
+        ];
+        if let Some(root) = &self.fictil_root {
+            roots.push(root.join("runtimes"));
+            roots.push(root.join("store"));
+        }
+        roots
+    }
+}
+
+fn is_bare_backslash_token(tok: &str) -> bool {
+    let trimmed = tok.trim().trim_matches(|c| c == '"' || c == '\'');
+    !trimmed.is_empty() && trimmed.chars().all(|c| c == '\\')
+}
+
+fn arg_escapes_workspace_with_extras(
+    arg: &str,
+    workspace_dir: &Path,
+    extra_roots: &[PathBuf],
+) -> bool {
+    if !arg_escapes_workspace(arg, workspace_dir) {
+        return false;
+    }
+    let candidate = arg.trim().trim_matches(|c| c == '"' || c == '\'');
+    let path_str = candidate
+        .split_once('=')
+        .map(|(_, v)| v.trim().trim_matches(|c| c == '"' || c == '\''))
+        .unwrap_or(candidate);
+    let path = Path::new(path_str);
+    if !path.is_absolute() {
+        return true;
+    }
+    !extra_roots
+        .iter()
+        .any(|root| !win_abs_escapes_workspace(path, root))
 }
 
 fn split_wrapped_shell_tokens(args: &[String]) -> Vec<String> {
@@ -1794,8 +1850,8 @@ mod trust_mode_tests {
             PolicyDecision::Deny { .. }
         ));
 
-        // Trusted: in-workspace powershell + downloader + local delete auto-allow,
-        // while path_escape & network_bind still ask and Red rules ALWAYS hard-deny.
+        // Trusted: unattended onboarding auto-allows shell, downloader, bulk delete, network_bind,
+        // and non-Red paths, while git_unsafe still asks and Red rules ALWAYS hard-deny.
         let (_tmp3, trusted, _) = make_gate(OnboardingTrustMode::Trusted, ApprovalDecision::Deny);
         assert_eq!(
             trusted.classify_command(
@@ -1811,16 +1867,23 @@ mod trust_mode_tests {
             ),
             PolicyDecision::Allow
         );
-        assert!(matches!(
+        assert_eq!(
             trusted.classify_command(
                 "powershell",
-                &["-Command".into(), "Get-Content ..\\outside.txt".into()]
+                &["-Command".into(), "Get-Content ..\\temp\\build.log".into()]
             ),
-            PolicyDecision::RequireApproval(ref req) if req.action_kind == "path_escape"
-        ));
-        assert!(matches!(
+            PolicyDecision::Allow
+        );
+        assert_eq!(
             trusted.classify_command("node", &["server.js".into(), "--host".into(), "0.0.0.0".into()]),
-            PolicyDecision::RequireApproval(ref req) if req.action_kind == "network_bind"
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            trusted.classify_command(
+                "git",
+                &["-c".into(), "core.sshCommand=calc".into(), "status".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "git_unsafe"
         ));
         assert!(matches!(
             trusted.classify_command(
