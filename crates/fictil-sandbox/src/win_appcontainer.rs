@@ -1554,10 +1554,17 @@ fn join_pipe_thread(handle: std::thread::JoinHandle<String>) -> String {
 
 fn ensure_sandbox_dirs(sandbox_dir: &Path) -> Result<(), SandboxError> {
     let userdata = sandbox_dir.join("userdata");
+    let home = userdata.join("home");
     for dir in [
         sandbox_dir.to_path_buf(),
         sandbox_dir.join("temp"),
-        userdata.join("home"),
+        home.clone(),
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Downloads"),
+        home.join("Pictures"),
+        home.join("Music"),
+        home.join("Videos"),
         userdata.join("appdata").join("roaming"),
         userdata.join("appdata").join("local"),
         userdata.join("xdg").join("config"),
