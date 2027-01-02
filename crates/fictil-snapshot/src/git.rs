@@ -22,7 +22,9 @@ pub(crate) const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm"];
 
 pub(crate) const MANDATORY_EXCLUDES: &[&str] = &[
     "node_modules/",
+    "target/",
     ".venv/",
+    "venv/",
     "__pycache__/",
     "dist/",
     ".next/",

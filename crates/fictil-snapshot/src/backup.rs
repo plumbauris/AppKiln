@@ -17,7 +17,9 @@ use uuid::Uuid;
 const BACKUP_META_FILE: &str = "backup-meta.json";
 const SKIPPED_WORKSPACE_DIRS: &[&str] = &[
     "node_modules",
+    "target",
     ".venv",
+    "venv",
     "__pycache__",
     "dist",
     ".next",
