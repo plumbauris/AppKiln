@@ -1505,6 +1505,59 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Detects the active NSIS installation directory when running from an installed
+/// copy (identified by a sibling `uninstall.exe` beside `fictild.exe`). Returns
+/// `None` for local dev builds (`target/debug`) so in-app test launches never
+/// target the build folder.
+fn detect_installed_app_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if !dir.join("uninstall.exe").is_file() {
+        return None;
+    }
+    let raw = dir.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if stripped.is_empty()
+        || stripped.contains('"')
+        || stripped.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let clean = PathBuf::from(stripped);
+    if clean.is_absolute() {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+/// Builds the NSIS command line for seamless passive in-place updates:
+/// - `/P`: passive mode (progress bar only, skips Welcome / License / Directory / Finish pages)
+/// - `/UPDATE`: update mode (preserves shortcuts and autostart, skips reinstall confirmation)
+/// - `/R`: automatically relaunches `fictil-studio.exe` on completion
+/// - `/D=<dir>` (optional, must be last and unquoted per NSIS spec): preserves the current
+///   installation directory even if registry lookup differs.
+pub fn build_installer_command_line(
+    exe_path: &Path,
+    existing_install_dir: Option<&Path>,
+) -> String {
+    let exe_str = exe_path.to_string_lossy();
+    let mut cmd = format!("\"{exe_str}\" /P /UPDATE /R");
+    if let Some(dir) = existing_install_dir {
+        let raw = dir.to_string_lossy();
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw).trim();
+        if !stripped.is_empty()
+            && !stripped.contains('"')
+            && !stripped.chars().any(|c| c.is_control())
+            && Path::new(stripped).is_absolute()
+        {
+            cmd.push_str(" /D=");
+            cmd.push_str(stripped);
+        }
+    }
+    cmd
+}
+
 /// Re-verifies the downloaded installer on disk and launches it directly via
 /// Win32 `CreateProcessW` with explicit `lpApplicationName` (no shell).
 pub fn verify_and_launch_installer(
@@ -1515,7 +1568,9 @@ pub fn verify_and_launch_installer(
     let exe_path = verify_downloaded_installer_on_disk(root, record, min_installer_bytes)?;
     let exe_str = exe_path.to_string_lossy();
     let app_wide = to_wide_null(&exe_str);
-    let mut cmd_wide = to_wide_null(&format!("\"{exe_str}\""));
+    let install_dir = detect_installed_app_dir();
+    let cmd_line = build_installer_command_line(&exe_path, install_dir.as_deref());
+    let mut cmd_wide = to_wide_null(&cmd_line);
     let cwd_wide = exe_path
         .parent()
         .map(|p| to_wide_null(&p.to_string_lossy()));

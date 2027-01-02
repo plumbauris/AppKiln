@@ -521,6 +521,24 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     serve_result.map_err(|e| format!("IPC server error: {e}"))
 }
 
+/// When migrating from legacy `AppKiln` (`%LOCALAPPDATA%\AppKiln\bootstrap.json`)
+/// to `Fictil` (`%LOCALAPPDATA%\Fictil\bootstrap.json`), returns the sibling legacy
+/// bootstrap path inside the same base directory so existing users keep their data
+/// directory without being sent back through onboarding.
+fn legacy_appkiln_bootstrap_path(bootstrap_path: &Path) -> Option<PathBuf> {
+    let file_name = bootstrap_path.file_name()?.to_str()?;
+    if !file_name.eq_ignore_ascii_case("bootstrap.json") {
+        return None;
+    }
+    let parent = bootstrap_path.parent()?;
+    let parent_name = parent.file_name()?.to_str()?;
+    if !parent_name.eq_ignore_ascii_case("Fictil") {
+        return None;
+    }
+    let base = parent.parent()?;
+    Some(base.join("AppKiln").join("bootstrap.json"))
+}
+
 fn resolve_initial_context(
     explicit_root: Option<&Path>,
     bootstrap_path: Option<&Path>,
@@ -549,7 +567,28 @@ fn resolve_initial_context(
                 Ok(None)
             }
         },
-        Ok(None) => Ok(None),
+        Ok(None) => {
+            if let Some(legacy_bp) = legacy_appkiln_bootstrap_path(bp) {
+                if let Ok(Some(root_path)) = FictilRoot::load_bootstrap(&legacy_bp) {
+                    match FictilRoot::new(root_path.clone())
+                        .map_err(|e| e.to_string())
+                        .and_then(FictilContext::open)
+                    {
+                        Ok(ctx) => {
+                            let _ = FictilRoot::save_bootstrap(bp, &root_path);
+                            return Ok(Some(ctx));
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "warning: failed to migrate legacy bootstrap {}: {err}",
+                                legacy_bp.display()
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(None)
+        }
         Err(err) => {
             eprintln!(
                 "warning: starting unconfigured; failed to read bootstrap {}: {err}",
@@ -1655,5 +1694,27 @@ mod tests {
         if let Some(server) = handler.gateway.take() {
             server.shutdown().await;
         }
+    }
+
+    #[test]
+    fn resolve_initial_context_migrates_legacy_appkiln_bootstrap_automatically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_local_app_data = tmp.path().join("LocalAppData");
+        let legacy_bp = fake_local_app_data.join("AppKiln").join("bootstrap.json");
+        let fictil_bp = fake_local_app_data.join("Fictil").join("bootstrap.json");
+        let existing_root = tmp.path().join("MyDataRoot");
+
+        FictilRoot::save_bootstrap(&legacy_bp, &existing_root).unwrap();
+        assert!(!fictil_bp.exists());
+
+        let ctx = resolve_initial_context(None, Some(&fictil_bp))
+            .unwrap()
+            .expect("should inherit root from legacy AppKiln bootstrap.json");
+        assert_eq!(ctx.root.root(), existing_root.as_path());
+        assert_eq!(
+            FictilRoot::load_bootstrap(&fictil_bp).unwrap().as_deref(),
+            Some(existing_root.as_path()),
+            "migrated root should be persisted into Fictil/bootstrap.json"
+        );
     }
 }

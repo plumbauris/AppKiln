@@ -23,11 +23,11 @@ pub use shortcut::{
     ShortcutMetadata, ShortcutOptions, ShortcutRequest, ShortcutRoots,
 };
 pub use updater::{
-    build_installer_download_urls, check_github_releases, download_and_verify_installer,
-    load_verified_cached_installer, parse_sha256sums_for_asset, updates_root_dir,
-    verify_and_launch_installer, verify_downloaded_installer_on_disk, AppSemVer, ChecksumStatus,
-    DownloadedUpdateRecord, InstallerAssetInfo, ReleaseCandidate, UpdateCheckOutcome,
-    UpdateDownloadProgress, UpdateSourceConfig, DEFAULT_GITHUB_REPO_NAME,
+    build_installer_command_line, build_installer_download_urls, check_github_releases,
+    download_and_verify_installer, load_verified_cached_installer, parse_sha256sums_for_asset,
+    updates_root_dir, verify_and_launch_installer, verify_downloaded_installer_on_disk, AppSemVer,
+    ChecksumStatus, DownloadedUpdateRecord, InstallerAssetInfo, ReleaseCandidate,
+    UpdateCheckOutcome, UpdateDownloadProgress, UpdateSourceConfig, DEFAULT_GITHUB_REPO_NAME,
     DEFAULT_GITHUB_REPO_OWNER, DEFAULT_RELEASES_API_URL,
 };
 

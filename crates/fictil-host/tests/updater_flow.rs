@@ -1054,3 +1054,29 @@ async fn download_rejects_disallowed_redirect_and_missing_sha256sums_entry() {
 
     handle.abort();
 }
+
+#[test]
+fn build_installer_command_line_uses_passive_update_and_preserves_install_dir() {
+    let exe = std::path::Path::new(r"D:\Fictil\temp\updates\Fictil_0.4.1_x64-setup.exe");
+
+    assert_eq!(
+        fictil_host::build_installer_command_line(exe, None),
+        r#""D:\Fictil\temp\updates\Fictil_0.4.1_x64-setup.exe" /P /UPDATE /R"#
+    );
+
+    // `/D=` must be the unquoted final parameter per NSIS spec, stripping any `\\?\` prefix.
+    let existing = std::path::Path::new(r"\\?\C:\Users\Littoral\AppData\Local\Fictil Studio");
+    assert_eq!(
+        fictil_host::build_installer_command_line(exe, Some(existing)),
+        r#""D:\Fictil\temp\updates\Fictil_0.4.1_x64-setup.exe" /P /UPDATE /R /D=C:\Users\Littoral\AppData\Local\Fictil Studio"#
+    );
+
+    // Relative or quoted paths must not be appended to `/D=`.
+    assert_eq!(
+        fictil_host::build_installer_command_line(
+            exe,
+            Some(std::path::Path::new(r#"C:\Bad"Dir"#))
+        ),
+        r#""D:\Fictil\temp\updates\Fictil_0.4.1_x64-setup.exe" /P /UPDATE /R"#
+    );
+}

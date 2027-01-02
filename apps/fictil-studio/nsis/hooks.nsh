@@ -3,12 +3,20 @@
 ; and fictild.exe before upgrade/overwrite or uninstall so locked binaries can be
 ; replaced or removed cleanly without admin rights.
 
+; Keep wizard header titles cleanly left-aligned with Fictil's 150x57 header bitmap on the right.
+!define MUI_HEADERIMAGE_RIGHT
+
 !macro NSIS_HOOK_PREINSTALL
   IfFileExists "$INSTDIR\fictil-launcher.exe" 0 fictil_preinstall_skip_shutdown
   DetailPrint "Stopping running Fictil processes..."
   nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\fictil-launcher.exe" --shutdown-all --no-ui'
   Pop $0
 fictil_preinstall_skip_shutdown:
+  IfFileExists "$INSTDIR\appkiln-launcher.exe" 0 fictil_preinstall_skip_legacy_shutdown
+  DetailPrint "Stopping legacy AppKiln processes..."
+  nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\appkiln-launcher.exe" --shutdown-all --no-ui'
+  Pop $0
+fictil_preinstall_skip_legacy_shutdown:
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
