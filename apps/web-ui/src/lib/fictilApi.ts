@@ -1958,7 +1958,7 @@ export interface InstallUpdateResult {
 
 const PREVIEW_APP_META: AppMeta = {
   appName: "Fictil",
-  version: "0.3.0-beta.1",
+  version: "0.4.0",
   buildArch: "x86_64",
   osPlatform: "windows",
   license: "Apache-2.0",

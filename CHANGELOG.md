@@ -1,7 +1,49 @@
 # 更新日志 / Changelog
 
-All notable changes to **AppKiln（软陶）** are documented in this file.
+All notable changes to **Fictil（软陶）** are documented in this file.
 本项目遵循语义化版本（SemVer），发布记录采用中英双语维护。
+
+## [0.4.0] - 2027-01-02
+
+### 中文摘要
+
+Fictil v0.4.0 正式版——从前端沙盒跃升为**通用 Windows 桌面安全沙盒、全内置多语言构建池与开放生态平台**（完整覆盖 M8-A 架构解耦、M8-B AppContainer L2 + WFP 网络护盾、M8-C 多语言内部工具链与便携 `.exe` 托管、M8-D 上下文触发器/配方包/上游三方合并，以及本轮实机体验与自更新加固）：
+
+- **M8-A 防重构架构解耦与跨平台接缝**：
+  - 扩展 `fictil.manifest.json` 能力模型（隔离级别、网络白名单、目录授权、触发器、多服务、构建产物与工具链声明），将机器本机态与同步态严格分离。
+  - 抽象 `IpcTransport`、`SandboxDriverRegistry`（支持多驱动按应用路由）、数据驱动工具链目录与多前缀网关路由，并拆分守护进程 `fictild` 领域模块，为未来扩展奠定低耦合骨架。
+- **M8-B Windows AppContainer L2 内核隔离、静态安全体检与 FictilGuard WFP 网络护盾**：
+  - 落地纯用户态 Windows AppContainer L2 沙盒驱动与细粒度目录 ACL 授权，支持按应用单文件临时只读授权与零残留撤销；在独立 Web 窗口与共享桌面小组件中同步接入按应用网络过滤。
+  - 新增纯用户态 WFP 网络审计/拦截服务 `FictilGuard`（已随 NSIS 安装包打包并在卸载钩子自动清理）、按应用出口域名白名单代理与 SSRF 防护，并提供「人话权限卡」、文件夹授权管理、护盾开关与实时外联拦截提醒界面。
+  - 新增导入前静态安全体检引擎与三档信任模式（严格 / 标准 / 信任），支持基于预检风险推荐装配模式、审批卡中途一键提级，并自动识别应用内置安装包自更新器（Tauri / Electron）给出防越界提示。
+- **M8-C 全内置多语言工具链池、隔离编译与便携 `.exe` / CLI 托管**：
+  - 新增全内置多语言工具链管理中心（Node / Python / Rust / Go / LLVM-MinGW / CMake / Ninja / .NET / MSVC），所有环境收敛在 `FictilRoot/runtimes`；支持本机 VS Build Tools / MSVC 只读自动兜底与显式官方协议确认门控。
+  - 落地编译型应用两阶段离线构建（Stage 1 仅放行官方与国内镜像包仓库拉依赖，Stage 2 在断网 AppContainer 内离线编译），原生支持 Tauri（自动补齐 Release `tauri/custom-protocol` 特性内置前端资源）、Wails、Go、Rust、C++、.NET 与便携 `.exe` 导入及 PE 图标/元数据提取，并预创建沙盒标准 Windows 资料夹修复原生文件对话框报错。
+- **M8-D 上下文直达、零隐私配方包、上游三方合并与一句话捏造**：
+  - 灵动胶囊与主页新增系统剪贴板与文件拖放上下文直达推荐、一句话自然语言捏造初始应用。
+  - 新增零隐私 `.fictil` 配方包导出/体检/导入（自动剔除密钥与本地用户数据）。
+  - 在 Shadow Git 新增 `refs/fictil/upstream` 上游基线轨道，支持 Git 仓库与本地源码目录三方合并（保留你的本地定制与合并前安全快照），合并后对编译型应用与依赖变更自动执行增量重编；同时排除了 `target/` 与 `venv/` 防止编译产物膨胀快照。
+- **工作室界面与实机体验打磨**：
+  - AI 模型设置重构为默认折叠提供商列表与按需原地展开编辑；修复设置页开关联动闪动、Windows 中文控制台 GBK 日志乱码，并将装配步骤条升级为无边框连接线时间轴。
+
+### English Summary
+
+Fictil v0.4.0 Stable—evolving from a web-app sandbox into a **universal Windows security sandbox, self-contained multi-language toolchain & build engine, and open malleable-software ecosystem** (shipping M8-A architecture seams, M8-B AppContainer L2 + WFP Guard, M8-C internal toolchains & portable `.exe` hosting, M8-D context triggers / `.fictil` recipe packages / 3-way upstream sync, plus live-verified desktop polish):
+
+- **M8-A Extensible Architecture Seams & Modularization**:
+  - Extended `fictil.manifest.json` with declarative permissions, network policies, triggers, multi-service graphs, build specs, and toolchains while cleanly separating machine-local state from portable definitions.
+  - Introduced `IpcTransport`, `SandboxDriverRegistry`, a data-driven toolchain catalog, multi-prefix gateway routing, and modularized `fictild` domain modules.
+- **M8-B Windows AppContainer L2 Isolation, Pre-Install Security Audit & FictilGuard WFP**:
+  - Implemented Windows AppContainer L2 isolation with scoped folder ACL grants, ephemeral single-file read-only grants, and per-app WebView2 network filtering across standalone windows and shared desktop widgets.
+  - Added the user-mode WFP firewall companion service `FictilGuard` (bundled in the NSIS installer with clean uninstall hooks), per-app egress domain allowlist proxy with SSRF protection, plain-language Permissions Cards, live egress-block alerts, and pre-install security tiering with 3 trust modes (Strict / Standard / Trusted) plus in-app self-updater detection (Tauri / Electron).
+- **M8-C Built-In Multi-Language Toolchain Pool, Offline Isolated Builds & Portable `.exe` Hosting**:
+  - Built an internal toolchain manager under `FictilRoot/runtimes` (Node, Python, Rust, Go, LLVM-MinGW, CMake, Ninja, .NET, MSVC with license gating and read-only host VS Build Tools fallback).
+  - Implemented two-stage isolated binary builds (Stage 1 registry-only dependency fetch, Stage 2 offline AppContainer compile), native Tauri (auto-injecting `--features tauri/custom-protocol` for release builds), Wails, Go, Rust, C++, .NET, portable `.exe` import with PE icon/metadata extraction, and pre-created standard Windows profile folders inside sandbox home directories.
+- **M8-D Context Triggers, Zero-Secret `.fictil` Recipes, Upstream 3-Way Sync & Prompt-to-App**:
+  - Added clipboard & drag-and-drop context quick-match in Studio and Pill, one-sentence prompt-to-app creation, and zero-secret `.fictil` recipe export/inspect/import.
+  - Added `refs/fictil/upstream` 3-way merge supporting both Git repositories and local source directories, automatic incremental rebuild after merge, and `target/` + `venv/` exclusions from Shadow Git and runtime data backups.
+- **Studio UX & Windows Live-Machine Polish**:
+  - Redesigned AI Model Settings into a collapsible provider list with inline expand-to-edit, fixed settings toggle flicker and Chinese GBK console log encoding, and refreshed the onboarding stepper into a frameless connected timeline.
 
 ## [0.3.0-beta.1] - 2027-01-02
 

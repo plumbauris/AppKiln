@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-agent"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-core"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-gateway"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "bytes",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-guard"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "fictil-core",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-host"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "fictil-core",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-ipc"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-launcher"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "fictil-core",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-runner"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-sandbox"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-snapshot"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "fictil-core",
  "serde",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-studio"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "fictil-core",
  "fictil-ipc",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "fictil-window"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "fictil-core",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "fictild"
-version = "0.3.0-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",

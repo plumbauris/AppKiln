@@ -3,7 +3,8 @@
     "externalBin": [
       "bin/fictild",
       "bin/fictil-runner",
-      "bin/fictil-launcher"
+      "bin/fictil-launcher",
+      "bin/fictil-guard"
     ]
   }
 }

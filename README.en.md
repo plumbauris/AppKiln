@@ -6,8 +6,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--honest-boundaries)
-[![Version](https://img.shields.io/badge/Stable-v0.2.2-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.2.2)
-[![Preview](https://img.shields.io/badge/Preview-v0.3.0--beta.1-orange.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.3.0-beta.1)
+[![Version](https://img.shields.io/badge/Stable-v0.4.0-green.svg)](https://github.com/plumbauris/Fictil/releases/tag/v0.4.0)
 
 [简体中文](./README.md) | **English**
 
@@ -16,7 +15,7 @@
 ---
 
 > [!NOTE]
-> **Current Stable `v0.2.2` (M7 Smart Auto-Tile Pair + 13 live-verified curated recipes + automated CI/Release); latest Preview `v0.3.0-beta.1` (M6 AI Malleable Desktop Widgets, 2 frosted-glass widget templates, and one-click Pin to Desktop in Studio & Pill).** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/Fictil/releases), or switch between Stable / Preview channels under Settings → About. See [CHANGELOG.md](./CHANGELOG.md) for full details.
+> **Current Stable `v0.4.0` (Windows AppContainer L2 isolation & FictilGuard WFP + built-in multi-language toolchains & Tauri/Rust/Go/C++/portable `.exe` hosting + context triggers, zero-secret `.fictil` recipes, and 3-way upstream sync with auto-rebuild).** Download the per-user NSIS installer from [GitHub Releases](https://github.com/plumbauris/Fictil/releases), or switch between Stable / Preview channels under Settings → About. See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
 ## What Is Fictil?
 

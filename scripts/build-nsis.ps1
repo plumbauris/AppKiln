@@ -11,7 +11,7 @@ $StageDir = Join-Path $StudioDir 'bin'
 $ReleaseDir = Join-Path $RepoRoot 'target\release'
 $NsisDir = Join-Path $ReleaseDir 'bundle\nsis'
 $TargetTriple = 'x86_64-pc-windows-msvc'
-$Sidecars = @('fictild', 'fictil-runner', 'fictil-launcher')
+$Sidecars = @('fictild', 'fictil-runner', 'fictil-launcher', 'fictil-guard')
 $TauriCli = Join-Path $RepoRoot 'apps\web-ui\node_modules\.bin\tauri.cmd'
 
 $RootPushed = $false
@@ -28,7 +28,7 @@ try {
     }
 
     Write-Host '[2/4] Building release sidecar binaries...'
-    & cargo build --release -p fictild -p fictil-runner -p fictil-launcher
+    & cargo build --release -p fictild -p fictil-runner -p fictil-launcher -p fictil-guard
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release for sidecars failed with exit code $LASTEXITCODE"
     }
