@@ -12,6 +12,15 @@ interface ApprovalCardProps {
   onResolved: (decision: ApprovalDecision) => void;
 }
 
+const ONBOARDING_UPGRADEABLE_KINDS = new Set([
+  "shell_metachar",
+  "script_or_shell",
+  "inline_code",
+  "command_exec",
+  "downloader",
+  "bulk_delete",
+]);
+
 export function ApprovalCard({
   jobId,
   request,
@@ -27,6 +36,10 @@ export function ApprovalCard({
   const summary = isEn ? request.summary_en : request.summary_zh;
   const impact = isEn ? request.impact_en : request.impact_zh;
   const highRisk = isHighRiskApproval(request);
+  const canUpgradeToTrusted =
+    Boolean(jobId) &&
+    !onSubmitDecision &&
+    ONBOARDING_UPGRADEABLE_KINDS.has(request.action_kind);
   const actionKindKey = `approval.actionKinds.${request.action_kind}`;
   const actionKindDisplay = i18n.exists(actionKindKey)
     ? t(actionKindKey)
@@ -171,6 +184,23 @@ export function ApprovalCard({
             {submitting === "trust_session"
               ? t("approval.submitting")
               : t("approval.trustSession")}
+          </button>
+        )}
+        {canUpgradeToTrusted && (
+          <button
+            type="button"
+            disabled={submitting !== null}
+            onClick={() => void decide("upgrade_to_trusted")}
+            className="min-h-10 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+            style={{
+              borderColor: "var(--fictil-accent)",
+              backgroundColor: "var(--fictil-surface)",
+              color: "var(--fictil-accent)",
+            }}
+          >
+            {submitting === "upgrade_to_trusted"
+              ? t("approval.submitting")
+              : t("approval.upgradeToTrusted")}
           </button>
         )}
         <button

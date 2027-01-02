@@ -2,8 +2,9 @@ use crate::supervisor::ManagedAppSupervisor;
 use async_trait::async_trait;
 use fictil_agent::{
     AgentError, ApprovalDecision, ApprovalPrompter, ApprovalRequest, ByokProxyProvisioner,
-    DepProgressSnapshot, OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
-    OnboardingOrchestrator, OnboardingPhase, ScanReport, SecretPrompter, SecretSubmission,
+    DepProgressSnapshot, InstallPlanDecision, InstallPlanPrompter, OnboardingConfig,
+    OnboardingDeps, OnboardingEvent, OnboardingEventSink, OnboardingOrchestrator, OnboardingPhase,
+    OnboardingTrustMode, PreInstallPlan, ScanReport, SecretPrompter, SecretSubmission,
     SecurityAuditReport,
 };
 use fictil_core::{FictilManifest, FictilRoot, SecretRequirement, Settings};
@@ -31,6 +32,10 @@ pub struct OnboardingJobSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security_audit: Option<SecurityAuditReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_install_plan: Option<PreInstallPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust_mode: Option<OnboardingTrustMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<ApprovalRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_secrets: Option<Vec<SecretRequirement>>,
@@ -49,6 +54,9 @@ struct JobEntry {
     logs: VecDeque<String>,
     compatibility: Option<ScanReport>,
     security_audit: Option<SecurityAuditReport>,
+    pending_install_plan: Option<PreInstallPlan>,
+    install_plan_tx: Option<oneshot::Sender<InstallPlanDecision>>,
+    trust_mode: Option<OnboardingTrustMode>,
     pending_approval: Option<ApprovalRequest>,
     approval_tx: Option<oneshot::Sender<ApprovalDecision>>,
     pending_secrets: Option<Vec<SecretRequirement>>,
@@ -73,6 +81,8 @@ impl JobEntry {
             logs: self.logs.iter().cloned().collect(),
             compatibility: self.compatibility.clone(),
             security_audit: self.security_audit.clone(),
+            pending_install_plan: self.pending_install_plan.clone(),
+            trust_mode: self.trust_mode,
             pending_approval: self.pending_approval.clone(),
             pending_secrets: self.pending_secrets.clone(),
             dep_progress: self.dep_progress.clone(),
@@ -90,7 +100,8 @@ impl JobEntry {
 }
 
 pub type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
-pub type OnReadyCallback = Arc<dyn Fn(&FictilRoot, &FictilManifest) + Send + Sync>;
+pub type OnReadyCallback =
+    Arc<dyn Fn(&FictilRoot, &FictilManifest, Option<&SecurityAuditReport>) + Send + Sync>;
 
 pub struct StartJobParams {
     pub root: FictilRoot,
@@ -102,6 +113,8 @@ pub struct StartJobParams {
     pub imported: fictil_agent::ImportResult,
     pub supervisor: Arc<ManagedAppSupervisor>,
     pub on_ready: OnReadyCallback,
+    pub await_install_plan: bool,
+    pub initial_trust_mode: Option<OnboardingTrustMode>,
 }
 
 #[derive(Clone, Default)]
@@ -170,6 +183,9 @@ impl OnboardingJobManager {
                 logs: VecDeque::new(),
                 compatibility: None,
                 security_audit: None,
+                pending_install_plan: None,
+                install_plan_tx: None,
+                trust_mode: None,
                 pending_approval: None,
                 approval_tx: None,
                 pending_secrets: None,
@@ -203,6 +219,9 @@ impl OnboardingJobManager {
                 logs: VecDeque::new(),
                 compatibility: None,
                 security_audit: None,
+                pending_install_plan: None,
+                install_plan_tx: None,
+                trust_mode: None,
                 pending_approval: None,
                 approval_tx: None,
                 pending_secrets: None,
@@ -281,6 +300,9 @@ impl OnboardingJobManager {
                     logs: VecDeque::new(),
                     compatibility: None,
                     security_audit: None,
+                    pending_install_plan: None,
+                    install_plan_tx: None,
+                    trust_mode: params.initial_trust_mode,
                     pending_approval: None,
                     approval_tx: None,
                     pending_secrets: None,
@@ -336,7 +358,7 @@ impl OnboardingJobManager {
                 );
             });
 
-            let orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
+            let mut orchestrator = OnboardingOrchestrator::new(OnboardingDeps {
                 root: params.root.clone(),
                 settings: params.settings,
                 driver: params.driver.clone(),
@@ -348,6 +370,17 @@ impl OnboardingJobManager {
                 config: OnboardingConfig::default(),
                 event_sink: Some(event_sink),
             });
+            if let Some(mode) = params.initial_trust_mode {
+                orchestrator = orchestrator.with_trust_mode(mode);
+            }
+            if params.await_install_plan {
+                let install_plan_prompter = Arc::new(JobInstallPlanPrompter {
+                    manager: manager.clone(),
+                    job_id: task_job_id.clone(),
+                    cancel: task_cancel.clone(),
+                });
+                orchestrator = orchestrator.with_install_plan_prompter(install_plan_prompter);
+            }
 
             let result = orchestrator.run_imported(params.imported, task_cancel.clone()).await;
 
@@ -379,7 +412,14 @@ impl OnboardingJobManager {
                                 manager.finish_cancelled(&task_job_id);
                                 return;
                             }
-                            (params.on_ready)(&params.root, &outcome.manifest);
+                            let audit_snapshot = manager
+                                .get_job(&task_job_id)
+                                .and_then(|snap| snap.security_audit);
+                            (params.on_ready)(
+                                &params.root,
+                                &outcome.manifest,
+                                audit_snapshot.as_ref(),
+                            );
                             if !manager.finish_ready_if_active(&task_job_id, origin) {
                                 let _ = params.supervisor.stop_app(&outcome.app_id).await;
                                 manager.finish_cancelled(&task_job_id);
@@ -451,6 +491,35 @@ impl OnboardingJobManager {
         };
         tx.send(decision)
             .map_err(|_| format!("onboarding job '{job_id}' is no longer waiting for approval"))
+    }
+
+    pub fn submit_install_plan(
+        &self,
+        job_id: &str,
+        decision: InstallPlanDecision,
+    ) -> Result<(), String> {
+        let tx = {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = jobs
+                .get_mut(job_id)
+                .ok_or_else(|| format!("onboarding job not found: {job_id}"))?;
+            if entry.pending_install_plan.is_none() || entry.install_plan_tx.is_none() {
+                return Err(format!(
+                    "onboarding job '{job_id}' is not currently awaiting pre-install confirmation"
+                ));
+            }
+            entry.pending_install_plan = None;
+            entry.trust_mode = Some(decision.mode);
+            entry
+                .install_plan_tx
+                .take()
+                .ok_or_else(|| format!("install plan channel already consumed for job '{job_id}'"))?
+        };
+        tx.send(decision)
+            .map_err(|_| format!("onboarding job '{job_id}' is no longer waiting for install plan"))
     }
 
     pub fn can_submit_secrets(&self, app_id: &str, job_id: Option<&str>) -> Result<bool, String> {
@@ -545,6 +614,8 @@ impl OnboardingJobManager {
             .get_mut(job_id)
             .ok_or_else(|| format!("onboarding job not found: {job_id}"))?;
         entry.cancel.cancel();
+        entry.pending_install_plan = None;
+        entry.install_plan_tx.take();
         entry.pending_approval = None;
         entry.approval_tx.take();
         entry.pending_secrets = None;
@@ -609,6 +680,8 @@ impl OnboardingJobManager {
         }
         entry.phase = OnboardingPhase::Ready;
         entry.origin = origin;
+        entry.pending_install_plan = None;
+        entry.install_plan_tx.take();
         entry.pending_approval = None;
         entry.approval_tx.take();
         entry.pending_secrets = None;
@@ -717,6 +790,14 @@ fn handle_onboarding_event(
         }
         OnboardingEvent::SecurityAuditCompleted { report } => {
             entry.security_audit = Some(report);
+        }
+        OnboardingEvent::InstallPlanRequested { plan } => {
+            if entry.pending_install_plan.is_none() {
+                entry.pending_install_plan = Some(plan);
+            }
+        }
+        OnboardingEvent::TrustModeSelected { mode } => {
+            entry.trust_mode = Some(mode);
         }
         OnboardingEvent::LogLine { source, line } => {
             let safe = supervisor.redact_text(root, app_id, &line);
@@ -837,6 +918,58 @@ impl ApprovalPrompter for JobApprovalPrompter {
     }
 }
 
+struct JobInstallPlanPrompter {
+    manager: OnboardingJobManager,
+    job_id: String,
+    cancel: CancellationToken,
+}
+
+#[async_trait]
+impl InstallPlanPrompter for JobInstallPlanPrompter {
+    async fn request_install_plan(
+        &self,
+        plan: PreInstallPlan,
+    ) -> Result<InstallPlanDecision, AgentError> {
+        if self.cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut jobs = self
+                .manager
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = jobs.get_mut(&self.job_id) else {
+                return Err(AgentError::Cancelled);
+            };
+            if entry.cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            entry.phase = OnboardingPhase::AwaitingInstallPlan;
+            entry.pending_install_plan = Some(plan);
+            entry.install_plan_tx = Some(tx);
+        }
+
+        let res = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(AgentError::Cancelled),
+            recv = rx => recv.map_err(|_| AgentError::Cancelled),
+        };
+
+        let mut jobs = self
+            .manager
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(&self.job_id) {
+            entry.pending_install_plan = None;
+            entry.install_plan_tx.take();
+        }
+        res
+    }
+}
+
 struct JobSecretPrompter {
     manager: OnboardingJobManager,
     job_id: String,
@@ -939,6 +1072,9 @@ mod tests {
                     logs: VecDeque::new(),
                     compatibility: None,
                     security_audit: None,
+                    pending_install_plan: None,
+                    install_plan_tx: None,
+                    trust_mode: None,
                     pending_approval: None,
                     approval_tx: None,
                     pending_secrets: None,

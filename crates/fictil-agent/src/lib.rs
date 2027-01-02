@@ -28,15 +28,16 @@ pub use importer::{
 };
 pub use onboarding::{
     approved_start_path, ensure_plain_userdata_dirs, is_safe_manifest_start_command,
-    load_approved_start, matches_approved_start, resolve_trusted_runtime_stem,
-    save_approved_start, wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner,
-    OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
-    OnboardingOrchestrator, OnboardingOutcome, OnboardingPhase, SecretPrompter, SecretSubmission,
-    APPROVED_START_FILENAME,
+    load_approved_start, matches_approved_start, permissions_for_trust_mode,
+    recommend_install_plan, resolve_trusted_runtime_stem, save_approved_start,
+    wait_for_visible_window, ApprovedStartRecord, ByokProxyProvisioner, InstallPlanDecision,
+    InstallPlanPrompter, OnboardingConfig, OnboardingDeps, OnboardingEvent, OnboardingEventSink,
+    OnboardingOrchestrator, OnboardingOutcome, OnboardingPhase, PreInstallPlan, SecretPrompter,
+    SecretSubmission, APPROVED_START_FILENAME,
 };
 pub use policy::{
-    is_trust_session_allowed, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision,
-    ToolPolicyGate, NON_TRUSTABLE_ACTION_KINDS,
+    is_trust_session_allowed, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
+    OnboardingTrustMode, PolicyDecision, ToolPolicyGate, NON_TRUSTABLE_ACTION_KINDS,
 };
 pub use provider::{
     build_provider, build_provider_for_target, build_provider_with_proxy, detect_all_local_clis,

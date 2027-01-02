@@ -130,6 +130,7 @@ export function buildTroubleshootPrompt(
         return `Explain why "${app.name}" (${app.id}) was marked unsupported, inspect its project files and dependencies, and check whether it can be adapted to run.`;
       case "importing":
       case "scanning":
+      case "awaiting_install_plan":
       case "awaiting_secrets":
       case "provisioning_runtimes":
       case "configuring_with_ai":
@@ -151,6 +152,7 @@ export function buildTroubleshootPrompt(
       return `分析「${app.name}」（${app.id}）被判定为暂不支持的原因，检查项目结构与依赖，看看是否能调整配置后运行。`;
     case "importing":
     case "scanning":
+    case "awaiting_install_plan":
     case "awaiting_secrets":
     case "provisioning_runtimes":
     case "configuring_with_ai":

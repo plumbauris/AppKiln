@@ -12,7 +12,7 @@ use crate::supervisor::{
 };
 use fictil_agent::{
     import_source_with_options, save_approved_start, scan_workspace, touches_dependency_manifest,
-    ImportResult, ImportSource, SecretSubmission,
+    ImportResult, ImportSource, OnboardingTrustMode, SecretSubmission, SecurityAuditReport,
 };
 use fictil_core::{
     AiProviderKind, AppKind, AppPermissionsRecord, AppRecord, AppState, FictilManifest, FictilRoot,
@@ -80,6 +80,8 @@ impl DaemonHandler {
         })?;
         let source = parse_import_source(&params)?;
         let preferred_name = optional_trimmed_str(&params, "name")?;
+        let await_install_plan = optional_bool(&params, "await_install_plan")?.unwrap_or(false);
+        let initial_trust_mode = parse_optional_trust_mode(&params)?;
 
         // Increment `in_flight_imports` under `self.state` lock so `set_fictil_root`
         // and the idle-exit watchdog cannot race between snapshot and tracking.
@@ -245,6 +247,8 @@ impl DaemonHandler {
             imported,
             supervisor: Arc::clone(&self.supervisor),
             on_ready,
+            await_install_plan,
+            initial_trust_mode,
         });
 
         self.touch_activity().await;
@@ -259,6 +263,8 @@ impl DaemonHandler {
             RpcError::invalid_request("Disk Saver cleanup is currently running; retry shortly")
         })?;
         let app_id = validate_and_normalize_app_id(required_non_empty_str(&params, "app_id")?)?;
+        let await_install_plan = optional_bool(&params, "await_install_plan")?.unwrap_or(false);
+        let initial_trust_mode = parse_optional_trust_mode(&params)?;
 
         let (root, settings, runtime_manager, registry, _import_guard) = {
             let mut state = self.state.lock().await;
@@ -358,6 +364,8 @@ impl DaemonHandler {
                 imported,
                 supervisor: Arc::clone(&self.supervisor),
                 on_ready,
+                await_install_plan,
+                initial_trust_mode,
             })
             .map_err(RpcError::invalid_request)?;
 
@@ -1584,38 +1592,73 @@ async fn commit_shortcut_registry_update(
     Ok(removed_shortcuts)
 }
 
+fn parse_optional_trust_mode(params: &Value) -> Result<Option<OnboardingTrustMode>, RpcError> {
+    let Some(raw) = optional_trimmed_str(params, "trust_mode")? else {
+        return Ok(None);
+    };
+    serde_json::from_value(json!(raw))
+        .map(Some)
+        .map_err(|e| RpcError::invalid_params(format!("invalid trust_mode '{raw}': {e}")))
+}
+
 fn make_on_ready_callback(registry: Arc<StdMutex<RegistryDb>>) -> OnReadyCallback {
-    Arc::new(move |job_root: &FictilRoot, manifest: &FictilManifest| {
-        let now = current_utc_rfc3339();
-        let sandbox_path = job_root
-            .try_sandbox_dir(&manifest.id)
-            .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
-        if !has_any_fictil_icon_file(&sandbox_path) {
-            let _ = ensure_app_icon(&sandbox_path, &manifest.id, &manifest.name, None);
-        }
-        let guard = registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let created_at = guard
-            .get_app(&manifest.id)
-            .ok()
-            .flatten()
-            .map(|r| r.created_at)
-            .unwrap_or_else(|| now.clone());
-        let record = AppRecord {
-            id: manifest.id.clone(),
-            sync_id: None,
-            name: manifest.name.clone(),
-            state: AppState::Draft,
-            kind: manifest.kind,
-            sandbox_path,
-            shortcut_paths: vec![],
-            installed_tag: None,
-            created_at,
-            updated_at: now,
-        };
-        let _ = guard.upsert_app(&record);
-    })
+    Arc::new(
+        move |job_root: &FictilRoot,
+              manifest: &FictilManifest,
+              audit: Option<&SecurityAuditReport>| {
+            let now = current_utc_rfc3339();
+            let sandbox_path = job_root
+                .try_sandbox_dir(&manifest.id)
+                .unwrap_or_else(|_| job_root.sandboxes_dir().join(&manifest.id));
+            if !has_any_fictil_icon_file(&sandbox_path) {
+                let _ = ensure_app_icon(&sandbox_path, &manifest.id, &manifest.name, None);
+            }
+            let guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let created_at = guard
+                .get_app(&manifest.id)
+                .ok()
+                .flatten()
+                .map(|r| r.created_at)
+                .unwrap_or_else(|| now.clone());
+            let record = AppRecord {
+                id: manifest.id.clone(),
+                sync_id: None,
+                name: manifest.name.clone(),
+                state: AppState::Draft,
+                kind: manifest.kind,
+                sandbox_path,
+                shortcut_paths: vec![],
+                installed_tag: None,
+                created_at,
+                updated_at: now.clone(),
+            };
+            let _ = guard.upsert_app(&record);
+
+            if let Some(ref declared) = manifest.declared_permissions {
+                let existing = guard.get_app_permissions(&manifest.id).ok().flatten();
+                let audit_json = audit
+                    .and_then(|r| serde_json::to_string(r).ok())
+                    .or_else(|| existing.as_ref().and_then(|e| e.security_audit_json.clone()));
+                let perms_record = AppPermissionsRecord {
+                    app_id: manifest.id.clone(),
+                    isolation_level: declared.isolation_level,
+                    network_policy: declared.network_policy,
+                    allowed_domains: declared.allowed_domains.clone(),
+                    granted_folders: existing
+                        .as_ref()
+                        .map(|e| e.granted_folders.clone())
+                        .unwrap_or_default(),
+                    capabilities: declared.capabilities.clone(),
+                    appcontainer_sid: existing.and_then(|e| e.appcontainer_sid),
+                    security_audit_json: audit_json,
+                    updated_at: now,
+                };
+                let _ = guard.upsert_app_permissions(&perms_record);
+            }
+        },
+    )
 }
 
 fn resolve_launcher_exe() -> Result<PathBuf, RpcError> {

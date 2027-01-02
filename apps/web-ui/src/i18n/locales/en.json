@@ -440,6 +440,7 @@
     "phases": {
       "importing": "Importing",
       "scanning": "Scanning",
+      "awaiting_install_plan": "Pre-install review",
       "awaiting_secrets": "Awaiting secrets",
       "provisioning_runtimes": "Runtimes",
       "configuring_with_ai": "AI config",
@@ -460,6 +461,53 @@
       "title": "App secrets or BYOK proxy required",
       "description": "This app requested {{count}} environment variable(s). Values are encrypted via DPAPI locally and resume onboarding immediately.",
       "action": "Configure Secrets / BYOK"
+    },
+    "preInstall": {
+      "title": "Pre-Install Checkup & Mode",
+      "subtitle": "No code has run yet. Review the static security audit and choose an onboarding & isolation mode.",
+      "sourceLabel": "Source",
+      "hasManifestBadge": "Includes manifest",
+      "recommendedBadge": "Recommended",
+      "chooseModeTitle": "Choose install & isolation mode",
+      "detailsToggle": "Inspect audit details ({{findings}} findings · {{domains}} external domains)",
+      "domainsLabel": "Detected external domains",
+      "redLineNote": "Hard security red lines always stay active in every mode: privilege elevation, Windows registry edits, and host credential/secret vault access remain strictly blocked.",
+      "confirmAction": "Start setup with {{mode}}",
+      "submitting": "Starting…",
+      "risk": {
+        "green": "Green · Checkup passed",
+        "yellow": "Yellow · Advisory items",
+        "red": "Red · High-risk warning"
+      },
+      "sources": {
+        "local": "Local folder",
+        "local_dir": "Local folder",
+        "git": "Git repository",
+        "zip": "ZIP archive",
+        "recipe": "Curated recipe",
+        "template": "Built-in template",
+        "fictil_package": "Fictil package"
+      },
+      "modes": {
+        "trusted": {
+          "title": "Trusted Mode",
+          "tagline": "Best for your own or audited code",
+          "setupDesc": "Setup: unattended inside the workspace — auto-allows build commands, shell scripts, and local downloads (path escapes & LAN binds still ask).",
+          "runtimeDesc": "Runtime: L1 isolated sandbox (zero host pollution, rollback & clean uninstall) with unrestricted networking."
+        },
+        "standard": {
+          "title": "Standard Mode",
+          "tagline": "Best for open-source repos & recipes",
+          "setupDesc": "Setup: auto-allows package managers, compilers, and in-workspace shell probes; still asks for external downloaders, bulk deletes, or path escapes.",
+          "runtimeDesc": "Runtime: AppContainer L2 isolation (when available) with recommended allowlist networking (telemetry excluded)."
+        },
+        "strict": {
+          "title": "Strict Mode",
+          "tagline": "Best for unfamiliar or flagged repos",
+          "setupDesc": "Setup: strictest step-by-step confirmation for shell chaining, scripts, inline code, and non-allowlist commands.",
+          "runtimeDesc": "Runtime: AppContainer L2 isolation with tightest offline or allowlist network policy."
+        }
+      }
     },
     "ready": {
       "title": "App is ready and running in the background",
@@ -500,6 +548,14 @@
     "actionKindLabel": "Action",
     "actionKinds": {
       "command_exec": "Run command",
+      "shell_metachar": "Shell control operators",
+      "script_or_shell": "Shell / script interpreter",
+      "inline_code": "Inline code execution",
+      "downloader": "External file download",
+      "network_bind": "LAN network bind",
+      "git_unsafe": "Unsafe Git options",
+      "path_escape": "Path outside workspace",
+      "bulk_delete": "Bulk file deletion",
       "host_import": "Import app",
       "host_retry_onboarding": "Retry setup",
       "host_launch_app": "Launch app",
@@ -519,6 +575,7 @@
     "rawCommandToggle": "Inspect raw command",
     "allowOnce": "Allow Once",
     "trustSession": "Trust Session",
+    "upgradeToTrusted": "Trust this setup & allow",
     "deny": "Deny",
     "submitting": "Submitting…",
     "singleConfirmNotice": "High-risk action: single confirmation only; session trust is disabled."

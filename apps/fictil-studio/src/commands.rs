@@ -884,6 +884,44 @@ fn validate_approval_decision(decision: &str) -> Result<&str, String> {
     }
 }
 
+fn validate_onboarding_approval_decision(decision: &str) -> Result<&str, String> {
+    let trimmed = decision.trim();
+    match trimmed {
+        "allow_once" | "trust_session" | "upgrade_to_trusted" | "deny" => Ok(trimmed),
+        other => Err(format!(
+            "invalid onboarding approval decision '{other}'; expected 'allow_once', 'trust_session', 'upgrade_to_trusted', or 'deny'"
+        )),
+    }
+}
+
+fn validate_trust_mode(mode: &str) -> Result<&str, String> {
+    let trimmed = mode.trim();
+    match trimmed {
+        "strict" | "standard" | "trusted" => Ok(trimmed),
+        other => Err(format!(
+            "invalid trust mode '{other}'; expected 'strict', 'standard', or 'trusted'"
+        )),
+    }
+}
+
+fn append_install_plan_options(
+    params: &mut Value,
+    await_install_plan: Option<bool>,
+    trust_mode: Option<&str>,
+) -> Result<(), String> {
+    let Some(map) = params.as_object_mut() else {
+        return Ok(());
+    };
+    if let Some(await_plan) = await_install_plan {
+        map.insert("await_install_plan".into(), json!(await_plan));
+    }
+    if let Some(raw_mode) = trust_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_trust_mode(raw_mode)?;
+        map.insert("trust_mode".into(), json!(valid));
+    }
+    Ok(())
+}
+
 fn require_non_empty<'a>(val: &'a str, field: &str) -> Result<&'a str, String> {
     let trimmed = val.trim();
     if trimmed.is_empty() {
@@ -998,8 +1036,10 @@ pub async fn import_source(
     recipe_id: Option<String>,
     name: Option<String>,
     wrap_cli_with_web_shell: Option<bool>,
+    await_install_plan: Option<bool>,
+    trust_mode: Option<String>,
 ) -> Result<Value, String> {
-    let params = build_import_params(
+    let mut params = build_import_params(
         &source_type,
         url.as_deref(),
         path.as_deref(),
@@ -1008,6 +1048,7 @@ pub async fn import_source(
         name.as_deref(),
         wrap_cli_with_web_shell,
     )?;
+    append_install_plan_options(&mut params, await_install_plan, trust_mode.as_deref())?;
     rpc_call(&state, "import_source", params).await
 }
 
@@ -1029,7 +1070,7 @@ pub async fn respond_approval(
 ) -> Result<Value, String> {
     let jid = require_non_empty(&job_id, "job_id")?;
     let aid = require_non_empty(&approval_id, "approval_id")?;
-    let valid_decision = validate_approval_decision(&decision)?;
+    let valid_decision = validate_onboarding_approval_decision(&decision)?;
     rpc_call(
         &state,
         "respond_approval",
@@ -1037,6 +1078,25 @@ pub async fn respond_approval(
             "job_id": jid,
             "approval_id": aid,
             "decision": valid_decision,
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn submit_install_plan(
+    state: State<'_, StudioState>,
+    job_id: String,
+    mode: String,
+) -> Result<Value, String> {
+    let jid = require_non_empty(&job_id, "job_id")?;
+    let valid_mode = validate_trust_mode(&mode)?;
+    rpc_call(
+        &state,
+        "submit_install_plan",
+        json!({
+            "job_id": jid,
+            "mode": valid_mode,
         }),
     )
     .await
@@ -1075,9 +1135,13 @@ pub async fn cancel_onboarding(
 pub async fn retry_onboarding(
     state: State<'_, StudioState>,
     app_id: String,
+    await_install_plan: Option<bool>,
+    trust_mode: Option<String>,
 ) -> Result<Value, String> {
     let id = require_valid_app_id(&app_id)?;
-    rpc_call(&state, "retry_onboarding", json!({ "app_id": id })).await
+    let mut params = json!({ "app_id": id });
+    append_install_plan_options(&mut params, await_install_plan, trust_mode.as_deref())?;
+    rpc_call(&state, "retry_onboarding", params).await
 }
 
 #[tauri::command]
@@ -3239,6 +3303,16 @@ mod tests {
         assert_eq!(validate_approval_decision(" trust_session ").unwrap(), "trust_session");
         assert_eq!(validate_approval_decision("deny").unwrap(), "deny");
         assert!(validate_approval_decision("allow_always").is_err());
+        assert!(validate_approval_decision("upgrade_to_trusted").is_err());
+
+        assert_eq!(
+            validate_onboarding_approval_decision(" upgrade_to_trusted ").unwrap(),
+            "upgrade_to_trusted"
+        );
+        assert_eq!(validate_trust_mode("strict").unwrap(), "strict");
+        assert_eq!(validate_trust_mode(" standard ").unwrap(), "standard");
+        assert_eq!(validate_trust_mode("trusted").unwrap(), "trusted");
+        assert!(validate_trust_mode("unsafe").is_err());
     }
 
     #[test]

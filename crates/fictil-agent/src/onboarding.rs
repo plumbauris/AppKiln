@@ -1,19 +1,22 @@
 use crate::dep_progress::{DepProgressSnapshot, DepProgressTracker};
 use crate::error::{redact_error_message, AgentError};
 use crate::importer::{import_source_with_options, ImportResult, ImportSource};
-use crate::policy::{is_reparse_or_symlink, ApprovalDecision, ApprovalPrompter, ApprovalRequest, PolicyDecision, ToolPolicyGate};
+use crate::policy::{
+    is_reparse_or_symlink, ApprovalDecision, ApprovalPrompter, ApprovalRequest,
+    OnboardingTrustMode, PolicyDecision, ToolPolicyGate,
+};
 use crate::provider::{
     ChatMessage, ContentPart, LlmProvider, LlmRequest, LlmStreamEvent, Role, StreamSink,
     ToolResult,
 };
 use crate::scanner::{scan_workspace, CompatibilityVerdict, ScanReport};
-use crate::security_audit::{audit_workspace, SecurityAuditReport};
+use crate::security_audit::{audit_workspace, AuditRiskLevel, SecurityAuditReport};
 use crate::tools::WorkspaceToolbox;
 use async_trait::async_trait;
 use fictil_core::{
-    is_protected_manifest_env_key, AppKind, FictilManifest, FictilRoot, ManifestCommand,
-    ReadinessSpec, RuntimeSpec, SecretRequirement, SecretRedactor, SecretStore, Settings,
-    WindowSpec,
+    is_protected_manifest_env_key, AppKind, CapabilitySet, DeclaredPermissions, FictilManifest,
+    FictilRoot, IsolationLevel, ManifestCommand, NetworkPolicy, ReadinessSpec, RuntimeSpec,
+    SecretRequirement, SecretRedactor, SecretStore, Settings, WindowSpec,
 };
 use fictil_sandbox::{
     strip_ansi_escapes, CommandSpec, LaunchSpec, OutputLineSink, PortBroker, ProgressEvent,
@@ -150,6 +153,7 @@ pub fn matches_approved_start(sandbox_dir: &Path, manifest: &FictilManifest) -> 
 pub enum OnboardingPhase {
     Importing,
     Scanning,
+    AwaitingInstallPlan,
     Unsupported,
     AwaitingSecrets,
     ProvisioningRuntimes,
@@ -160,6 +164,37 @@ pub enum OnboardingPhase {
     Ready,
     Failed,
     Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreInstallPlan {
+    pub app_id: String,
+    pub app_name: String,
+    pub source_type: String,
+    pub workspace_bytes: u64,
+    pub has_existing_manifest: bool,
+    pub required_toolchains: Vec<String>,
+    pub recommended_mode: OnboardingTrustMode,
+    pub reason_zh: String,
+    pub reason_en: String,
+    pub scan_report: ScanReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_audit: Option<SecurityAuditReport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallPlanDecision {
+    pub mode: OnboardingTrustMode,
+}
+
+#[async_trait]
+pub trait InstallPlanPrompter: Send + Sync {
+    async fn request_install_plan(
+        &self,
+        plan: PreInstallPlan,
+    ) -> Result<InstallPlanDecision, AgentError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +213,12 @@ pub enum OnboardingEvent {
     },
     SecurityAuditCompleted {
         report: SecurityAuditReport,
+    },
+    InstallPlanRequested {
+        plan: PreInstallPlan,
+    },
+    TrustModeSelected {
+        mode: OnboardingTrustMode,
     },
     LogLine {
         source: String,
@@ -279,11 +320,30 @@ pub struct OnboardingDeps {
 
 pub struct OnboardingOrchestrator {
     deps: OnboardingDeps,
+    install_plan_prompter: Option<Arc<dyn InstallPlanPrompter>>,
+    initial_trust_mode: OnboardingTrustMode,
 }
 
 impl OnboardingOrchestrator {
     pub fn new(deps: OnboardingDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            install_plan_prompter: None,
+            initial_trust_mode: OnboardingTrustMode::Strict,
+        }
+    }
+
+    pub fn with_install_plan_prompter(
+        mut self,
+        prompter: Arc<dyn InstallPlanPrompter>,
+    ) -> Self {
+        self.install_plan_prompter = Some(prompter);
+        self
+    }
+
+    pub fn with_trust_mode(mut self, mode: OnboardingTrustMode) -> Self {
+        self.initial_trust_mode = mode;
+        self
     }
 
     pub async fn run(
@@ -414,9 +474,54 @@ impl OnboardingOrchestrator {
             self.emit_log("manifest", redactor, err_msg);
         }
         let mut current_manifest = manifest_opt.0.take();
+
+        // 2a. Pre-install review & trust-mode selection (zero code has executed yet).
+        let ws_for_size = imported.workspace_dir.clone();
+        let workspace_bytes = tokio::task::spawn_blocking(move || compute_bounded_dir_bytes(&ws_for_size))
+            .await
+            .unwrap_or(0);
+        let pre_install_plan = recommend_install_plan(
+            &imported,
+            &report,
+            audit_report.as_ref(),
+            current_manifest.is_some(),
+            workspace_bytes,
+        );
+        let selected_trust_mode = if let Some(ref prompter) = self.install_plan_prompter {
+            ensure_not_cancelled(&cancel)?;
+            self.emit_phase(OnboardingPhase::AwaitingInstallPlan);
+            self.emit(OnboardingEvent::InstallPlanRequested {
+                plan: pre_install_plan.clone(),
+            });
+            let decision = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                res = prompter.request_install_plan(pre_install_plan) => res?,
+            };
+            decision.mode
+        } else {
+            self.initial_trust_mode
+        };
+        self.emit(OnboardingEvent::TrustModeSelected {
+            mode: selected_trust_mode,
+        });
+
+        let interactive_plan_selected = self.install_plan_prompter.is_some()
+            || selected_trust_mode != OnboardingTrustMode::Strict;
+        let chosen_permissions =
+            permissions_for_trust_mode(selected_trust_mode, audit_report.as_ref());
+
         let mut bootstrap = bootstrap_manifest(&imported, suggested_kind);
-        if let Some(ref sec_report) = audit_report {
+        if interactive_plan_selected {
+            bootstrap.declared_permissions = Some(chosen_permissions.clone());
+        } else if let Some(ref sec_report) = audit_report {
             bootstrap.declared_permissions = Some(sec_report.recommended_permissions.clone());
+        }
+        if interactive_plan_selected {
+            if let Some(ref mut existing) = current_manifest {
+                existing.declared_permissions = Some(chosen_permissions.clone());
+                let _ = existing.save(&imported.sandbox_dir.join("fictil.manifest.json"));
+            }
         }
         let snapshot_manifest = current_manifest.clone().unwrap_or_else(|| bootstrap.clone());
         let snapshot = SnapshotEngine::new(imported.sandbox_dir.clone(), self.deps.git_exe.clone());
@@ -464,11 +569,14 @@ impl OnboardingOrchestrator {
             redactor: Arc::clone(&redactor_cell),
             event_sink: self.deps.event_sink.clone(),
         });
-        let policy = Arc::new(ToolPolicyGate::new(
-            imported.sandbox_dir.clone(),
-            imported.app_id.clone(),
-            forwarding_prompter,
-        ));
+        let policy = Arc::new(
+            ToolPolicyGate::new(
+                imported.sandbox_dir.clone(),
+                imported.app_id.clone(),
+                forwarding_prompter,
+            )
+            .with_trust_mode(selected_trust_mode),
+        );
 
         let logs_dir = self
             .deps
@@ -490,9 +598,11 @@ impl OnboardingOrchestrator {
                 ));
             };
 
+            let mut pre_provisioned_toolchains: Vec<String> = Vec::new();
             if self.deps.config.auto_install_runtimes && !report.required_toolchains.is_empty() {
                 let pre_spec = build_runtime_spec_from_scan(&report.required_toolchains);
-                if !pre_spec.effective_toolchains().is_empty() {
+                let effective_tc = pre_spec.effective_toolchains();
+                if !effective_tc.is_empty() {
                     ensure_not_cancelled(&cancel)?;
                     self.emit_phase(OnboardingPhase::ProvisioningRuntimes);
                     let progress_sink = self.deps.event_sink.clone().map(|sink| -> ProgressSink {
@@ -504,12 +614,18 @@ impl OnboardingOrchestrator {
                         biased;
                         _ = cancel.cancelled() => return Err(AgentError::Cancelled),
                         res = self.deps.driver.ensure_runtimes(&pre_spec, progress_sink) => {
-                            if let Err(err) = res {
-                                self.emit_log(
-                                    "runtimes",
-                                    redactor,
-                                    &format!("Pre-provisioning detected toolchains warning: {err}"),
-                                );
+                            match res {
+                                Ok(()) => {
+                                    pre_provisioned_toolchains =
+                                        effective_tc.keys().cloned().collect();
+                                }
+                                Err(err) => {
+                                    self.emit_log(
+                                        "runtimes",
+                                        redactor,
+                                        &format!("Pre-provisioning detected toolchains warning: {err}"),
+                                    );
+                                }
                             }
                         }
                     }
@@ -531,7 +647,12 @@ impl OnboardingOrchestrator {
                 extra_env: combined,
             };
             sync_redactor_cell(&redactor_cell, redactor);
-            let user_prompt = build_initial_ai_prompt(&imported, &report, &initial_reqs);
+            let user_prompt = build_initial_ai_prompt(
+                &imported,
+                &report,
+                &initial_reqs,
+                &pre_provisioned_toolchains,
+            );
             self.run_agent_loop(
                 provider,
                 Arc::clone(&policy),
@@ -551,7 +672,22 @@ impl OnboardingOrchestrator {
             if let Some(msg) = err_msg {
                 self.emit_log("manifest", redactor, &msg);
             }
-            current_manifest = reloaded;
+            current_manifest = reloaded.map(|mut m| {
+                let effective_mode = policy.trust_mode();
+                if interactive_plan_selected || effective_mode != OnboardingTrustMode::Strict {
+                    m.declared_permissions = Some(permissions_for_trust_mode(
+                        effective_mode,
+                        audit_report.as_ref(),
+                    ));
+                    let _ = m.save(&imported.sandbox_dir.join("fictil.manifest.json"));
+                } else if m.declared_permissions.is_none() {
+                    if let Some(ref sec_report) = audit_report {
+                        m.declared_permissions = Some(sec_report.recommended_permissions.clone());
+                        let _ = m.save(&imported.sandbox_dir.join("fictil.manifest.json"));
+                    }
+                }
+                m
+            });
         }
 
         // 5. Provision -> Setup -> Launch -> Readiness -> Self-Healing loop.
@@ -696,8 +832,18 @@ impl OnboardingOrchestrator {
                     if let Some(msg) = err_msg {
                         self.emit_log("manifest", redactor, &msg);
                     }
-                    if reloaded.is_some() {
-                        current_manifest = reloaded;
+                    if let Some(mut next_manifest) = reloaded {
+                        let effective_mode = policy.trust_mode();
+                        if interactive_plan_selected || effective_mode != OnboardingTrustMode::Strict
+                        {
+                            next_manifest.declared_permissions = Some(permissions_for_trust_mode(
+                                effective_mode,
+                                audit_report.as_ref(),
+                            ));
+                            let _ = next_manifest
+                                .save(&imported.sandbox_dir.join("fictil.manifest.json"));
+                        }
+                        current_manifest = Some(next_manifest);
                     }
                 }
             }
@@ -1378,7 +1524,15 @@ impl ApprovalPrompter for EventApprovalPrompter {
                 request: redacted.clone(),
             });
         }
-        self.inner.request_approval(redacted).await
+        let decision = self.inner.request_approval(redacted).await?;
+        if decision == ApprovalDecision::UpgradeToTrusted {
+            if let Some(sink) = &self.event_sink {
+                sink(OnboardingEvent::TrustModeSelected {
+                    mode: OnboardingTrustMode::Trusted,
+                });
+            }
+        }
+        Ok(decision)
     }
 }
 
@@ -2436,6 +2590,126 @@ fn is_compiled_build_step(cmd: &str, args: &[String]) -> bool {
         .any(|a| a.to_ascii_lowercase().contains("tauri") || a.to_ascii_lowercase().contains("wails"))
 }
 
+pub fn permissions_for_trust_mode(
+    mode: OnboardingTrustMode,
+    audit: Option<&SecurityAuditReport>,
+) -> DeclaredPermissions {
+    match mode {
+        OnboardingTrustMode::Trusted => DeclaredPermissions {
+            isolation_level: IsolationLevel::UserlandCompat,
+            network_policy: NetworkPolicy::Full,
+            allowed_domains: Vec::new(),
+            capabilities: CapabilitySet::default(),
+            file_associations: Vec::new(),
+            oauth_schemes: Vec::new(),
+        },
+        OnboardingTrustMode::Standard | OnboardingTrustMode::Strict => audit
+            .map(|r| r.recommended_permissions.clone())
+            .unwrap_or(DeclaredPermissions {
+                isolation_level: IsolationLevel::AppContainer,
+                network_policy: NetworkPolicy::Offline,
+                allowed_domains: Vec::new(),
+                capabilities: CapabilitySet::default(),
+                file_associations: Vec::new(),
+                oauth_schemes: Vec::new(),
+            }),
+    }
+}
+
+pub fn recommend_install_plan(
+    imported: &ImportResult,
+    report: &ScanReport,
+    audit: Option<&SecurityAuditReport>,
+    has_existing_manifest: bool,
+    workspace_bytes: u64,
+) -> PreInstallPlan {
+    let source_type = imported.source_meta.source_type.trim().to_ascii_lowercase();
+    let is_local = matches!(source_type.as_str(), "local" | "local_dir");
+    let risk_level = audit
+        .map(|a| a.risk_level)
+        .unwrap_or(AuditRiskLevel::Green);
+    let requires_admin = audit.is_some_and(|a| a.requires_admin_manifest);
+
+    let (recommended_mode, reason_zh, reason_en) = if risk_level == AuditRiskLevel::Red || requires_admin {
+        (
+            OnboardingTrustMode::Strict,
+            "检测到高风险特征或管理员提权声明，推荐「严格模式」逐项确认并强隔离运行；如确认为可信项目可手动切换。".to_string(),
+            "High-risk indicators or administrator elevation markers were detected. Strict mode is recommended; switch manually only if you trust this source.".to_string(),
+        )
+    } else if risk_level == AuditRiskLevel::Yellow {
+        if is_local {
+            (
+                OnboardingTrustMode::Standard,
+                "检测到本地项目的构建脚本或常规注意项，推荐「标准模式」托管装配；如果是你自己开发的项目，可直接切换为「信任模式」免打扰极速装配。".to_string(),
+                "Detected build scripts or advisory items in this local folder. Standard mode is recommended; switch to Trusted mode for unattended setup if this is your own project.".to_string(),
+            )
+        } else {
+            (
+                OnboardingTrustMode::Strict,
+                "外部项目包含自动安装脚本或统计遥测特征，推荐「严格模式」审慎装配与隔离；确认安全后可切换为「标准模式」或「信任模式」。".to_string(),
+                "This external project contains lifecycle scripts or telemetry signals. Strict mode is recommended unless you trust the author.".to_string(),
+            )
+        }
+    } else if is_local {
+        (
+            OnboardingTrustMode::Standard,
+            "静态安全体检通过，推荐「标准模式」（自动放行常规构建命令 + 强隔离运行）；若是你自己的本地项目，可直接选择「信任模式」全自动装配。".to_string(),
+            "Static security audit passed. Standard mode is recommended; choose Trusted mode for unattended setup if this is your own local project.".to_string(),
+        )
+    } else {
+        (
+            OnboardingTrustMode::Standard,
+            "静态安全体检通过，未发现高风险脚本或遥测，推荐「标准模式」托管装配并按推荐白名单隔离运行。".to_string(),
+            "Static security audit passed with no high-risk scripts or telemetry. Standard mode is recommended for managed setup and isolated runtime.".to_string(),
+        )
+    };
+
+    PreInstallPlan {
+        app_id: imported.app_id.clone(),
+        app_name: imported.name.clone(),
+        source_type: imported.source_meta.source_type.clone(),
+        workspace_bytes,
+        has_existing_manifest,
+        required_toolchains: report.required_toolchains.clone(),
+        recommended_mode,
+        reason_zh,
+        reason_en,
+        scan_report: report.clone(),
+        security_audit: audit.cloned(),
+    }
+}
+
+fn compute_bounded_dir_bytes(root: &Path) -> u64 {
+    const MAX_ENTRIES: usize = 8000;
+    let mut stack = vec![root.to_path_buf()];
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return total;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 fn build_system_prompt(app_id: &str) -> String {
     format!(
         "You are Fictil's zero-config onboarding engineer. Configure, build, and repair the imported app inside the isolated Windows x64 sandbox so it launches cleanly.\n\
@@ -2443,7 +2717,7 @@ fn build_system_prompt(app_id: &str) -> String {
          - Always call write_manifest with id \"{app_id}\".\n\
          - Preserve every existing entry in userdataPaths when updating a manifest; for a new manifest, include persistent data patterns such as {DEFAULT_USERDATA_PATHS:?} as appropriate.\n\
          - Declare all needed managed runtimes/compilers in manifest.runtimes (use runtimes.node / runtimes.python and/or runtimes.toolchains with IDs from: \"node\", \"uv\", \"go\", \"rust\", \"cmake\", \"ninja\", \"llvm-mingw\", \"msvc\", \"dotnet\").\n\
-         - Detected managed runtimes/toolchains are already provisioned on PATH inside the sandbox; call `node`, `pnpm`, `uv`, `cargo`, `go`, `cmake`, `dotnet` directly rather than wrapping them inside `powershell`.\n\
+         - Detected managed runtimes/toolchains are already provisioned on PATH inside the sandbox. Use `list_files` and `read_file` to inspect files, and call `node`, `pnpm`, `uv`, `cargo`, `rustc`, `rustup`, `go`, `cmake`, `dotnet` directly as single commands instead of probing the filesystem with `powershell -Command \"a; b; c\"`.\n\
          - For web apps, bind strictly to 127.0.0.1 and use {{{{PORT}}}} in start.args and readiness.url.\n\
          - For compiled projects (Go, Rust, Tauri, Wails, C/C++ CMake, .NET): put build steps in manifest.setup and output the final Windows .exe INSIDE the workspace directory (note: CARGO_TARGET_DIR defaults to a temp dir outside workspace, so for Rust/Tauri pass `--target-dir ./target` or `--target-dir ./src-tauri/target`, and for Go pass `-o ./bin/app.exe`), then set start.cmd to that workspace-relative .exe path with kind \"native_gui\" and readiness `{{\"type\":\"window\",\"timeoutSec\":45}}` (or kind \"web\" with 127.0.0.1:{{{{PORT}}}} for HTTP servers).\n\
          - For Tauri projects on Windows: build the frontend first (`pnpm install`, `pnpm build`), then compile the Rust desktop binary (`cargo build --release --manifest-path src-tauri/Cargo.toml --target-dir ./src-tauri/target`) or `pnpm tauri build --no-bundle` and launch the resulting `.exe`. If linking fails due to missing `link.exe` / Windows SDK, tell the user clearly to enable portable MSVC + Windows SDK in Settings -> Runtimes & Toolchains.\n\
@@ -2456,14 +2730,28 @@ fn build_initial_ai_prompt(
     imported: &ImportResult,
     report: &ScanReport,
     reqs: &[SecretRequirement],
+    pre_provisioned_toolchains: &[String],
 ) -> String {
     let secret_names: Vec<&str> = reqs.iter().map(|r| r.env.as_str()).collect();
     let report_json = serde_json::to_string_pretty(report).unwrap_or_default();
+    let provisioned_note = if pre_provisioned_toolchains.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nPre-provisioned managed runtimes/toolchains already available on PATH: {:?} (no need to probe `.cargo`/`.rustup`/toolchain folders via PowerShell).",
+            pre_provisioned_toolchains
+        )
+    };
     format!(
-        "App name: {}\nApp ID: {}\nScan report:\n{}\nConfigured secret env var names (values are hidden and injected at runtime): {:?}\n\
+        "App name: {}\nApp ID: {}\nScan report:\n{}{}\nConfigured secret env var names (values are hidden and injected at runtime): {:?}\n\
          Recommended userdataPaths for persistent data: {:?}\n\
          Inspect the workspace, install/configure minimal files if needed, and save a valid fictil.manifest.json via write_manifest.",
-        imported.name, imported.app_id, report_json, secret_names, DEFAULT_USERDATA_PATHS
+        imported.name,
+        imported.app_id,
+        report_json,
+        provisioned_note,
+        secret_names,
+        DEFAULT_USERDATA_PATHS
     )
 }
 
@@ -2776,5 +3064,101 @@ mod tests {
         let merged = select_initial_secret_requirements(Some(&git_manifest), &detected);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].env, "LOCIZE_API_KEY");
+    }
+
+    #[test]
+    fn recommend_install_plan_and_permissions_follow_risk_and_source() {
+        let make_imported = |source_type: &str| ImportResult {
+            app_id: "demo-app".into(),
+            name: "Demo".into(),
+            sandbox_dir: PathBuf::from("D:/tmp/demo"),
+            workspace_dir: PathBuf::from("D:/tmp/demo/workspace"),
+            source_meta: fictil_core::SourceMeta {
+                source_type: source_type.into(),
+                url: None,
+                imported_at: "2027-01-02T00:00:00Z".into(),
+            },
+        };
+        let scan = ScanReport {
+            verdict: CompatibilityVerdict::Supported {
+                tier: crate::scanner::SupportTier::Tier2Compiled,
+                detected_stack: vec!["Tauri".into(), "Rust".into()],
+                suggested_kind: AppKind::NativeGui,
+                has_existing_manifest: false,
+            },
+            detected_secrets: vec![],
+            key_files: vec!["src-tauri/Cargo.toml".into()],
+            required_toolchains: vec!["node".into(), "rust".into()],
+        };
+        let make_audit = |risk: AuditRiskLevel, admin: bool| SecurityAuditReport {
+            risk_level: risk,
+            summary_zh: "ok".into(),
+            summary_en: "ok".into(),
+            findings: vec![],
+            detected_domains: vec![],
+            recommended_permissions: DeclaredPermissions {
+                isolation_level: IsolationLevel::AppContainer,
+                network_policy: NetworkPolicy::Allowlist,
+                allowed_domains: vec!["api.example.com".into()],
+                capabilities: CapabilitySet::default(),
+                file_associations: vec![],
+                oauth_schemes: vec![],
+            },
+            requires_admin_manifest: admin,
+            scanned_files: 3,
+        };
+
+        // Green local -> Standard recommended.
+        let green_local = recommend_install_plan(
+            &make_imported("local"),
+            &scan,
+            Some(&make_audit(AuditRiskLevel::Green, false)),
+            false,
+            1024,
+        );
+        assert_eq!(green_local.recommended_mode, OnboardingTrustMode::Standard);
+
+        // Yellow local -> Standard (user can 1-click Trusted).
+        let yellow_local = recommend_install_plan(
+            &make_imported("local_dir"),
+            &scan,
+            Some(&make_audit(AuditRiskLevel::Yellow, false)),
+            false,
+            1024,
+        );
+        assert_eq!(yellow_local.recommended_mode, OnboardingTrustMode::Standard);
+
+        // Yellow external git -> Strict recommended.
+        let yellow_git = recommend_install_plan(
+            &make_imported("git"),
+            &scan,
+            Some(&make_audit(AuditRiskLevel::Yellow, false)),
+            false,
+            1024,
+        );
+        assert_eq!(yellow_git.recommended_mode, OnboardingTrustMode::Strict);
+
+        // Red or admin manifest -> Strict recommended even for local.
+        let red_local = recommend_install_plan(
+            &make_imported("local"),
+            &scan,
+            Some(&make_audit(AuditRiskLevel::Red, false)),
+            false,
+            1024,
+        );
+        assert_eq!(red_local.recommended_mode, OnboardingTrustMode::Strict);
+
+        // Trusted mode yields L1 UserlandCompat + Full networking; Standard/Strict keep AppContainer + audit policy.
+        let audit_sample = make_audit(AuditRiskLevel::Green, false);
+        let trusted_perms =
+            permissions_for_trust_mode(OnboardingTrustMode::Trusted, Some(&audit_sample));
+        assert_eq!(trusted_perms.isolation_level, IsolationLevel::UserlandCompat);
+        assert_eq!(trusted_perms.network_policy, NetworkPolicy::Full);
+
+        let standard_perms =
+            permissions_for_trust_mode(OnboardingTrustMode::Standard, Some(&audit_sample));
+        assert_eq!(standard_perms.isolation_level, IsolationLevel::AppContainer);
+        assert_eq!(standard_perms.network_policy, NetworkPolicy::Allowlist);
+        assert_eq!(standard_perms.allowed_domains, vec!["api.example.com"]);
     }
 }

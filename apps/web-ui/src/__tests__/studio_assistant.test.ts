@@ -428,6 +428,7 @@ describe("canTroubleshootFromPhase", () => {
       undefined,
       "importing",
       "scanning",
+      "awaiting_install_plan",
       "awaiting_secrets",
       "provisioning_runtimes",
       "configuring_with_ai",

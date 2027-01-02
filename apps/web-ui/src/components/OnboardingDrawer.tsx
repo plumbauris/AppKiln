@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApprovalCard } from "./ApprovalCard";
+import { PreInstallReviewCard } from "./PreInstallReviewCard";
 import { StageOverlay } from "./StageOverlay";
 import {
   AlertIcon,
@@ -24,6 +25,7 @@ import { canTroubleshootFromPhase } from "../lib/studioAssistant";
 
 const STEP_SEQUENCE = [
   "scanning",
+  "awaiting_install_plan",
   "awaiting_secrets",
   "provisioning_runtimes",
   "configuring_with_ai",
@@ -37,19 +39,21 @@ function stepIndexForPhase(phase: OnboardingPhase["phase"]): number {
     case "importing":
     case "scanning":
       return 0;
-    case "awaiting_secrets":
+    case "awaiting_install_plan":
       return 1;
-    case "provisioning_runtimes":
+    case "awaiting_secrets":
       return 2;
-    case "configuring_with_ai":
+    case "provisioning_runtimes":
       return 3;
-    case "installing_deps":
+    case "configuring_with_ai":
       return 4;
+    case "installing_deps":
+      return 5;
     case "launching":
     case "self_healing":
-      return 5;
-    case "ready":
       return 6;
+    case "ready":
+      return 7;
     default:
       return -1;
   }
@@ -254,10 +258,10 @@ export function OnboardingDrawer({
   const activeStepIdx = stepIndexForPhase(phaseKey);
   const failedStepIdx = (() => {
     if (phaseKey !== "failed") return -1;
-    if (snapshot?.dep_progress && !snapshot.dep_progress.done) return 4;
-    if (snapshot?.dep_progress?.done) return 5;
-    if (snapshot?.error?.includes("no AI provider is configured")) return 3;
-    if (snapshot?.error?.includes("runtime provisioning failed")) return 2;
+    if (snapshot?.dep_progress && !snapshot.dep_progress.done) return 5;
+    if (snapshot?.dep_progress?.done) return 6;
+    if (snapshot?.error?.includes("no AI provider is configured")) return 4;
+    if (snapshot?.error?.includes("runtime provisioning failed")) return 3;
     return -1;
   })();
   const phaseLabel =
@@ -316,10 +320,23 @@ export function OnboardingDrawer({
                         }
               }
             >
-              {!isTerminal && <RefreshIcon className="h-3 w-3 animate-spin" />}
+              {!isTerminal && phaseKey !== "awaiting_install_plan" && (
+                <RefreshIcon className="h-3 w-3 animate-spin" />
+              )}
               {phaseKey === "ready" && <CheckIcon className="h-3 w-3" />}
               <span>{phaseLabel}</span>
             </span>
+            {snapshot?.trust_mode && phaseKey !== "awaiting_install_plan" && (
+              <span
+                className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: "var(--fictil-surface-muted)",
+                  color: "var(--fictil-ink-muted)",
+                }}
+              >
+                {t(`onboarding.preInstall.modes.${snapshot.trust_mode}.title`)}
+              </span>
+            )}
           </div>
           <p className="font-mono-tech mt-1 truncate text-[11px]" style={{ color: "var(--fictil-ink-muted)" }}>
             {t("onboarding.appLabel")}: {snapshot?.app_id ?? appId ?? "—"} ·{" "}
@@ -344,7 +361,7 @@ export function OnboardingDrawer({
       <div ref={bodyRef} className="fictil-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
         <div className="shrink-0 space-y-4">
         {/* Step Progress Indicator */}
-        <ol className="grid grid-cols-4 gap-1.5 sm:grid-cols-7" aria-label={t("onboarding.title")}>
+        <ol className="grid grid-cols-4 gap-1.5" aria-label={t("onboarding.title")}>
           {STEP_SEQUENCE.map((step, idx) => {
             const isErrorStep =
               (phaseKey === "unsupported" && idx === 0) ||
@@ -469,6 +486,17 @@ export function OnboardingDrawer({
               </div>
             </div>
           </section>
+        )}
+
+        {/* Inline Pre-Install Review & Mode Picker Card */}
+        {snapshot?.pending_install_plan && jobId && (
+          <PreInstallReviewCard
+            jobId={jobId}
+            plan={snapshot.pending_install_plan}
+            onSubmitted={() => {
+              void fetchOnce(jobId);
+            }}
+          />
         )}
 
         {/* Inline Approval Card */}

@@ -1451,7 +1451,7 @@ async fn request_approval_with_scope_impl(
         .request_scoped_approval(scope_key, redacted.clone())
         .await?
     {
-        ApprovalDecision::AllowOnce => Ok(()),
+        ApprovalDecision::AllowOnce | ApprovalDecision::UpgradeToTrusted => Ok(()),
         ApprovalDecision::TrustSession => {
             if redacted.allow_trust_session {
                 in_turn_trusted

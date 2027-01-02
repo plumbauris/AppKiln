@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use fictil_agent::{
     list_builtin_templates, list_curated_recipes, ApprovalDecision, ApprovalRequest,
+    InstallPlanDecision, OnboardingTrustMode,
 };
 use fictil_core::{
     normalize_download_dir, normalize_skipped_update_version, AiConfig, AiProviderKind, AppKind,
@@ -780,6 +781,19 @@ impl DaemonHandler {
                     })?;
                 self.jobs
                     .respond_approval(job_id, approval_id, decision)
+                    .map_err(RpcError::invalid_request)?;
+                Ok(json!({ "ok": true }))
+            }
+            "submit_install_plan" => {
+                let job_id = required_non_empty_str(&params, "job_id")?;
+                let mode_val = params.get("mode").cloned().ok_or_else(|| {
+                    RpcError::invalid_params("missing required field 'mode'")
+                })?;
+                let mode: OnboardingTrustMode = serde_json::from_value(mode_val).map_err(|e| {
+                    RpcError::invalid_params(format!("invalid install trust mode: {e}"))
+                })?;
+                self.jobs
+                    .submit_install_plan(job_id, InstallPlanDecision { mode })
                     .map_err(RpcError::invalid_request)?;
                 Ok(json!({ "ok": true }))
             }

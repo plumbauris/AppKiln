@@ -662,6 +662,23 @@ export interface ScanReport {
   verdict: CompatibilityVerdict;
   detected_secrets: SecretRequirement[];
   key_files: string[];
+  required_toolchains?: string[];
+}
+
+export type OnboardingTrustMode = "strict" | "standard" | "trusted";
+
+export interface PreInstallPlan {
+  appId: string;
+  appName: string;
+  sourceType: string;
+  workspaceBytes: number;
+  hasExistingManifest: boolean;
+  requiredToolchains: string[];
+  recommendedMode: OnboardingTrustMode;
+  reasonZh: string;
+  reasonEn: string;
+  scanReport: ScanReport;
+  securityAudit?: SecurityAuditReport | null;
 }
 
 export interface ApprovalRequest {
@@ -678,11 +695,16 @@ export interface ApprovalRequest {
   allow_trust_session?: boolean;
 }
 
-export type ApprovalDecision = "allow_once" | "trust_session" | "deny";
+export type ApprovalDecision =
+  | "allow_once"
+  | "trust_session"
+  | "upgrade_to_trusted"
+  | "deny";
 
 export type OnboardingPhase =
   | { phase: "importing" }
   | { phase: "scanning" }
+  | { phase: "awaiting_install_plan" }
   | { phase: "unsupported" }
   | { phase: "awaiting_secrets" }
   | { phase: "provisioning_runtimes" }
@@ -732,6 +754,9 @@ export interface OnboardingJobSnapshot {
   phase: OnboardingPhase;
   logs: string[];
   compatibility?: ScanReport;
+  security_audit?: SecurityAuditReport;
+  pending_install_plan?: PreInstallPlan;
+  trust_mode?: OnboardingTrustMode;
   pending_approval?: ApprovalRequest;
   pending_secrets?: SecretRequirement[];
   dep_progress?: DepProgressSnapshot;
@@ -739,7 +764,12 @@ export interface OnboardingJobSnapshot {
   origin?: string;
 }
 
-export type ImportSourcePayload =
+export interface ImportInstallPlanOptions {
+  awaitInstallPlan?: boolean;
+  trustMode?: OnboardingTrustMode;
+}
+
+export type ImportSourcePayload = (
   | { sourceType: "git"; url: string; name?: string }
   | { sourceType: "local_dir"; path: string; name?: string }
   | { sourceType: "zip"; path: string; name?: string }
@@ -751,7 +781,9 @@ export type ImportSourcePayload =
     }
   | { sourceType: "fictil_package"; path: string; name?: string }
   | { sourceType: "template"; templateId: string; name?: string }
-  | { sourceType: "recipe"; recipeId: string; name?: string };
+  | { sourceType: "recipe"; recipeId: string; name?: string }
+) &
+  ImportInstallPlanOptions;
 
 export interface ImportSourceResult {
   job_id: string;
@@ -835,6 +867,10 @@ export async function listRecipes(): Promise<CuratedRecipeInfo[]> {
 export async function importSource(
   payload: ImportSourcePayload,
 ): Promise<ImportSourceResult> {
+  const shouldAwaitPlan =
+    payload.sourceType === "portable_exe"
+      ? false
+      : (payload.awaitInstallPlan ?? !payload.trustMode);
   return invoke<ImportSourceResult>("import_source", {
     sourceType: payload.sourceType,
     url: payload.sourceType === "git" ? payload.url : null,
@@ -852,6 +888,8 @@ export async function importSource(
       payload.sourceType === "portable_exe"
         ? (payload.wrapCliWithWebShell ?? false)
         : null,
+    awaitInstallPlan: shouldAwaitPlan,
+    trustMode: payload.trustMode ?? null,
   });
 }
 
@@ -870,6 +908,16 @@ export async function respondApproval(
     jobId,
     approvalId,
     decision,
+  });
+}
+
+export async function submitInstallPlan(
+  jobId: string,
+  mode: OnboardingTrustMode,
+): Promise<{ ok: boolean }> {
+  return invoke<{ ok: boolean }>("submit_install_plan", {
+    jobId,
+    mode,
   });
 }
 
@@ -898,8 +946,14 @@ export async function cancelOnboarding(
 
 export async function retryOnboarding(
   appId: string,
+  options?: ImportInstallPlanOptions,
 ): Promise<ImportSourceResult> {
-  return invoke<ImportSourceResult>("retry_onboarding", { appId });
+  const shouldAwaitPlan = options?.awaitInstallPlan ?? !options?.trustMode;
+  return invoke<ImportSourceResult>("retry_onboarding", {
+    appId,
+    awaitInstallPlan: shouldAwaitPlan,
+    trustMode: options?.trustMode ?? null,
+  });
 }
 
 export async function listApps(): Promise<AppRecord[]> {

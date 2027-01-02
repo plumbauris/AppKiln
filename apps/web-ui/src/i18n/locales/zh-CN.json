@@ -440,6 +440,7 @@
     "phases": {
       "importing": "导入源码",
       "scanning": "扫描兼容性",
+      "awaiting_install_plan": "预检定级",
       "awaiting_secrets": "等待密钥",
       "provisioning_runtimes": "准备运行时",
       "configuring_with_ai": "AI 生成配置",
@@ -460,6 +461,53 @@
       "title": "需要配置应用密钥或开启 BYOK 代理",
       "description": "检测到该应用需要 {{count}} 项环境变量。密钥仅经 DPAPI 加密存储在本地，填入后将自动继续装配。",
       "action": "配置密钥 / BYOK"
+    },
+    "preInstall": {
+      "title": "安装前预检与模式选择",
+      "subtitle": "源码尚未执行任何脚本。请查看静态安全体检结果，并按来源可信度选择装配与运行等级。",
+      "sourceLabel": "来源",
+      "hasManifestBadge": "自带运行清单",
+      "recommendedBadge": "推荐",
+      "chooseModeTitle": "选择安装与隔离模式",
+      "detailsToggle": "查看体检明细（{{findings}} 项发现 · {{domains}} 个外联域名）",
+      "domainsLabel": "源码中探测到的外联域名",
+      "redLineNote": "安全底线始终生效：任何模式下都会硬拦截管理员提权、修改系统注册表，以及读取主机浏览器凭据、SSH 密钥或 Fictil 密钥库。",
+      "confirmAction": "以「{{mode}}」开始装配",
+      "submitting": "正在确认…",
+      "risk": {
+        "green": "绿标 · 静态体检通过",
+        "yellow": "黄标 · 常规注意项",
+        "red": "红标 · 高风险提醒"
+      },
+      "sources": {
+        "local": "本地目录",
+        "local_dir": "本地目录",
+        "git": "Git 仓库",
+        "zip": "ZIP 压缩包",
+        "recipe": "精选配方",
+        "template": "内置模板",
+        "fictil_package": "Fictil 配方包"
+      },
+      "modes": {
+        "trusted": {
+          "title": "信任模式",
+          "tagline": "适合自研项目 / 已审计代码",
+          "setupDesc": "装配期：免打扰全自动，放行沙盒工作区内的构建命令、Shell 脚本与依赖下载（越界路径与局域网监听仍询问）。",
+          "runtimeDesc": "运行期：L1 隔离沙盒（零污染宿主机、支持一键回滚/卸载）+ 默认允许联网。"
+        },
+        "standard": {
+          "title": "标准模式",
+          "tagline": "适合开源项目 / 精选配方",
+          "setupDesc": "装配期：自动放行常规包管理、编译工具与工作区探测脚本；遇到下载外部文件、批量删除或越界路径时询问。",
+          "runtimeDesc": "运行期：AppContainer L2 强隔离（可用时）+ 按体检白名单联网（自动屏蔽遥测）。"
+        },
+        "strict": {
+          "title": "严格模式",
+          "tagline": "适合陌生仓库 / 风险告警项目",
+          "setupDesc": "装配期：最严逐项审批，所有 Shell 串联、脚本、内联代码与非白名单命令均需你亲自确认。",
+          "runtimeDesc": "运行期：AppContainer L2 强隔离 + 最小化网络白名单 / 默认离线。"
+        }
+      }
     },
     "ready": {
       "title": "应用已就绪并正在后台运行",
@@ -500,6 +548,14 @@
     "actionKindLabel": "操作类型",
     "actionKinds": {
       "command_exec": "执行外部命令",
+      "shell_metachar": "含特殊符号的命令",
+      "script_or_shell": "脚本 / Shell 解释器",
+      "inline_code": "内联代码执行",
+      "downloader": "外部文件下载",
+      "network_bind": "局域网监听",
+      "git_unsafe": "高风险 Git 参数",
+      "path_escape": "访问工作区外路径",
+      "bulk_delete": "批量删除文件",
       "host_import": "导入应用",
       "host_retry_onboarding": "重试装配",
       "host_launch_app": "启动应用",
@@ -519,6 +575,7 @@
     "rawCommandToggle": "查看原始命令",
     "allowOnce": "仅允许本次",
     "trustSession": "本次会话信任",
+    "upgradeToTrusted": "信任本次装配并放行",
     "deny": "拒绝",
     "submitting": "处理中…",
     "singleConfirmNotice": "高危操作：仅支持单次确认，不可设为会话信任。"

@@ -5,8 +5,22 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingTrustMode {
+    /// Strict sandbox audit: every shell metachar, script, inline code, downloader, or non-allowlist command asks.
+    #[default]
+    Strict,
+    /// Standard managed onboarding: auto-allows in-workspace build commands, scripts, and shell probes,
+    /// while still requiring approval for downloaders, bulk deletes, non-loopback binds, unsafe git flags, and path escapes.
+    Standard,
+    /// Trusted project (e.g. user's own source code): unattended in-workspace onboarding without shell/script/build prompts,
+    /// while still enforcing all Red rules and asking on path escapes, unsafe git flags, or non-loopback binds.
+    Trusted,
+}
 
 pub const NON_TRUSTABLE_ACTION_KINDS: &[&str] = &[
     "shell_metachar",
@@ -53,6 +67,7 @@ pub struct ApprovalRequest {
 pub enum ApprovalDecision {
     AllowOnce,
     TrustSession,
+    UpgradeToTrusted,
     Deny,
 }
 
@@ -74,6 +89,7 @@ pub struct ToolPolicyGate {
     app_id: String,
     prompter: Arc<dyn ApprovalPrompter>,
     trusted_sessions: Mutex<HashSet<String>>,
+    trust_mode: RwLock<OnboardingTrustMode>,
 }
 
 impl ToolPolicyGate {
@@ -85,7 +101,21 @@ impl ToolPolicyGate {
             app_id,
             prompter,
             trusted_sessions: Mutex::new(HashSet::new()),
+            trust_mode: RwLock::new(OnboardingTrustMode::Strict),
         }
+    }
+
+    pub fn with_trust_mode(self, mode: OnboardingTrustMode) -> Self {
+        self.set_trust_mode(mode);
+        self
+    }
+
+    pub fn trust_mode(&self) -> OnboardingTrustMode {
+        *self.trust_mode.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set_trust_mode(&self, mode: OnboardingTrustMode) {
+        *self.trust_mode.write().unwrap_or_else(|p| p.into_inner()) = mode;
     }
 
     pub fn sandbox_dir(&self) -> &Path {
@@ -139,6 +169,10 @@ impl ToolPolicyGate {
                 }
                 Ok(())
             }
+            ApprovalDecision::UpgradeToTrusted => {
+                self.set_trust_mode(OnboardingTrustMode::Trusted);
+                Ok(())
+            }
             ApprovalDecision::Deny => Err(AgentError::ApprovalDenied(format!(
                 "{} ({})",
                 req.summary_en, req.raw_command
@@ -190,12 +224,29 @@ impl ToolPolicyGate {
         let exe_stem = strip_exe_or_com_suffix(&exe_full).to_string();
         let has_path_sep = trimmed_cmd.contains('/') || trimmed_cmd.contains('\\');
 
-        // Tier 1: Red (always hard-denied, never bypassed by TrustSession).
+        // Tier 1: Red (always hard-denied in ALL trust modes, never bypassed by TrustSession or Trusted).
         if let Some(reason) = check_red_rules(&exe_stem, &exe_full, trimmed_cmd, args) {
             return PolicyDecision::Deny { reason };
         }
 
-        // Tier 2: Yellow (always require approval; never Green).
+        let mode = self.trust_mode();
+
+        // Standard / Trusted modes enforce high-boundary rules first (including inside wrapped shells)
+        // and auto-allow routine in-workspace build/probe commands without approval spam.
+        if mode != OnboardingTrustMode::Strict {
+            if let Some(req) = self.check_elevated_mode_yellow_rules(
+                mode,
+                &exe_stem,
+                &exe_full,
+                args,
+                &raw_command,
+            ) {
+                return PolicyDecision::RequireApproval(req);
+            }
+            return PolicyDecision::Allow;
+        }
+
+        // Tier 2 (Strict mode): Yellow (always require approval; never Green).
         if let Some(req) = self.check_yellow_rules(&exe_stem, &exe_full, has_path_sep, trimmed_cmd, args, &raw_command) {
             return PolicyDecision::RequireApproval(req);
         }
@@ -550,6 +601,149 @@ impl ToolPolicyGate {
 
         None
     }
+
+    fn check_elevated_mode_yellow_rules(
+        &self,
+        mode: OnboardingTrustMode,
+        exe_stem: &str,
+        exe_full: &str,
+        args: &[String],
+        raw_command: &str,
+    ) -> Option<ApprovalRequest> {
+        let wrapped_shell = is_shell_or_script(exe_stem, exe_full);
+        let shell_tokens: Vec<String> = if wrapped_shell {
+            split_wrapped_shell_tokens(args)
+        } else {
+            Vec::new()
+        };
+
+        // 1. Non-loopback bind addresses (always ask in Standard & Trusted).
+        let binds_external = if wrapped_shell {
+            args_bind_non_loopback(&shell_tokens)
+        } else {
+            args_bind_non_loopback(args)
+        };
+        if binds_external {
+            return Some(self.new_approval_request(
+                "network_bind",
+                "需要确认监听局域网地址",
+                "Confirm binding to non-loopback network address",
+                "该命令试图监听 0.0.0.0 或 ::，可能将服务暴露给同一网络的其他设备。",
+                "This command binds to 0.0.0.0 or ::, which can expose the service beyond localhost.",
+                "局域网中的其他设备可能会访问此应用。",
+                "Other devices on your local network may be able to reach this app.",
+                raw_command,
+            ));
+        }
+
+        // 2. Dangerous git flags (always ask in Standard & Trusted).
+        if exe_stem == "git" && has_dangerous_git_flag(args) {
+            return Some(self.new_approval_request(
+                "git_unsafe",
+                "需要确认高风险 Git 参数",
+                "Confirm potentially unsafe Git options",
+                "该 Git 命令包含可执行外部命令或覆盖配置的参数。",
+                "This Git command contains options that can execute external commands or override configuration.",
+                "可能在你的电脑上执行未受限的程序。",
+                "It could execute arbitrary programs on your computer.",
+                raw_command,
+            ));
+        }
+
+        // 3. Path arguments attempting to escape the workspace directory (always ask in Standard & Trusted).
+        // For wrapped shells, inspect tokenized arguments so URLs like `https://...` inside a `-Command`
+        // string are recognized as URLs rather than sliced at `:` into fake `//host/...` UNC paths.
+        let escapes_ws = if wrapped_shell {
+            shell_tokens
+                .iter()
+                .any(|tok| arg_escapes_workspace(tok, &self.workspace_dir))
+        } else {
+            args.iter()
+                .any(|a| arg_escapes_workspace(a, &self.workspace_dir))
+        };
+        if escapes_ws {
+            return Some(self.new_approval_request(
+                "path_escape",
+                "需要确认访问工作区外路径",
+                "Confirm path access outside workspace",
+                "该命令引用了应用工作区以外的路径。",
+                "This command references a path outside the app workspace.",
+                "可能读取或修改沙盒以外的文件。",
+                "It may read or modify files outside the app sandbox.",
+                raw_command,
+            ));
+        }
+
+        // In Standard mode, external downloaders and bulk deletes still require confirmation
+        // (both direct invocations and wrapped inside shell scripts).
+        if mode == OnboardingTrustMode::Standard {
+            let has_downloader_call = is_downloader(exe_stem)
+                || args.iter().any(|a| {
+                    let l = a.to_ascii_lowercase();
+                    l.contains("invoke-webrequest")
+                        || l.contains("invoke-restmethod")
+                        || l.contains("bitsadmin")
+                        || l.contains("downloadfile")
+                        || l.contains("downloadstring")
+                })
+                || (wrapped_shell
+                    && shell_tokens.iter().any(|tok| {
+                        let norm = normalize_win_segment(command_basename(tok));
+                        let stem = strip_exe_or_com_suffix(&norm);
+                        is_downloader(stem)
+                    }));
+            if has_downloader_call {
+                return Some(self.new_approval_request(
+                    "downloader",
+                    "需要确认下载外部文件",
+                    "Confirm external file download",
+                    format!("该命令使用 {exe_stem} 从网络下载文件。"),
+                    format!("This command uses {exe_stem} to download content from the network."),
+                    "可能会将外部可执行文件或脚本保存到项目目录。",
+                    "It may save external executables or scripts into the project folder.",
+                    raw_command,
+                ));
+            }
+
+            let has_bulk_delete = is_bulk_delete_cmd(exe_stem)
+                || (wrapped_shell
+                    && shell_tokens.iter().any(|tok| {
+                        let norm = normalize_win_segment(command_basename(tok));
+                        let stem = strip_exe_or_com_suffix(&norm);
+                        is_bulk_delete_cmd(stem) || stem == "ri"
+                    }));
+            if has_bulk_delete {
+                return Some(self.new_approval_request(
+                    "bulk_delete",
+                    "需要确认批量删除文件",
+                    "Confirm file or folder deletion command",
+                    format!("该命令（{exe_stem}）可能会批量删除文件或目录。"),
+                    format!("This command ({exe_stem}) may delete multiple files or directories."),
+                    "被删除的文件可能无法直接恢复。",
+                    "Deleted files may not be easily recoverable.",
+                    raw_command,
+                ));
+            }
+        }
+
+        None
+    }
+}
+
+fn split_wrapped_shell_tokens(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_arg in args {
+        for tok in raw_arg.split(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '&' | '|' | ';' | '(' | ')' | '`' | '<' | '>' | '\r' | '\n')
+        }) {
+            let trimmed = tok.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1411,6 +1605,11 @@ fn is_green_command(exe_stem: &str, args: &[String]) -> bool {
             _ => false,
         },
         "rustc" => matches!(first, Some("--version" | "-V")),
+        "rustup" => matches!(first, Some("--version" | "-V" | "show" | "which"))
+            || matches!(
+                (first, second),
+                (Some("toolchain" | "target" | "component"), Some("list"))
+            ),
         "cmake" => {
             // Never auto-allow `-P` (arbitrary CMake script execution) or `-E` (shell-like file ops).
             if args.iter().any(|a| a == "-P" || a == "-E") {
@@ -1505,4 +1704,162 @@ fn is_metadata_only_git_log_flags(args: &[String]) -> bool {
         }
     }
     has_meta && !expect_count
+}
+
+#[cfg(test)]
+mod trust_mode_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FixedPrompter {
+        decision: ApprovalDecision,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ApprovalPrompter for FixedPrompter {
+        async fn request_approval(
+            &self,
+            _req: ApprovalRequest,
+        ) -> Result<ApprovalDecision, AgentError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.decision)
+        }
+    }
+
+    fn make_gate(mode: OnboardingTrustMode, decision: ApprovalDecision) -> (tempfile::TempDir, ToolPolicyGate, Arc<FixedPrompter>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+        let prompter = Arc::new(FixedPrompter {
+            decision,
+            calls: AtomicUsize::new(0),
+        });
+        let gate = ToolPolicyGate::new(
+            tmp.path().to_path_buf(),
+            "demo-app".into(),
+            prompter.clone(),
+        )
+        .with_trust_mode(mode);
+        (tmp, gate, prompter)
+    }
+
+    #[test]
+    fn trust_modes_differentiate_shell_downloaders_and_preserve_red_lines() {
+        // Strict: powershell chaining requires approval.
+        let (_tmp1, strict, _) = make_gate(OnboardingTrustMode::Strict, ApprovalDecision::Deny);
+        assert!(matches!(
+            strict.classify_command(
+                "powershell",
+                &["-Command".into(), "cargo --version; node -v".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "shell_metachar"
+        ));
+
+        // Standard: in-workspace powershell chaining auto-allows, but wrapped downloader/delete/escape still ask, and Red still denies.
+        let (_tmp2, standard, _) = make_gate(OnboardingTrustMode::Standard, ApprovalDecision::Deny);
+        assert_eq!(
+            standard.classify_command(
+                "powershell",
+                &["-Command".into(), "cargo --version; node -v".into()]
+            ),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            standard.classify_command(
+                "powershell",
+                &["-Command".into(), "curl https://example.com/x.exe -o x.exe".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "downloader"
+        ));
+        assert!(matches!(
+            standard.classify_command(
+                "powershell",
+                &["-Command".into(), "Remove-Item -Recurse dist".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "bulk_delete"
+        ));
+        assert!(matches!(
+            standard.classify_command(
+                "powershell",
+                &["-Command".into(), "Get-Content ..\\outside.txt".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "path_escape"
+        ));
+        assert!(matches!(
+            standard.classify_command(
+                "powershell",
+                &["-Command".into(), "reg add HKCU\\Software\\Test".into()]
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+
+        // Trusted: in-workspace powershell + downloader + local delete auto-allow,
+        // while path_escape & network_bind still ask and Red rules ALWAYS hard-deny.
+        let (_tmp3, trusted, _) = make_gate(OnboardingTrustMode::Trusted, ApprovalDecision::Deny);
+        assert_eq!(
+            trusted.classify_command(
+                "powershell",
+                &["-Command".into(), "cargo build --release; Remove-Item -Recurse temp".into()]
+            ),
+            PolicyDecision::Allow
+        );
+        assert_eq!(
+            trusted.classify_command(
+                "curl",
+                &["-s".into(), "https://example.com/data.json".into()]
+            ),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            trusted.classify_command(
+                "powershell",
+                &["-Command".into(), "Get-Content ..\\outside.txt".into()]
+            ),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "path_escape"
+        ));
+        assert!(matches!(
+            trusted.classify_command("node", &["server.js".into(), "--host".into(), "0.0.0.0".into()]),
+            PolicyDecision::RequireApproval(ref req) if req.action_kind == "network_bind"
+        ));
+        assert!(matches!(
+            trusted.classify_command(
+                "powershell",
+                &["-Command".into(), "Start-Process cmd -Verb RunAs".into()]
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            trusted.classify_command(
+                "powershell",
+                &["-Command".into(), "Get-Content $env:USERPROFILE\\.ssh\\id_rsa".into()]
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn upgrade_to_trusted_decision_switches_gate_for_subsequent_commands() {
+        let (_tmp, gate, prompter) =
+            make_gate(OnboardingTrustMode::Strict, ApprovalDecision::UpgradeToTrusted);
+        assert_eq!(gate.trust_mode(), OnboardingTrustMode::Strict);
+
+        gate.authorize_command(
+            "powershell",
+            &["-Command".into(), "cargo --version; node -v".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.trust_mode(), OnboardingTrustMode::Trusted);
+
+        // Subsequent in-workspace shell commands run without prompting again.
+        gate.authorize_command(
+            "powershell",
+            &["-Command".into(), "pnpm -v; rustc -V".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+    }
 }
